@@ -3,6 +3,8 @@
 locale = "en-us"
 
 [default.extend-words]
+# mek, the source-control service in tinkworks.
+mek = "mek"
 # axe-core, the accessibility checker.
 axe = "axe"
 # flate2, the compression crate.
