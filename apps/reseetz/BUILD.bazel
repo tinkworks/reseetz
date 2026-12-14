@@ -22,7 +22,6 @@ rust_binary(
         "//crates/reseetz-telemetry",
         "//crates/reseetz-tls",
         "//crates/reseetz-tokens",
-        "//crates/reseetz-tunnel",  # strip:tunnel
     ],
 )
 
@@ -72,7 +71,6 @@ rust_test(
         "//crates/reseetz-telemetry",
         "//crates/reseetz-tls",
         "//crates/reseetz-tokens",
-        "//crates/reseetz-tunnel",  # strip:tunnel
         "//crates/reseetz-testkit",
     ],
 )

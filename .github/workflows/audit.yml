@@ -3,8 +3,6 @@ name: Audit
 # Advisories published after a push: a daily check of main's lockfiles, so a new RustSec or npm
 # advisory shows up as an issue within a day instead of failing some unrelated PR. Covers:
 # - the root workspace (Cargo.lock)
-# - desktop/ (its own Cargo.lock, which `ci.yml` doesn't check) # strip:desktop
-# - web/ (web/bun.lock) # strip:web
 # The `cache` job also keeps the Actions cache in budget (docs/ci.md "Caches").
 # A pull request that changes the audit runs its checks, and fails only if one can't run.
 on:
@@ -28,10 +26,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_NET_RETRY: 10
-  # strip:web begin
-  # Bump together with web/package.json "packageManager" (web.yml).
-  BUN_VERSION: 1.4.5
-  # strip:web end
 
 jobs:
   audit:
@@ -39,8 +33,6 @@ jobs:
     timeout-minutes: 15
     outputs:
       root: ${{ steps.root.outputs.result }}
-      desktop: ${{ steps.desktop.outputs.result }} # strip:desktop
-      web: ${{ steps.web.outputs.result }} # strip:web
     # Each check says clean, advisories or broken (scripts/ci/audit.sh); `report` reads that.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,20 +47,6 @@ jobs:
       - id: root
         continue-on-error: true
         run: scripts/ci/audit.sh cargo deny --locked check advisories
-      # strip:desktop begin
-      # The root deny.toml's advisory policy, applied to the desktop workspace's lockfile.
-      - id: desktop
-        continue-on-error: true
-        run: scripts/ci/audit.sh cargo deny --locked --manifest-path desktop/Cargo.toml --config deny.toml check advisories
-      # strip:desktop end
-      # strip:web begin
-      - name: Install bun
-        run: npm install --global "bun@${BUN_VERSION}" && bun --version
-      - id: web
-        continue-on-error: true
-        working-directory: web
-        run: ../scripts/ci/audit.sh bun audit
-      # strip:web end
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: audit-report
@@ -78,15 +56,11 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           ROOT: ${{ steps.root.outputs.result }}
-          DESKTOP: ${{ steps.desktop.outputs.result }} # strip:desktop
-          WEB: ${{ steps.web.outputs.result }} # strip:web
         run: |
           rc=0
           # Empty: the step ended before it had a result.
           ran() { case "$2" in clean | advisories) echo "$1: $2" ;; *) echo "::error::$1: not checked"; rc=1 ;; esac; }
           ran root "$ROOT"
-          ran desktop "$DESKTOP" # strip:desktop
-          ran web "$WEB" # strip:web
           exit $rc
 
   # One open issue with a fixed title, updated by each failing run and closed by the next clean one.
@@ -102,8 +76,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ROOT: ${{ needs.audit.outputs.root }}
-          DESKTOP: ${{ needs.audit.outputs.desktop }} # strip:desktop
-          WEB: ${{ needs.audit.outputs.web }} # strip:web
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -120,8 +92,6 @@ jobs:
             esac
           }
           note "root workspace (Cargo.lock)" "$ROOT"
-          note "desktop (desktop/Cargo.lock)" "$DESKTOP" # strip:desktop
-          note "web (web/bun.lock)" "$WEB" # strip:web
           if [[ ${#failing[@]} -eq 0 ]]; then
             if [[ -n "$existing" ]]; then
               gh api -X POST "repos/$REPO/issues/$existing/comments" -f body="Clean as of $RUN_URL; closing." >/dev/null

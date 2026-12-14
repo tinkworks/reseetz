@@ -5,7 +5,7 @@ When `unsafe` is unavoidable (FFI, mmap, signal masks, zero-copy buffers), it go
 crate**: a thin crate listed in `allow` of the rule `unsafe` in `repo-rules.toml`. Nothing else uses
 `unsafe`, and nobody scatters `#[allow]`s or drops the workspace lints to get there.
 
-`crates/reseetz-boundary-example` is the compiled example.
+There is none yet; the template's example was stripped (docs/strip.md).
 
 ## Making a boundary crate
 
@@ -41,8 +41,9 @@ crate**: a thin crate listed in `allow` of the rule `unsafe` in `repo-rules.toml
    `respondsToSelector:`) and turn a missing API into a typed `Unavailable` error, never a crash.
 
 5. **Miri.** Keep pure-Rust unsafe (ring buffers, pointer arithmetic over mapped memory) in a
-   module whose tests don't need the foreign call, and add the crate to
-   `.github/workflows/miri.yml` (its `paths` filter and `-p` list). Miri can't call FFI or reach
+   module whose tests don't need the foreign call, and run its tests under
+   Miri in CI: a workflow that runs `cargo +nightly miri test --locked -p <crate>` when the
+   crate changes, and nightly. Miri can't call FFI or reach
    the file system: mark such tests `#[cfg_attr(miri, ignore = "...")]`. Run it locally with
    `rustup toolchain install nightly --component miri` then
    `cargo +nightly miri test -p <crate>`. For FFI-heavy crates, AddressSanitizer

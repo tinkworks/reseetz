@@ -20,10 +20,6 @@ workspace = true
 otel = ["reseetz-telemetry/otel"]
 postgres = ["reseetz-db/postgres", "reseetz-jobs/postgres"]
 valkey = ["reseetz-db/valkey"]
-# strip:web begin
-# TypeScript bindings for the web UI's API types (`make types`); never part of a normal build.
-ts = ["dep:ts-rs", "reseetz-core/ts", "reseetz-tokens/ts"]
-# strip:web end
 
 [dependencies]
 axum.workspace = true
@@ -44,7 +40,6 @@ tokio-rustls.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
-ts-rs = { workspace = true, optional = true } # strip:web
 
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]

@@ -1,5 +1,5 @@
 //! User storage behind a trait so handlers don't care where users live. [`MemoryStore`] backs
-//! tests, demos and the desktop app's embedded server.
+//! tests and demos.
 
 use reseetz_core::clock::lock;
 use serde::{Deserialize, Serialize};
@@ -8,14 +8,12 @@ use std::sync::Mutex;
 pub use reseetz_core::cache::BoxFut;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
 pub struct User {
     pub id: i64,
     pub name: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
 pub struct NewUser {
     pub name: String,
 }

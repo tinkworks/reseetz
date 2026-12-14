@@ -12,7 +12,6 @@ pub(crate) mod migrate;
 pub(crate) mod scaffold;
 pub(crate) mod serve;
 pub(crate) mod token;
-pub(crate) mod tunnel; // strip:tunnel
 pub(crate) mod ws;
 
 use std::path::Path;

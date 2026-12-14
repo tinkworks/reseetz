@@ -13,13 +13,11 @@ pub struct ApiError {
 
 /// Wire form of [`ApiError`].
 #[derive(Debug, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
 pub struct ErrorEnvelope {
     pub error: ErrorDetail,
 }
 
 #[derive(Debug, Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
 pub struct ErrorDetail {
     pub code: String,
     pub message: String,

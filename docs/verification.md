@@ -13,7 +13,6 @@ either don't finish or need a proof project nobody maintains.
 | Fuzzing (`cargo fuzz`) | parsers of network input | `fuzz/` ([fuzzing.md](fuzzing.md)) | 30 s per target, when a fuzzed parser changes | 10 min per target <!-- strip:fuzz --> |
 | TLA+ (TLC) | a design with several actors and crash exits, before its code | [`JobLease.tla`](verification/JobLease.tla): reseetz-jobs' claim, rescue and finish | safety config, when a spec changes | every config, liveness included |
 | loom | a lock-free protocol's atomic steps, in one dependency-free module | `reseetz_core::quota`: `reseetz loadgen`'s request budget | when that module changes | every loom test |
-| Kani | arithmetic and bounds on untrusted input | `reseetz_tunnel::target::unhex`: a `%XY` escape's byte | none; a push to main runs the harnesses of a crate whose source changed | every harness <!-- strip:tunnel --> |
 
 Climb only as far as the bug needs. Tests and fuzzing cover what can be run; TLC covers a design
 that has no code yet; loom covers interleavings no test run will hit; Kani covers every value of a
@@ -138,13 +137,6 @@ buffer through a parser and its UTF-8 checks, allocations and `format!` paths: i
 Here, a harness with just two symbolic bytes inside a four-byte host, run through
 `percent_decode`, did not finish here: the solver ran out of memory.
 
-<!-- strip:tunnel begin -->
-`reseetz_tunnel::target::unhex` decodes a `%XY` escape's two hex digits with checked math. Its
-harness, `unhex_decodes_exactly_the_hex_pairs` in a `#[cfg(kani)] mod proofs`, proves over all
-65,536 byte pairs that two hex digits decode to the byte they spell and anything else is refused;
-the rest of the path codec stays with the property tests and the fuzzer. It runs in under two
-seconds once built ([V4](benchmarks.md#formal-checks)).
-<!-- strip:tunnel end -->
 
 `cfg(kani)` and `cfg(loom)` are declared in the workspace's `unexpected_cfgs` check, so clippy
 stays clean.

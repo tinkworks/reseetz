@@ -4,7 +4,6 @@
 
 use reseetz_client::{ClientOptions, HttpClient};
 use reseetz_core::paginator::Page;
-use reseetz_core::wait::{Budget, until}; // strip:tunnel
 use reseetz_server::{AppState, Config, ServeOptions, User};
 use serde_json::Value;
 use std::net::SocketAddr;
@@ -591,7 +590,7 @@ async fn tls_negotiates_h2_by_alpn_and_falls_back_to_h1() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fallback_router_serves_unmatched_paths_but_api_keeps_json_404s() {
-    // What `reseetz serve --features web` mounts: here a stand-in for the embedded UI.
+    // A stand-in for an app mounted behind the API (a single-page UI, say).
     let state = AppState::new(Config::default());
     let spa = axum::Router::new().fallback(|| async { ([(http::header::CONTENT_TYPE, "text/html")], "<html>spa</html>") });
     let app = reseetz_server::router_with_fallback(state, spa);
@@ -753,261 +752,6 @@ async fn migrate_fake_runs_without_a_database() {
     let bad = migrate(&["force", "abc"]).await;
     assert!(!bad.status.success(), "a non-numeric version is rejected");
 }
-
-// strip:tunnel begin
-/// A tunnel end running on an ephemeral port until `stop`.
-struct Running {
-    addr: SocketAddr,
-    stats: Arc<reseetz_tunnel::Stats>,
-    stop: oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<std::io::Result<()>>,
-}
-
-impl Running {
-    async fn stop(self) {
-        let _ = self.stop.send(());
-        let r = tokio::time::timeout(Duration::from_secs(5), self.task).await;
-        assert!(matches!(r, Ok(Ok(Ok(())))), "tunnel end stopped cleanly: {r:?}");
-    }
-
-    /// Waits until no connection is open on this end, so byte and stream counts are final.
-    async fn settle(&self) {
-        let idle = || (self.stats.snapshot().active == 0).then_some(());
-        let settled =
-            until(&reseetz_core::clock::System, &reseetz_client::TokioSleeper, "no open tunnel connections", Budget::TEST, idle).await;
-        settled.unwrap_or_else(|e| panic!("{e}"));
-    }
-}
-
-async fn tunnel_server(mut opts: reseetz_tunnel::ServerOptions, stats: reseetz_tunnel::Stats) -> Running {
-    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = l.local_addr().expect("addr");
-    let (stop, rx) = oneshot::channel::<()>();
-    let stats = Arc::new(stats);
-    opts.drain_timeout = Duration::from_millis(200);
-    let task = tokio::spawn(reseetz_tunnel::run_server(l, opts, stats.clone(), async {
-        let _ = rx.await;
-    }));
-    Running { addr, stats, stop, task }
-}
-
-async fn tunnel_client(mut opts: reseetz_tunnel::ClientOptions) -> Running {
-    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = l.local_addr().expect("addr");
-    let (stop, rx) = oneshot::channel::<()>();
-    let stats = Arc::new(reseetz_tunnel::Stats::default());
-    opts.drain_timeout = Duration::from_millis(200);
-    let task = tokio::spawn(reseetz_tunnel::run_client(l, opts, stats.clone(), async {
-        let _ = rx.await;
-    }));
-    Running { addr, stats, stop, task }
-}
-
-/// A self-signed CA-less identity, the server config (optionally requiring that same certificate
-/// from clients: mTLS) and client TLS options (presenting it when `mtls`).
-fn tunnel_tls(names: &[&str], mtls: bool) -> (Arc<reseetz_tls::rustls::ServerConfig>, reseetz_tls::ClientOptions) {
-    let ss = reseetz_tls::self_signed(&names.iter().map(std::string::ToString::to_string).collect::<Vec<_>>()).expect("cert");
-    let server = if mtls {
-        reseetz_tls::server_config_mtls(ss.identity.clone(), &ss.identity.certs, &[]).expect("cfg")
-    } else {
-        reseetz_tls::server_config(ss.identity.clone(), &[]).expect("cfg")
-    };
-    let identity = mtls.then(|| ss.identity.clone());
-    (server, reseetz_tls::ClientOptions { trust: reseetz_tls::Trust::Custom(ss.identity.certs), identity, ..Default::default() })
-}
-
-fn client_opts(
-    tls: &reseetz_tls::ClientOptions,
-    remote: SocketAddr,
-    mode: reseetz_tunnel::Mode,
-    target: Option<String>,
-) -> reseetz_tunnel::ClientOptions {
-    let mut o = reseetz_tunnel::ClientOptions::new(reseetz_tls::client_config(tls.clone()).expect("client cfg"), remote.to_string());
-    o.server_name = Some("localhost".into());
-    o.mode = mode;
-    o.target = target;
-    o
-}
-
-async fn echo_upstream() -> SocketAddr {
-    let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = l.local_addr().expect("addr");
-    tokio::spawn(async move {
-        while let Ok((mut s, _)) = l.accept().await {
-            tokio::spawn(async move {
-                let (mut r, mut w) = s.split();
-                let _ = tokio::io::copy(&mut r, &mut w).await;
-            });
-        }
-    });
-    addr
-}
-
-async fn echo_through(local: SocketAddr, msg: &[u8]) -> std::io::Result<Vec<u8>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut conn = tokio::net::TcpStream::connect(local).await?;
-    conn.write_all(msg).await?;
-    let mut buf = vec![0u8; msg.len()];
-    conn.read_exact(&mut buf).await?;
-    Ok(buf)
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn http_through_a_tls_tunnel_in_raw_and_multiplexed_modes_with_mtls() {
-    let srv = Server::start(None).await;
-    let (server_tls, client_tls) = tunnel_tls(&["localhost"], true);
-    let ts =
-        tunnel_server(reseetz_tunnel::ServerOptions::forward(server_tls, srv.addr.to_string()), reseetz_tunnel::Stats::default()).await;
-
-    for (mode, target) in [(reseetz_tunnel::Mode::Raw, None), (reseetz_tunnel::Mode::H2, Some(srv.addr.to_string()))] {
-        let tc = tunnel_client(client_opts(&client_tls, ts.addr, mode, target)).await;
-        let local = tc.addr;
-        // Plain HTTP into the local end comes out of the far end at the server: several at once,
-        // each on its own TCP connection (a fresh client per request).
-        let gets = (0..8).map(|_| async move { client(ClientOptions::default()).get(&format!("http://{local}/healthz")).await });
-        for resp in futures_util::future::join_all(gets).await {
-            assert_eq!(resp.expect("through tunnel").status, 200, "{mode:?}");
-        }
-        let mut ws =
-            reseetz_client::ws::connect(&format!("ws://{local}/ws"), reseetz_tls::ClientOptions::default()).await.expect("ws via tunnel");
-        assert_eq!(reseetz_client::ws::round_trip(&mut ws, "tunneled").await.expect("echo").0, "tunneled");
-        let _ = ws.close(None).await;
-        drop(ws);
-        tc.settle().await;
-        let cs = tc.stats.snapshot();
-        assert_eq!((cs.accepted, cs.failed), (9, 0), "{mode:?}: {cs:?}");
-        assert_eq!(cs.streams, if mode == reseetz_tunnel::Mode::H2 { 9 } else { 0 }, "{mode:?}");
-        tc.stop().await;
-    }
-    ts.settle().await;
-    let ss = ts.stats.snapshot();
-    // Raw: one TLS connection per forwarded connection. Multiplexed: one for all nine streams.
-    assert_eq!((ss.accepted, ss.streams, ss.failed), (9 + 1, 9, 0), "{ss:?}");
-
-    // mTLS holds in multiplexed mode too: no client certificate, no streams.
-    let (_, mut no_cert) = tunnel_tls(&["localhost"], true);
-    no_cert.identity = None;
-    let tc = tunnel_client(client_opts(&no_cert, ts.addr, reseetz_tunnel::Mode::H2, Some(srv.addr.to_string()))).await;
-    let r = client(ClientOptions::default()).get(&format!("http://{}/healthz", tc.addr)).await;
-    assert!(r.is_err(), "a client without a certificate must not get through: {r:?}");
-    tc.settle().await;
-    assert_eq!(tc.stats.snapshot().failed, 1);
-    tc.stop().await;
-
-    ts.stop().await;
-    srv.shutdown().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn multiplexed_clients_fall_back_to_raw_servers_and_targets_are_allowlisted() {
-    let echo = echo_upstream().await;
-    let other = echo_upstream().await;
-    let (server_tls, client_tls) = tunnel_tls(&["localhost"], false);
-
-    // A server that doesn't multiplex: the h2 client falls back and still gets through.
-    let mut raw_only = reseetz_tunnel::ServerOptions::forward(server_tls.clone(), echo.to_string());
-    raw_only.multiplex = false;
-    let ts = tunnel_server(raw_only, reseetz_tunnel::Stats::default()).await;
-    let opts = client_opts(&client_tls, ts.addr, reseetz_tunnel::Mode::H2, Some(echo.to_string()));
-    let connector = opts.connector().expect("connector");
-    let tc = tunnel_client(opts).await;
-    assert_eq!(echo_through(tc.addr, b"fallback").await.expect("echo"), b"fallback");
-    assert_eq!(echo_through(tc.addr, b"again").await.expect("echo"), b"again");
-    let (_stream, multiplexed) = connector.open(Some(&echo.to_string())).await.expect("open");
-    assert!(!multiplexed);
-    assert_eq!(connector.multiplexed().await, Some(false));
-    tc.settle().await;
-    assert_eq!(tc.stats.snapshot().streams, 0);
-    tc.stop().await;
-    ts.stop().await;
-
-    // Allowlist: the upstream and `other` are allowed; any other port is refused with 403.
-    let mut opts = reseetz_tunnel::ServerOptions::forward(server_tls, echo.to_string());
-    opts.allow = reseetz_tunnel::Allowlist::parse(&[format!("127.0.0.0/8:{}", other.port())]).expect("allow");
-    let ts = tunnel_server(opts, reseetz_tunnel::Stats::default()).await;
-    let ok = tunnel_client(client_opts(&client_tls, ts.addr, reseetz_tunnel::Mode::H2, Some(format!("localhost:{}", other.port())))).await;
-    assert_eq!(echo_through(ok.addr, b"by cidr after dns").await.expect("echo"), b"by cidr after dns");
-    let closed = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let denied_target = closed.local_addr().expect("addr").to_string();
-    let denied = tunnel_client(client_opts(&client_tls, ts.addr, reseetz_tunnel::Mode::H2, Some(denied_target))).await;
-    assert!(echo_through(denied.addr, b"nope").await.is_err(), "a denied target closes the local connection");
-    denied.settle().await;
-    assert_eq!(denied.stats.snapshot().failed, 1);
-    // Both counters move before the server answers, so they're final once the client has seen it.
-    assert_eq!((ts.stats.snapshot().denied, ts.stats.snapshot().streams), (1, 1));
-    ok.stop().await;
-    denied.stop().await;
-    ts.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sni_routes_pick_upstream_and_certificate_and_metrics_are_served() {
-    let srv = Server::start(None).await;
-    let echo = echo_upstream().await;
-    let ss = reseetz_tls::self_signed(&["api.test".into(), "echo.test".into()]).expect("cert");
-    let own = reseetz_tls::self_signed(&["own.test".into()]).expect("cert");
-    let default_tls = reseetz_tls::server_config(ss.identity.clone(), &[]).expect("cfg");
-    let mut opts = reseetz_tunnel::ServerOptions::forward(default_tls, "127.0.0.1:9");
-    opts.upstream = None;
-    opts.routes = vec![
-        reseetz_tunnel::Route { sni: "API.test".into(), upstream: Some(srv.addr.to_string()), tls: None },
-        reseetz_tunnel::Route { sni: "echo.test".into(), upstream: Some(echo.to_string()), tls: None },
-        reseetz_tunnel::Route {
-            sni: "own.test".into(),
-            upstream: Some(echo.to_string()),
-            tls: Some(reseetz_tls::server_config(own.identity.clone(), &[]).expect("cfg")),
-        },
-    ];
-    let metrics = Arc::new(reseetz_telemetry::metrics::Metrics::new("reseetz", "test"));
-    let ts = tunnel_server(opts, reseetz_tunnel::Stats::with_metrics(metrics.clone(), "server")).await;
-
-    let via = |name: &str, certs: &reseetz_tls::SelfSigned| {
-        let tls = reseetz_tls::ClientOptions { trust: reseetz_tls::Trust::Custom(certs.identity.certs.clone()), ..Default::default() };
-        let mut o = client_opts(&tls, ts.addr, reseetz_tunnel::Mode::Raw, None);
-        o.server_name = Some(name.to_string());
-        o
-    };
-    let api = tunnel_client(via("api.test", &ss)).await;
-    let resp = client(ClientOptions::default()).get(&format!("http://{}/healthz", api.addr)).await.expect("api via sni");
-    assert_eq!(resp.status, 200);
-    let echo_c = tunnel_client(via("echo.test", &ss)).await;
-    assert_eq!(echo_through(echo_c.addr, b"routed by sni").await.expect("echo"), b"routed by sni");
-    // own.test presents its own certificate: a client trusting only that one gets through.
-    let own_c = tunnel_client(via("own.test", &own)).await;
-    assert_eq!(echo_through(own_c.addr, b"own cert").await.expect("echo"), b"own cert");
-    // An unknown name with no default upstream is refused.
-    let lost = tunnel_client(via("unknown.test", &ss)).await;
-    assert!(echo_through(lost.addr, b"x").await.is_err());
-
-    for c in [api, echo_c, own_c, lost] {
-        c.settle().await;
-        c.stop().await;
-    }
-    ts.settle().await;
-
-    // The families `reseetz tunnel --metrics-addr` serves, through the same router.
-    let ml = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let maddr = ml.local_addr().expect("addr");
-    let (mstop, mrx) = oneshot::channel::<()>();
-    let mtask = tokio::spawn(reseetz_server::serve(ml, reseetz_server::metrics_router(metrics), ServeOptions::default(), async {
-        let _ = mrx.await;
-    }));
-    let text = client(ClientOptions::default()).get(&format!("http://{maddr}/metrics")).await.expect("metrics");
-    assert_eq!(text.status, 200);
-    let body = String::from_utf8(text.body.to_vec()).expect("utf8");
-    assert!(body.contains(r#"reseetz_tunnel_connections_total{side="server"} 4"#), "{body}");
-    assert!(body.contains(r#"reseetz_tunnel_failures_total{side="server"} 1"#), "{body}");
-    assert!(body.contains(r#"reseetz_tunnel_connections_active{side="server"} 0"#), "{body}");
-    assert!(body.contains(r#"reseetz_tunnel_bytes_total{side="server",direction="up"}"#), "{body}");
-    let missing = client(ClientOptions::default()).get(&format!("http://{maddr}/nope")).await.expect("404");
-    assert_eq!(missing.status, 404);
-    let _ = mstop.send(());
-    let _ = mtask.await;
-
-    ts.stop().await;
-    srv.shutdown().await;
-}
-// strip:tunnel end
 
 // ---------------------------------------------------------------------------------------------
 // Data layer. Tests named `*_on_test_backend` run on the in-memory fakes by default and, when
@@ -1834,8 +1578,7 @@ fn publish_stops_when_the_index_cannot_be_read() {
     }
 }
 
-// reseetz-web packages the release's copy of web/dist from its gitignored dist/, which cargo counts as
-// uncommitted. publish.sh checks the tree itself instead: a clean tree (ignored files aside) passes
+// A crate can package a generated, gitignored file, which cargo counts as uncommitted. publish.sh checks the tree itself instead: a clean tree (ignored files aside) passes
 // --allow-dirty, and a modified or untracked file stops the run before cargo.
 #[test]
 #[cfg(unix)]
@@ -1872,7 +1615,6 @@ fn publish_allows_ignored_files_but_stops_on_uncommitted_changes() {
 fn set_version_rewrites_the_workspace_version_and_internal_pins() {
     let dir = scratch("set-version");
     write(&dir.join("Cargo.toml"), &repo_file("Cargo.toml"));
-    write(&dir.join("desktop/Cargo.toml"), &repo_file("desktop/Cargo.toml")); // strip:desktop
     let run = |v: &str| {
         std::process::Command::new("bash").arg(script("set-version.sh")).arg(v).current_dir(&dir).output().expect("run set-version.sh")
     };
@@ -1886,10 +1628,6 @@ fn set_version_rewrites_the_workspace_version_and_internal_pins() {
     for pin in pins {
         assert!(pin.ends_with(", version = \"=1.2.3-rc.1\" }"), "pin not rewritten: {pin}");
     }
-    // strip:desktop begin
-    let desktop = std::fs::read_to_string(dir.join("desktop/Cargo.toml")).expect("read desktop/Cargo.toml");
-    assert!(desktop.contains("\nversion = \"1.2.3-rc.1\"\n"));
-    // strip:desktop end
 
     assert_eq!(run("1.2").status.code(), Some(2), "a malformed version is refused");
 }
@@ -1941,13 +1679,12 @@ fn release_script(dir: &std::path::Path, name: &str, args: &[&str], env: &[(&str
 #[cfg(unix)]
 const CHANGELOG: &str = "# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- the thing\n\n## [0.1.0] - 2026-01-01\n\n- first\n";
 
-/// A repository holding this checkout's Cargo.toml (and desktop/Cargo.toml) plus `changelog`, with
+/// A repository holding this checkout's Cargo.toml plus `changelog`, with
 /// one commit on `main`.
 #[cfg(unix)]
 fn release_repo(name: &str, changelog: &str) -> reseetz_testkit::Scratch {
     let dir = scratch(name);
     write(&dir.join("Cargo.toml"), &repo_file("Cargo.toml"));
-    write(&dir.join("desktop/Cargo.toml"), &repo_file("desktop/Cargo.toml")); // strip:desktop
     write(&dir.join("CHANGELOG.md"), changelog);
     git(&dir, &["init", "-q"]);
     git(&dir, &["add", "-A"]);
@@ -2280,7 +2017,6 @@ fn release_opens_a_pr_from_a_release_branch_and_never_tags() {
     assert_eq!(git(&origin, &["log", "-1", "--format=%s", &branch]), "Release v0.2.0");
     let toml = git(&origin, &["show", &format!("{branch}:Cargo.toml")]);
     assert!(toml.contains("[workspace.package]\nversion = \"0.2.0\"\n") && toml.contains("version = \"=0.2.0\""));
-    assert!(git(&origin, &["show", &format!("{branch}:desktop/Cargo.toml")]).contains("\nversion = \"0.2.0\"\n")); // strip:desktop
     assert!(
         git(&origin, &["show", &format!("{branch}:CHANGELOG.md")])
             .contains("## [Unreleased]\n\n## [0.2.0] - 2026-12-11\n\n### Added\n\n- a new API\n\n### Fixed\n")

@@ -99,10 +99,6 @@ jobs:
           TLA: ${{ steps.changes.outputs.tla }}
         run: |
           checks=(fmt 'cargo fmt --all --check')
-          # strip:desktop begin
-          # rustfmt directly (not `cargo fmt`) so the desktop workspace's Rune git dep isn't fetched.
-          checks+=(fmt-desktop 'rustfmt --check --edition 2024 desktop/src/main.rs')
-          # strip:desktop end
           # `unsafe` only in the boundary crates repo-rules.toml lists, under their lints (docs/unsafe-boundaries.md).
           checks+=(unsafe scripts/check-unsafe.sh)
           # Written rules about this repository's own files (repo-rules.toml), with a pinned binary.
@@ -155,7 +151,7 @@ jobs:
           clean: ${{ runner.environment == 'github-hosted' }}
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
-      # Docs- or web-only PR: the steps below skip and the check stays green.
+      # Docs-only PR: the steps below skip and the check stays green.
       - id: changes
         run: scripts/ci/changes.sh
         env:
@@ -239,7 +235,7 @@ jobs:
           clean: ${{ runner.environment == 'github-hosted' }}
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
-      # Docs- or web-only PR: the steps below skip and the check stays green.
+      # Docs-only PR: the steps below skip and the check stays green.
       - id: changes
         run: scripts/ci/changes.sh
         env:
@@ -431,7 +427,7 @@ jobs:
           clean: ${{ runner.environment == 'github-hosted' }}
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
-      # Docs- or web-only PR: the steps below skip and the check stays green.
+      # Docs-only PR: the steps below skip and the check stays green.
       - id: changes
         run: scripts/ci/changes.sh
         env:
@@ -528,7 +524,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
-      # Docs- or web-only PR: the steps below skip and the check stays green.
+      # Docs-only PR: the steps below skip and the check stays green.
       - id: changes
         run: scripts/ci/changes.sh
         env:
@@ -601,7 +597,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
-      # Docs- or web-only PR: the steps below skip and the check stays green.
+      # Docs-only PR: the steps below skip and the check stays green.
       - id: changes
         run: scripts/ci/changes.sh
         env:
@@ -645,7 +641,7 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
-      # Docs- or web-only PR: the steps below skip and the check stays green.
+      # Docs-only PR: the steps below skip and the check stays green.
       - id: changes
         run: scripts/ci/changes.sh
         env:

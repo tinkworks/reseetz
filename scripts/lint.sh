@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lint everything that isn't Rust or the web UI: workflows, shell scripts, spelling, workflow
+# Lint everything that isn't Rust: workflows, shell scripts, spelling, workflow
 # security, relative links in the Markdown, plus the scripts' own tests. Seconds, no build. CI runs `--require`; locally a
 # missing tool prints "skipped" (install them with `make tools`; versions in ci/tools.txt).
 #

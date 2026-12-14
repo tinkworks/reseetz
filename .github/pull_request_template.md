@@ -4,7 +4,7 @@
 
 ## Validation
 
-<!-- The commands you ran and what they showed, e.g. `make ci`, `make web-test`, a benchmark row. -->
+<!-- The commands you ran and what they showed, e.g. `make ci`, a benchmark row. -->
 
 ## Checklist
 

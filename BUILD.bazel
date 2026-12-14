@@ -29,7 +29,6 @@ filegroup(
             "changelog.d/**",
             "ci/**",
             "deny.toml",
-            "desktop/Cargo.*",  # strip:desktop
             "docker-compose.yml",
             "docs/**",
             "rust-toolchain.toml",
@@ -43,7 +42,6 @@ filegroup(
     ) + [
         "//apps/reseetz:repo_files",
         "//crates/reseetz-attest:repo_files",
-        "//crates/reseetz-boundary-example:repo_files",  # strip:boundary-example
         "//crates/reseetz-classify:repo_files",
         "//crates/reseetz-client:repo_files",
         "//crates/reseetz-core:repo_files",
@@ -54,8 +52,6 @@ filegroup(
         "//crates/reseetz-testkit:repo_files",
         "//crates/reseetz-tls:repo_files",
         "//crates/reseetz-tokens:repo_files",
-        "//crates/reseetz-tunnel:repo_files",  # strip:tunnel
-        "//crates/reseetz-web:repo_files",  # strip:web
     ],
     visibility = ["//visibility:public"],
 )

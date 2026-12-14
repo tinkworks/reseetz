@@ -13,10 +13,7 @@ set -euo pipefail
 shipped() {
   case "$1" in
     */tests/* | */benches/* | crates/reseetz-testkit/*) return 1 ;;
-    web/test/* | web/e2e/*) return 1 ;; # strip:web
     crates/* | apps/*) return 0 ;;
-    desktop/src/*) return 0 ;; # strip:desktop
-    web/src/*) return 0 ;; # strip:web
     *) return 1 ;;
   esac
 }

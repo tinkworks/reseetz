@@ -3,7 +3,6 @@
 # `!path` accepts that a change to `path` skips its readers; say why. See crates/reseetz-classify.
 apps/                # e2e walks every crate's src/ for includes from outside the crate
 crates/              # e2e walks every crate's src/ for includes from outside the crate
-desktop/             # reseetz-classify's audit scans every Rust source; e2e's license test reads every Cargo.toml # strip:desktop
 tools/               # reseetz-classify's audit scans every Rust source; e2e's license test reads every Cargo.toml
 .claude/skills/new-tool/files/Cargo.toml  # e2e's license test reads every Cargo.toml
 fuzz/Cargo.toml      # e2e's license test reads every Cargo.toml # strip:fuzz
@@ -30,4 +29,3 @@ scripts/verify.sh
 !.claude/skills/new-tool/files/src/    # rules_agree_with_changes_sh greps every Rust source for loom and Kani; a skill's template is neither
 !.claude/skills/new-tool/files/tests/  # the same
 !fuzz/fuzz_targets/  # the same; a fuzz target is neither, and the fuzz workflow builds them # strip:fuzz
-!web/dist            # reseetz-web's build.rs: built by the web workflow, never committed # strip:web

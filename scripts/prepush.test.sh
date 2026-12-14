@@ -36,27 +36,17 @@ expect_plan "repo-rules test" normal README.md
 expect_plan "repo-rules test" normal docs/benchmarks.md
 expect_plan "repo-rules test" normal .github/workflows/release.yml
 expect_plan "repo-rules test" normal CONTRIBUTING.md
-expect_plan "repo-rules" normal .github/workflows/web.yml # strip:web
 
 # A Rust change outside the DTO crates: fmt, both clippy passes, tests; no deny, types, web.
 expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal crates/reseetz-tls/src/lib.rs
 expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal apps/reseetz/src/cmd/serve.rs
 
-# The ts-rs DTO crates also check web/src/api/gen for drift. # strip:web
-expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc types test" normal crates/reseetz-server/src/api.rs # strip:web
 
 # Dependency changes add the dependency policy.
-expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal Cargo.lock # strip:web
 expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc test" normal crates/reseetz-tls/Cargo.toml
-# A DTO crate's manifest plans both deny and the ts-rs drift check. # strip:web
-expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal crates/reseetz-server/Cargo.toml # strip:web
-expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal crates/reseetz-core/Cargo.toml # strip:web
-expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal crates/reseetz-tokens/Cargo.toml # strip:web
 expect_plan "repo-rules lock-rules deny shear test" normal deny.toml
 
 # Web and desktop only run their own steps.
-expect_plan "repo-rules web" normal web/src/routes/index.tsx # strip:web
-expect_plan "fmt-desktop unsafe repo-rules test desktop-clippy desktop-test" normal desktop/src/view.rs # strip:desktop
 
 # The unsafe-boundary list (repo-rules.toml) and its checker plan the unsafe check. No test reads
 # either, so the tests don't run.

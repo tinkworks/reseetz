@@ -17,8 +17,6 @@ on:
     paths:
       - fuzz/**
       - .github/workflows/fuzz.yml
-      - crates/reseetz-tunnel/src/target.rs # strip:tunnel
-      - crates/reseetz-tunnel/src/allow.rs # strip:tunnel
       - crates/reseetz-tokens/src/**
       - crates/reseetz-core/src/paginator.rs
 
@@ -44,8 +42,6 @@ jobs:
       fail-fast: false
       matrix:
         target:
-          - tunnel_path # strip:tunnel
-          - allow_rules # strip:tunnel
           - token_verify
           - cursor_decode
     steps:

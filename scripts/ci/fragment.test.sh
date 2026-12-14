@@ -20,11 +20,8 @@ check() {
 }
 check 0 "" "" docs/ci.md scripts/lint.sh .github/workflows/ci.yml
 check 0 "" "" apps/reseetz/tests/e2e.rs
-check 0 "" "" web/test/x.test.ts web/e2e/a.spec.ts # strip:web
 check 0 "" "" crates/reseetz-testkit/src/lib.rs
 check 1 "" "" crates/reseetz-core/src/retry.rs
-check 1 "" "" web/src/routes/index.tsx # strip:web
-check 1 "" "" desktop/src/main.rs # strip:desktop
 check 1 "" "" apps/reseetz/src/main.rs changelog.d/README.md
 check 0 "" "" crates/reseetz-core/src/retry.rs changelog.d/retry.fixed.md
 check 1 "" "" crates/reseetz-core/src/retry.rs changelog.d/moved-away.fixed.md docs/moved-away.md

@@ -10,7 +10,6 @@ at = [
     { file = "rust-toolchain.toml", pattern = '^channel = "(\d+\.\d+)' },
     { file = "Cargo.toml", pattern = '^rust-version = "(.+)"' },
     { file = "clippy.toml", pattern = '^msrv = "(.+)"' },
-    { file = "desktop/Cargo.toml", pattern = '^rust-version = "(.+)"' }, # strip:desktop
 ]
 
 # Today: nothing.
@@ -22,18 +21,6 @@ at = [
     { file = "ci/Dockerfile", pattern = '^FROM rust:([\d.]+)-' },
 ]
 
-# strip:web begin
-[[agree]]
-id = "bun"
-why = "the web workflows use the pinned bun"
-at = [
-    { file = "ci/tools.txt", pattern = '^bun\s+(\S+)' },
-    { file = ".github/workflows/web.yml", pattern = '^\s*BUN_VERSION: (\S+)' },
-    { file = ".github/workflows/audit.yml", pattern = '^\s*BUN_VERSION: (\S+)' },
-    { file = ".github/workflows/release.yml", pattern = '^\s*BUN_VERSION: (\S+)' },
-    { file = "ci/Dockerfile", pattern = '^FROM oven/bun:([\d.]+)-' },
-]
-# strip:web end
 
 [[forbid]]
 id = "baked-manifest-dir"
@@ -50,7 +37,6 @@ files = ["**/*.rs", "**/Cargo.toml"]
 pattern = '\bunsafe\s*(\{|fn\b|impl\b|trait\b|extern\b)|#!?\[unsafe\(|\bunsafe_code\b'
 unless = '^\s*(#!\[forbid\(unsafe_code\)\]\s*(//.*)?|unsafe_code\s*=\s*"forbid"\s*(#.*)?)$'
 allow = [
-    { files = "crates/reseetz-boundary-example/**", why = "template example: a `MaybeUninit` byte ring buffer" }, # strip:boundary-example
 ]
 
 [[agree]]
@@ -59,7 +45,6 @@ why = "pin it to the workspace version (scripts/release/set-version.sh)"
 at = [
     { file = "Cargo.toml", pattern = '^version = "(.+)"' },
     { file = "Cargo.toml", pattern = '^\S+ = \{ path = "crates/[^"]+", version = "=([^"]+)"' },
-    { file = "desktop/Cargo.toml", pattern = '^version = "(.+)"' }, # strip:desktop
 ]
 
 # Any other way to write it would hide the version from `internal-pins`.
@@ -79,16 +64,6 @@ pattern = 'uses: [^@]+@(?:[^0-9a-f]|[0-9a-f]{1,39}(?:[^0-9a-f]|$))'
 
 # Every archive a script downloads at the pinned version, one line per platform. A missing line is
 # an error too (exit 2).
-# strip:web begin
-[[agree]]
-id = "bun-sha256"
-why = "a new version needs its SHA-256 in ci/tools.sha256"
-at = [
-    { file = "ci/tools.txt", pattern = '^bun\s+(\S+)' },
-    { file = "ci/tools.sha256", pattern = '  bun-(.+)-linux-x64\.zip$' },
-    { file = "ci/tools.sha256", pattern = '  bun-(.+)-linux-aarch64\.zip$' },
-]
-# strip:web end
 
 [[agree]]
 id = "binstall-sha256"
@@ -152,11 +127,3 @@ file = "Makefile"
 pattern = '^COVERAGE_FLOOR := (\d+)'
 may = "rise"
 
-# strip:desktop begin
-# Every step of the nightly's build job runs in desktop/. A wrong path shows up only at night.
-[[forbid]]
-id = "desktop-script-path"
-why = "the job runs in desktop/: call the script as ../scripts/..."
-files = [".github/workflows/desktop.yml"]
-pattern = '^\s*(- )?run: (bash )?scripts/'
-# strip:desktop end

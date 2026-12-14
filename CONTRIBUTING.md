@@ -7,13 +7,12 @@ of a change is described, without repeating it.
 
 - Toolchain: `rust-toolchain.toml` (rustup installs it on first `cargo` use).
 - Tools at CI's versions: `make tools` (versions in `ci/tools.txt`).
-- Web UI: bun, at the version in `web/package.json` `packageManager`.
 - Several branches at once: `make worktree NAME=<branch>` ([docs/development.md](docs/development.md)).
 
 ## The loop
 
 `cargo c` → `cargo t` → `cargo lint` while you work (`make watch` re-checks on save). Before you
-push, run what CI runs: `make ci`, plus `make web-test` if you touched `web/`. CI's layout, and what
+push, run what CI runs: `make ci`. CI's layout, and what
 to do when main is red: [docs/ci.md](docs/ci.md). A TLA+ spec, a loom-tested module or a Kani
 harness you touched: `scripts/verify.sh` ([docs/verification.md](docs/verification.md)).
 

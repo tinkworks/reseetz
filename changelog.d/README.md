@@ -10,7 +10,7 @@ One file per user-visible change, folded into [CHANGELOG.md](../CHANGELOG.md) at
 - **Body:** one or more `- ` bullets, continuation lines indented two spaces, in the voice of the
   existing entries: what a user notices, not how it was done.
 - **No entry needed:** tests, docs, CI and scripts. A PR that changes shipped code
-  (`crates/`, `apps/`, `desktop/src/`, `web/src/`) and still has nothing to tell users takes the
+  (`crates/`, `apps/`) and still has nothing to tell users takes the
   `no-changelog` label or a `No changelog: <reason>` line in its body.
 
 `scripts/release/changelog.sh check` checks the names and bodies; the `Changelog` workflow runs it

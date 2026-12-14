@@ -7,7 +7,7 @@ How CI is laid out, what a red main means and how to forward-fix it.
 - **Pull requests** get fast feedback. A PR's newer push cancels its older run. Each Rust job
   decides as its first step whether the PR touched anything Rust can see
   (`scripts/ci/changes.sh`, from the path rules in `ci/paths.txt`, which `reseetz-classify` and
-  `scripts/prepush.sh` read too); a docs- or web-only PR skips the steps, and the job still reports
+  `scripts/prepush.sh` read too); a docs-only PR skips the steps, and the job still reports
   success, so required checks stay green. So does a PR of only workflows and scripts that no Rust
   job runs and no test reads; `static` still lints those and runs the scripts' tests. The decision is a step, not a separate `changes` job: a
   `needs:` would put a whole job in front of `test`, the critical path. The same step gates the
@@ -33,7 +33,6 @@ How CI is laid out, what a red main means and how to forward-fix it.
   - `build`: the release binary
   - Kani (in `lint`), for the crates the last commit changed
   - the macOS and Windows tests (`hosts.yml`)
-  - the browser tests, and that the generated TypeScript types match (`e2e` in `web.yml`) <!-- strip:web -->
 
   A change aimed at one of these can ask for it before merging:
   `scripts/ci/dispatch.sh ci integration <branch>`. For Kani that is `ci lint <branch>`, which runs
@@ -93,7 +92,7 @@ the first column hides. Run it before and after a change to compare medians; its
    scripts/ci/dispatch.sh ci test <sha>
    ```
 
-   `scripts/ci/dispatch.sh <workflow> <jobs> [ref]` runs any job of `ci`, `web`, `miri`, `hosts`, `reads`,
+   `scripts/ci/dispatch.sh <workflow> <jobs> [ref]` runs any job of `ci`, `hosts`, `reads`,
    `template` or `strip` alone, at any branch, tag or commit, without a push. It sends a `repository_dispatch` event, which
    needs only Contents write (what a cloud agent session has); the same inputs (`jobs`, `ref`) are
    on each workflow's "Run workflow" button for `workflow_dispatch`. Dispatched runs get their own
@@ -152,7 +151,7 @@ REPO=owner/name EXPLAIN_RED_DIR=../explain-red scripts/ci/explain-red.sh <run-id
 repository, saved API answers, stand-in checks and a fake `gh` that keeps issues in a folder.
 
 Job ids: `ci`: `static`, `lint`, `cross`, `features`, `test`, `integration`, `coverage`,
-`build`. `web`: `web`, `e2e`. `miri`: `miri`. `hosts`: `macos`, `windows`. `reads`: `reads`.
+`build`. `hosts`: `macos`, `windows`. `reads`: `reads`.
 `template`: `template`. `strip`: `strip`. Several at once: `static,lint`; everything: `all`.
 
 The `Hosts` workflow runs the tests on macOS and Windows (CI runs them on Linux and only lints the
@@ -295,14 +294,6 @@ restored by ci-setup or `actions/cache/restore` and saved by an explicit `action
   `cache-prune` job deletes the entries they supersede (`scripts/ci/cache-prune.sh`, which groups
   keys without the SHA as the daily `Audit` sweep does and keeps the newest), so they don't wait a
   day and push the dependency entries out.
-<!-- strip:web begin -->
-- **The Playwright browser** (web `e2e`): `~/.cache/ms-playwright`, keyed on the installed
-  Playwright version. `playwright install-deps --dry-run` simulates the apt install of its whole
-  list and names what's missing. A missing library installs the whole list; missing fonts alone
-  (the runner image lacks Playwright's CJK, Thai and X fonts) don't, since e2e runs headless,
-  compares no screenshots and renders Latin text only. A test that needs those scripts, or a
-  screenshot comparison, has to install them.
-<!-- strip:web end -->
 
 Budget: 8 GB of GitHub's 10 GB per repository (past 10 GB it evicts the least recently used
 entries, CI's own included). The daily `Audit` workflow's `cache` job deletes superseded entries,

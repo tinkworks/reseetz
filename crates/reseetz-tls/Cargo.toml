@@ -1,6 +1,6 @@
 [package]
 name = "reseetz-tls"
-description = "rustls (ring) configs for servers, clients and tunnels; self-signed dev certificates."
+description = "rustls (ring) configs for servers and clients; self-signed dev certificates."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

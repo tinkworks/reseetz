@@ -17,23 +17,7 @@ members = ["."]
 libfuzzer-sys = "0.4"
 reseetz-core = { path = "../crates/reseetz-core" }
 reseetz-tokens = { path = "../crates/reseetz-tokens" }
-reseetz-tunnel = { path = "../crates/reseetz-tunnel" } # strip:tunnel
 
-# strip:tunnel begin
-[[bin]]
-name = "tunnel_path"
-path = "fuzz_targets/tunnel_path.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "allow_rules"
-path = "fuzz_targets/allow_rules.rs"
-test = false
-doc = false
-bench = false
-# strip:tunnel end
 
 [[bin]]
 name = "token_verify"

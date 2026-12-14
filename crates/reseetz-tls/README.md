@@ -1,6 +1,6 @@
 # reseetz-tls
 
-rustls (ring) configs for servers, clients and tunnels; self-signed dev certificates.
+rustls (ring) configs for servers and clients; self-signed dev certificates.
 
 An internal crate of [reseetz](https://github.com/tinkworks/reseetz): its API follows what the
 rest of the workspace needs and may change

@@ -13,14 +13,7 @@ need_stdout = false
 command = ["cargo", "nextest", "run", "--hide-progress-bar", "--failure-output", "final"]
 need_stdout = true
 
-# strip:desktop begin
-[jobs.desktop]
-command = ["cargo", "check", "--all-targets", "--manifest-path", "desktop/Cargo.toml"]
-need_stdout = false
-
-# strip:desktop end
 [keybindings]
 t = "job:test"
 c = "job:clippy"
 n = "job:check"
-d = "job:desktop" # strip:desktop

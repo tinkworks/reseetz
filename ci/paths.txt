@@ -49,7 +49,6 @@ crates/reseetz-server/Cargo.toml     rust release cargo deny types
 crates/reseetz-tokens/Cargo.toml     rust release cargo deny types
 crates/*/Cargo.toml             rust release cargo deny
 apps/*/Cargo.toml               rust release cargo deny
-desktop/Cargo.toml              rust release desktop # strip:desktop
 */Cargo.toml                    rust release
 
 # The workspace's code. reseetz-core, reseetz-server and reseetz-tokens hold the types TypeScript is generated from.
@@ -60,7 +59,6 @@ crates/reseetz-server/*              rust cargo types
 crates/reseetz-tokens/*              rust cargo types
 crates/*                        rust cargo
 apps/*                          rust cargo
-desktop/*                       rust desktop # strip:desktop
 rust-toolchain.toml             rust release cargo desktop
 rustfmt.toml                    rust cargo desktop
 clippy.toml                     rust cargo desktop
@@ -115,8 +113,6 @@ changelog.d/*                   -
 docs/benchmarks.md              rust
 docs/verification/*             tla
 docs/*                          -
-# It has its own workflow, and its build output isn't committed. # strip:web
-web/*                           web # strip:web
 fuzz/*.rs                       cargo # strip:fuzz
 fuzz/*                          - # strip:fuzz
 .bazel*                         - # strip:bazel

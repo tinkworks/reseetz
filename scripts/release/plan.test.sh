@@ -42,7 +42,6 @@ asks "push --before abc" EVENT=push REF_TYPE=branch REF_NAME=main BEFORE=abc
 asks "manual" EVENT=workflow_dispatch REF_TYPE=branch REF_NAME=x
 asks "pr --branch fix --base HEAD^1 --build-path .github/workflows/release.yml --build-path scripts/release/ --build-path ci/Dockerfile --build-path .dockerignore" \
   EVENT=pull_request REF_TYPE=branch HEAD_REF=fix
-grep -qx 'check desktop/Cargo.toml' "$tmp/calls" || fail "desktop's version isn't checked" # strip:desktop
 
 has() { grep -qxF -- "$2" <<<"$1" || fail "no $2 in: $1"; }
 out=$(run EVENT=push REF_TYPE=branch BEFORE=abc FAKE_MODE=release)

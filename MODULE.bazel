@@ -22,7 +22,6 @@ crate.from_cargo(
         "//:Cargo.toml",
         "//apps/reseetz:Cargo.toml",
         "//crates/reseetz-attest:Cargo.toml",
-        "//crates/reseetz-boundary-example:Cargo.toml",  # strip:boundary-example
         "//crates/reseetz-classify:Cargo.toml",
         "//crates/reseetz-client:Cargo.toml",
         "//crates/reseetz-core:Cargo.toml",
@@ -33,8 +32,6 @@ crate.from_cargo(
         "//crates/reseetz-testkit:Cargo.toml",
         "//crates/reseetz-tls:Cargo.toml",
         "//crates/reseetz-tokens:Cargo.toml",
-        "//crates/reseetz-tunnel:Cargo.toml",  # strip:tunnel
-        "//crates/reseetz-web:Cargo.toml",  # strip:web
     ],
 )
 use_repo(crate, "crates")

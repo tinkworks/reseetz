@@ -1,7 +1,0 @@
-load("//bazel:crate.bzl", "reseetz_library")
-
-exports_files(["Cargo.toml"])
-
-reseetz_library(
-    name = "reseetz-boundary-example",
-)

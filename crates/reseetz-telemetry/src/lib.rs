@@ -2,8 +2,8 @@
 //!
 //! - [`init`]: `tracing` subscriber with text or JSON logs, plus (feature `otel`) an OTLP/HTTP
 //!   span exporter when an endpoint is configured.
-//! - [`metrics::Metrics`]: Prometheus/OpenMetrics registry with the HTTP, WebSocket and tunnel
-//!   families the server and tunnel record into, rendered by `/metrics`.
+//! - [`metrics::Metrics`]: Prometheus/OpenMetrics registry with the HTTP and WebSocket
+//!   families the server records into, rendered by `/metrics`.
 //! - [`propagation`]: W3C `traceparent` extract/inject (no-ops without `otel`), so a trace
 //!   continues across `reseetz` client → server hops.
 

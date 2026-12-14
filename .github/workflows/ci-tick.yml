@@ -8,7 +8,7 @@
 name: ci-tick
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] -- no checkout, no PR code runs; label writes only
-    workflows: ["CI","Release","Web"]
+    workflows: ["CI","Release"]
     types: [completed]
 permissions: {}
 concurrency:

@@ -58,10 +58,6 @@ grep -q -- '--base HEAD^1' <<<"$out" || fail "a long commit message skipped the 
 out=$(check origin/main) || fail "an explicit base: $out"
 grep -q -- '--base origin/main' <<<"$out" || fail "the base was ignored: $out"
 ! out=$(FAKE_FAIL=change check) || fail "a failed change check must fail: $out"
-# strip:desktop begin
-! out=$(FAKE_FAIL=stale check) || fail "a stale desktop lockfile must fail: $out"
-grep -q -- '--base' <<<"$out" || fail "the second check must still run: $out"
-# strip:desktop end
 
 rm -rf target
 sums "$(printf '0%.0s' {1..64})"

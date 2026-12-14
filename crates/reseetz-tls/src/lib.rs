@@ -103,7 +103,7 @@ pub fn self_signed(hosts: &[String]) -> Result<SelfSigned, Error> {
     Ok(SelfSigned { identity, cert_pem, key_pem })
 }
 
-/// Server config advertising `alpn` (e.g. `[ALPN_H2, ALPN_HTTP11]`; empty for raw tunnels).
+/// Server config advertising `alpn` (e.g. `[ALPN_H2, ALPN_HTTP11]`; empty for none).
 pub fn server_config(id: Identity, alpn: &[&[u8]]) -> Result<Arc<ServerConfig>, Error> {
     let mut cfg = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?

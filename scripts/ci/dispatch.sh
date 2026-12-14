@@ -8,8 +8,6 @@
 #
 #   workflow  the event type the workflow listens for, then its job ids:
 #               ci      static,lint,cross,features,test,integration,coverage,build
-#               web     web,e2e
-#               miri    miri
 #               reads   reads
 #               hosts   macos,windows
 #               strip   strip
@@ -26,8 +24,6 @@ workflow=$1 jobs=$2 ref=${3:-main}
 
 case "$workflow" in
   ci | hosts | reads | strip | template) ;;
-  web) ;; # strip:web
-  miri) ;; # strip:boundary-example
   *) echo "unknown workflow: $workflow" >&2; usage ;;
 esac
 [[ "$jobs" =~ ^[a-z0-9_-]+(,[a-z0-9_-]+)*$ ]] || { echo "jobs: comma-separated ids, no spaces" >&2; exit 2; }

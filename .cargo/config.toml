@@ -20,8 +20,3 @@ tc = "nextest run -p reseetz-core"
 [env]
 # Tests and tools that look at this get short backtraces without slowing the build.
 RUST_BACKTRACE = { value = "short", force = false }
-# strip:web begin
-# ts-rs's export tests (feature `ts`, so any `--all-features` run) write their TypeScript here
-# instead of into each crate's source directory; `make types` sets the real target, web/src/api/gen.
-TS_RS_EXPORT_DIR = { value = "target/ts-rs", relative = true, force = false }
-# strip:web end

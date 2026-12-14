@@ -25,7 +25,6 @@ ask() {
 
 # The internal pins, and the manifests below, have the workspace version.
 manifests=()
-manifests+=(desktop/Cargo.toml) # strip:desktop
 rc=0
 ask check ${manifests[@]+"${manifests[@]}"} >&2 || rc=$?
 ((rc != 1)) || echo "::error::can't release: run scripts/release/set-version.sh to make the versions agree" >&2

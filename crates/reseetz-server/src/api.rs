@@ -43,8 +43,7 @@ pub fn router(state: AppState) -> Router {
 
 /// [`router`], with `fallback` answering every path no route matches, except under `/api`,
 /// which keeps its JSON 404. The fallback runs inside the same layers (request ids, tracing,
-/// timeouts, compression, security headers). This is how `reseetz serve --features web` mounts the
-/// embedded web UI.
+/// timeouts, compression, security headers).
 pub fn router_with_fallback(state: AppState, fallback: Router) -> Router {
     build(state, Some(fallback))
 }
@@ -131,14 +130,13 @@ fn render_metrics(m: &reseetz_telemetry::metrics::Metrics) -> Response {
 }
 
 /// A router that serves only `GET /metrics` from `metrics` (plus a JSON 404), for processes that
-/// aren't the API server, such as `reseetz tunnel --metrics-addr`.
+/// aren't the API server.
 pub fn metrics_router(metrics: std::sync::Arc<reseetz_telemetry::metrics::Metrics>) -> Router {
     Router::new().route("/metrics", get(move || async move { render_metrics(&metrics) })).fallback(|| async { ApiError::not_found() })
 }
 
 /// Body of `/healthz` and `/readyz` (`probes` only on `/readyz`).
 #[derive(Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))] // strip:web
 pub struct HealthStatus {
     /// `ok`, `unhealthy` or `shutting_down`.
     pub status: &'static str,
@@ -167,7 +165,6 @@ async fn readyz(State(s): State<AppState>) -> Response {
 
 /// Body of `/api/info`.
 #[derive(Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
 #[serde(rename_all = "camelCase")]
 pub struct Info {
     pub http_version: String,
@@ -205,7 +202,6 @@ async fn create_user(State(s): State<AppState>, Json(new): Json<NewUser>) -> Res
 
 /// Body of `POST /api/token`.
 #[derive(Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))] // strip:web
 #[serde(rename_all = "camelCase")]
 pub struct TokenRequest {
     pub sub: String,
@@ -214,7 +210,6 @@ pub struct TokenRequest {
 
 /// Response of `POST /api/token`.
 #[derive(Serialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
 #[serde(rename_all = "camelCase")]
 pub struct TokenResponse {
     pub token: String,

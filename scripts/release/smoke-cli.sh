@@ -35,11 +35,6 @@ wait_up "http://127.0.0.1:$port/healthz"
 "$rb" get "http://127.0.0.1:$port/healthz"
 "$rb" get -i "http://127.0.0.1:$port/api/info"
 "$rb" loadgen -c 4 -d 2s "http://127.0.0.1:$port/healthz"
-# strip:web begin
-# The embedded web UI (--features full includes web).
-"$rb" get "http://127.0.0.1:$port/" | tee "$work/index.html" | head -c 200; echo
-grep -q '<div id="root"></div>' "$work/index.html" || { echo "web UI is not embedded" >&2; exit 1; }
-# strip:web end
 
 "$rb" serve --addr "127.0.0.1:$tls" --self-signed & pids+=($!)
 wait_up "https://127.0.0.1:$tls/healthz"

@@ -21,15 +21,10 @@ PREPUSH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Steps in run order: cheapest first, so the common failure (formatting) costs seconds.
 ALL_STEPS="fmt
-fmt-desktop # strip:desktop
 script-tests unsafe repo-rules lock-rules lint-scripts deny shear clippy clippy-all-features doc
-types # strip:web
 test
-web # strip:web
-desktop-clippy desktop-test # strip:desktop
 "
 QUICK_STEPS="fmt
-fmt-desktop # strip:desktop
 clippy test"
 # Checks of CI's `static` job that run only there, each with the reason. Every other check of that
 # job is a step above (static_checks), and scripts/prepush.test.sh compares the two lists with the
@@ -45,8 +40,6 @@ QUICK_STEPS="$(steps_of "$QUICK_STEPS")"
 step_cmd() {
   case "$1" in
     fmt) echo "cargo fmt --all --check" ;;
-    # rustfmt directly (not cargo fmt) so the desktop workspace's Rune git dep isn't fetched. # strip:desktop
-    fmt-desktop) echo "rustfmt --check --edition 2024 desktop/src/main.rs" ;; # strip:desktop
     script-tests) echo "bash scripts/prepush.test.sh" ;;
     # --all only: its findings depend on the installed tools' versions (pins: ci/tools.txt).
     lint-scripts) echo "scripts/lint.sh" ;;
@@ -58,16 +51,12 @@ step_cmd() {
     clippy) echo "cargo clippy --locked --all-targets --profile ci -- -D warnings" ;;
     clippy-all-features) echo "cargo clippy --locked --all-targets --all-features --profile ci -- -D warnings" ;;
     doc) echo "RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --no-deps --all-features --profile ci" ;;
-    types) echo "make types-check" ;; # strip:web
     test)
       if command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo nextest run --locked --cargo-profile ci --profile ci"
       else
         echo "cargo test --locked --profile ci"
       fi ;;
-    web) echo "make web-test" ;; # strip:web
-    desktop-clippy) echo "cd desktop && cargo clippy --all-targets --profile ci -- -D warnings" ;; # strip:desktop
-    desktop-test) echo "cd desktop && cargo test --profile ci" ;; # strip:desktop
     *) echo "unknown step: $1" >&2; return 2 ;;
   esac
 }
@@ -76,7 +65,6 @@ step_cmd() {
 static_checks() {
   case "$1" in
     fmt | unsafe | repo-rules | lock-rules | deny | shear) echo "$1" ;;
-    fmt-desktop) echo "$1" ;; # strip:desktop
     lint-scripts) echo "actionlint shellcheck typos zizmor links scripts" ;;
     *) echo "-" ;;
   esac
@@ -98,7 +86,6 @@ step_missing() {
     repo-rules) "$PREPUSH_DIR/ci/pinned-binary.sh" tinkworks/repo-rules 2>&1 | grep 'no prebuilt binary' || true ;;
     lock-rules) "$PREPUSH_DIR/ci/pinned-binary.sh" tinkworks/lock-rules 2>&1 | grep 'no prebuilt binary' || true ;;
     shear) command -v cargo-shear >/dev/null 2>&1 || echo "cargo-shear not installed: cargo binstall cargo-shear" ;;
-    web) command -v bun >/dev/null 2>&1 || echo "bun not installed" ;; # strip:web
   esac
   return 0
 }
@@ -163,7 +150,6 @@ plan_steps() {
     case "$step" in
       test) [[ "$rust" == 1 || "$test" == 1 ]] && echo "$step" ;;
       fmt | clippy | clippy-all-features | doc) [[ "$rust" == 1 ]] && echo "$step" ;;
-      fmt-desktop) [[ "$desktop" == 1 ]] && echo "$step" ;; # strip:desktop
       script-tests) [[ "$self" == 1 ]] && echo "$step" ;;
       unsafe) [[ "$rust" == 1 || "$desktop" == 1 || "$unsafe" == 1 ]] && echo "$step" ;;
       deny) [[ "$deny" == 1 ]] && echo "$step" ;;
@@ -173,9 +159,6 @@ plan_steps() {
       lock-rules) [[ "$deny" == 1 ]] && echo "$step" ;;
       # A source edit can drop a dependency's last use.
       shear) [[ "$rust" == 1 || "$deny" == 1 ]] && echo "$step" ;;
-      types) [[ "$types" == 1 ]] && echo "$step" ;; # strip:web
-      web) [[ "$web" == 1 ]] && echo "$step" ;; # strip:web
-      desktop-clippy | desktop-test) [[ "$desktop" == 1 ]] && echo "$step" ;; # strip:desktop
     esac
   done
   return 0

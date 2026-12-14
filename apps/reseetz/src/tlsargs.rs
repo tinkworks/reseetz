@@ -60,12 +60,6 @@ pub(crate) struct ServerTls {
 }
 
 impl ServerTls {
-    // strip:tunnel begin
-    pub(crate) fn enabled(&self) -> bool {
-        self.cert.is_some() || self.self_signed.is_some()
-    }
-
-    // strip:tunnel end
     /// Builds a server config, or `None` when no TLS flags were given.
     pub(crate) fn config(&self, alpn: &[&[u8]]) -> anyhow::Result<Option<std::sync::Arc<reseetz_tls::rustls::ServerConfig>>> {
         let identity = match (&self.cert, &self.key, &self.self_signed) {

@@ -84,9 +84,6 @@ fake clock:
   `Budget::TEST`.
 - The producer is joined only after the event, so a hang fails by name in the wait.
 
-The tunnel tests (`reseetz_tunnel` unit tests and `settle` in `apps/reseetz/tests/e2e.rs`) wait for
-connections to close the same way.
-
 ## The stress lane
 
 ```bash

@@ -16,7 +16,6 @@ on:
       - Hosts
       - Strip
       - Template
-      - Web # strip:web
     types: [completed]
     branches: [main]
   workflow_dispatch:

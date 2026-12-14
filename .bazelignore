@@ -1,7 +1,4 @@
 .claude
-# strip:desktop begin
-desktop/target
-# strip:desktop end
 fuzz
 node_modules
 target

@@ -19,7 +19,6 @@ name: Release
 #   - secret HOMEBREW_TAP_TOKEN in that environment (fine-grained PAT, Contents: read/write on
 #     tinkworks/homebrew-tap). GHCR and attestations use GITHUB_TOKEN.
 #   - optional repo variables: HOMEBREW_TAP=false (skip the tap)
-#     and RELEASE_DESKTOP=false (skip desktop) # strip:desktop
 #   - crates.io (only once a crate opts in, see README "Releases → crates.io"): environment
 #     `crates-io`, and a trusted publisher per crate: this repo, `release.yml`, `crates-io`.
 #   scripts/release/setup-github.sh makes both environments; scripts/release/first-publish.sh
@@ -55,10 +54,6 @@ env:
   RUSTUP_MAX_RETRIES: 10
   RUST_BACKTRACE: short
   IMAGE: ghcr.io/tinkworks/reseetz
-  # strip:web begin
-  # Bump together with web/package.json "packageManager".
-  BUN_VERSION: 1.4.5
-  # strip:web end
 
 # No Actions caches anywhere in this workflow: release builds start from scratch with --locked.
 
@@ -137,38 +132,10 @@ jobs:
           done
           echo "::error::CI did not finish on $SHA within 20 minutes"; exit 1
 
-  # strip:web begin
-  # The web UI, built once and embedded by every reseetz build (--features full includes web).
-  web:
-    needs: verify
-    if: needs.verify.outputs.mode != 'skip'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install bun
-        run: npm install --global "bun@${BUN_VERSION}" && bun --version
-      - run: bun install --frozen-lockfile
-      - run: bun run build
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: web-dist
-          path: web/dist
-          if-no-files-found: error
-          # As long as the run's other artifacts: a re-run of `crates-io` downloads it again.
-          retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
-
-  # strip:web end
   build-cli:
     name: build reseetz (${{ matrix.target }})
     needs:
       - verify
-      - web # strip:web
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -192,12 +159,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # strip:web begin
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: web-dist
-          path: web/dist
-      # strip:web end
       - run: rustup show active-toolchain || rustup toolchain install
       - run: rustup target add "$TARGET"
       - name: Install musl-tools
@@ -239,59 +200,12 @@ jobs:
           if-no-files-found: error
           retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
 
-  # strip:desktop begin
-  build-desktop:
-    name: build desktop (${{ matrix.target }})
-    needs: verify
-    if: needs.verify.outputs.mode != 'skip' && vars.RELEASE_DESKTOP != 'false'
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
-          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
-    defaults:
-      run:
-        shell: bash
-    env:
-      TARGET: ${{ matrix.target }}
-      LABEL: ${{ needs.verify.outputs.label }}
-      VERSION: ${{ needs.verify.outputs.version }}
-      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-      MACOSX_DEPLOYMENT_TARGET: "11.0"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: rustup show active-toolchain || rustup toolchain install
-      - run: rustup target add "$TARGET"
-      - name: Install Rune's Linux build deps
-        if: runner.os == 'Linux'
-        run: scripts/ci/apt-install.sh libxkbcommon-dev libwayland-dev
-      # --locked here (unlike desktop.yml): a stale desktop/Cargo.lock must fail the release.
-      - name: Build
-        working-directory: desktop
-        run: cargo build --locked --release --target "$TARGET"
-      - name: Package
-        run: bash scripts/release/package-desktop.sh "$LABEL" "$VERSION" "$TARGET"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: desktop-${{ matrix.target }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
-  # strip:desktop end
 
   # Funnel: one sorted SHA256SUMS over every file that will be released.
   checksums:
     needs:
       - verify
       - build-cli
-      # build-desktop may be skipped (RELEASE_DESKTOP=false); a skipped need must not skip this. # strip:desktop
-      - build-desktop # strip:desktop
     if: ${{ !cancelled() && !failure() && needs.verify.outputs.mode != 'skip' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -311,13 +225,6 @@ jobs:
           pattern: cli-*
           path: dist
           merge-multiple: true
-      # strip:desktop begin
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: desktop-*
-          path: dist
-          merge-multiple: true
-      # strip:desktop end
       - name: SHA256SUMS
         run: |
           set -euo pipefail
@@ -388,45 +295,6 @@ jobs:
             alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f \
             sh -c 'apk add --no-cache bash >/dev/null && bash scripts/release/smoke-cli.sh dist "$LABEL" "$VERSION" "$TARGET"'
 
-  # strip:desktop begin
-  smoke-desktop:
-    name: smoke desktop (${{ matrix.target }})
-    needs: [verify, checksums, build-desktop]
-    if: ${{ !cancelled() && needs.checksums.result == 'success' && needs.build-desktop.result == 'success' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    # Windows hosted-runner GPU/WARP launch isn't proven yet; flip to false once it is.
-    continue-on-error: ${{ matrix.experimental }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: aarch64-apple-darwin, os: macos-15, experimental: false }
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, experimental: false }
-          - { target: x86_64-pc-windows-msvc, os: windows-2025, experimental: true }
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/release
-            scripts/ci
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-dist
-          path: dist
-      - name: Install a display and software Vulkan
-        if: runner.os == 'Linux'
-        run: scripts/ci/apt-install.sh xvfb libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
-      - name: Launch and wait for Rune's ready receipt
-        env:
-          TARGET: ${{ matrix.target }}
-          LABEL: ${{ needs.verify.outputs.label }}
-        run: bash scripts/release/smoke-desktop.sh dist "$LABEL" "$TARGET"
-  # strip:desktop end
 
   # Per-arch image: native build (no QEMU), push by digest only when publishing, smoke the image.
   docker:
@@ -500,7 +368,6 @@ jobs:
           for _ in $(seq 1 50); do curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1 && break; sleep 0.2; done
           curl -fsS http://127.0.0.1:18080/healthz
           curl -fsS http://127.0.0.1:18080/readyz
-          curl -fsS http://127.0.0.1:18080/ | grep -q '<div id="root"></div>' || { echo "::error::web UI not embedded"; exit 1; } # strip:web
       - name: Record digest
         if: env.PUBLISH == 'true'
         env:
@@ -520,7 +387,6 @@ jobs:
   crates:
     needs:
       - verify
-      - web # strip:web
     if: needs.verify.outputs.mode != 'skip'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -530,14 +396,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # strip:web begin
-      # reseetz-web packages the UI from its own dist/ (crates/reseetz-web/build.rs); gitignored, so the tree
-      # stays clean for publish.sh.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: web-dist
-          path: crates/reseetz-web/dist
-      # strip:web end
       - run: rustup show active-toolchain || rustup toolchain install
       - name: Publishable crates
         id: list
@@ -558,7 +416,6 @@ jobs:
       - verify
       - checksums
       - smoke-cli
-      - smoke-desktop # strip:desktop
       - docker
       - crates
     if: ${{ !cancelled() && !failure() && needs.verify.outputs.publish == 'true' }}
@@ -678,7 +535,7 @@ jobs:
           for f in digests/*; do sources+=("$IMAGE@$(cat "$f")"); done
           docker buildx imagetools create "${tags[@]}" \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --annotation "index:org.opencontainers.image.description=reseetz server (reseetz serve): HTTP/1.1 + HTTP/2, TLS, WebSockets, web UI" \
+            --annotation "index:org.opencontainers.image.description=reseetz server (reseetz serve): HTTP/1.1 + HTTP/2, TLS, WebSockets" \
             --annotation "index:org.opencontainers.image.version=${VERSION}" \
             --annotation "index:org.opencontainers.image.revision=${SHA}" \
             --annotation "index:org.opencontainers.image.licenses=${SPDX_LICENSE}" \
@@ -722,7 +579,6 @@ jobs:
   crates-io:
     needs:
       - verify
-      - web # strip:web
       - crates
       - release
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.crates.outputs.publishable == 'true' }}
@@ -738,14 +594,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # strip:web begin
-      # reseetz-web packages the UI from its own dist/ (crates/reseetz-web/build.rs); gitignored, so the tree
-      # stays clean for publish.sh.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: web-dist
-          path: crates/reseetz-web/dist
-      # strip:web end
       - run: rustup show active-toolchain || rustup toolchain install
       - id: tools
         shell: bash

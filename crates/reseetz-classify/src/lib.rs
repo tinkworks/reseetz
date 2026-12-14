@@ -182,7 +182,6 @@ mod tests {
             ["docs/new.md", "NEW.md", ".github/new.md", "LICENSE-X", "crates/x/src/a.rs", ".github/workflows/new.yml", "x/y.md", "a.rs"]
                 .map(str::to_owned),
         );
-        paths.push("web/new.ts".to_owned()); // strip:web
         paths.push(".bazelnew".to_owned()); // strip:bazel
         let script = repo_root().join("scripts/ci/changes.sh");
         let text = std::fs::read_to_string(&script).expect("read changes.sh");

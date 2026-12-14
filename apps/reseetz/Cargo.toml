@@ -1,6 +1,6 @@
 [package]
 name = "reseetz"
-description = "reseetz CLI: server, HTTP/WebSocket client, load generator, TLS tunnel, certs, tokens."
+description = "reseetz CLI: server, HTTP/WebSocket client, load generator, certs, tokens."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,16 +23,11 @@ otel = ["reseetz-telemetry/otel", "reseetz-server/otel", "reseetz-client/otel"]
 postgres = ["reseetz-db/postgres", "reseetz-jobs/postgres", "reseetz-server/postgres"]
 # Valkey response cache (`--valkey-url`).
 valkey = ["reseetz-db/valkey", "reseetz-server/valkey"]
-# strip:web begin
-# The web UI embedded in the binary, served by `reseetz serve` (build it first: `make web`).
-web = ["dep:reseetz-web"]
-# strip:web end
 # Everything (what releases and the Docker image ship).
 full = [
     "otel",
     "postgres",
     "valkey",
-    "web", # strip:web
 ]
 
 [lints]
@@ -51,18 +46,14 @@ reseetz-server.workspace = true
 reseetz-tls.workspace = true
 reseetz-tokens.workspace = true
 reseetz-telemetry.workspace = true
-reseetz-tunnel.workspace = true # strip:tunnel
-reseetz-web = { workspace = true, optional = true } # strip:web
 ring.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-# The e2e suite mounts a stand-in fallback router (what `--features web` mounts).
+# The e2e suite mounts a stand-in fallback router.
 axum.workspace = true
-# The tunnel tests' concurrent requests. # strip:tunnel
-futures-util.workspace = true # strip:tunnel
 # The Store contract suite, run against PgStore in the integration job.
 reseetz-jobs = { workspace = true, features = ["conformance"] }
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").

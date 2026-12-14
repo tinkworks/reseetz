@@ -40,8 +40,6 @@ jobs:
           crates=(
             reseetz-core
             reseetz-tokens
-            reseetz-tunnel # strip:tunnel
-            reseetz-boundary-example # strip:boundary-example
           )
           args=()
           for c in "${crates[@]}"; do args+=(-p "$c"); done

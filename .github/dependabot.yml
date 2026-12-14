@@ -16,50 +16,7 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
-  # strip:desktop begin
-  # The desktop app is its own workspace (desktop/Cargo.lock). Rune's `rev` and every
-  # [patch.crates-io] entry move together by hand (AGENTS.md), so Rune's crates are not proposed.
-  - package-ecosystem: cargo
-    directory: /desktop
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 3
-    ignore:
-      # A path dependency brings the root manifest in, so this entry needs the pin above too.
-      - dependency-name: tokio-tungstenite
-        update-types: ["version-update:semver-minor", "version-update:semver-major"]
-      - dependency-name: rune
-      - dependency-name: winit
-      - dependency-name: sctk-adwaita
-      - dependency-name: parley_engine
-      - dependency-name: wgpu-hal
-      - dependency-name: accesskit_windows
-      - dependency-name: accesskit_macos
-    groups:
-      desktop:
-        patterns: ["*"]
-  # strip:desktop end
-  # strip:web begin
-  - package-ecosystem: bun
-    directory: /web
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 3
-    ignore:
-      # typescript-eslint refuses to run on TypeScript 7 (typescript-eslint#10940). Drop this once it does.
-      - dependency-name: typescript
-        update-types: ["version-update:semver-major"]
-    groups:
-      web:
-        patterns: ["*"]
-  # strip:web end
   # rust-toolchain.toml.
-  # strip:desktop begin
-  # The pin matches Rune's toolchain (desktop/): treat this PR as a prompt to
-  # bump Rune and `rust-version` with it, not as something to merge alone.
-  # strip:desktop end
   - package-ecosystem: rust-toolchain
     directory: /
     schedule:

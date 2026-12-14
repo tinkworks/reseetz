@@ -1,6 +1,5 @@
 # cargo-deny: dependency policy for the root workspace, enforced in CI (`static` job).
 # Run locally: `cargo deny check` (install: `cargo binstall cargo-deny`).
-# The desktop workspace is not checked: Rune brings its own large, duplicated GPU tree. # strip:desktop
 
 [graph]
 # Feature-gated backends (otel, postgres, valkey, ...) must follow the policy too.

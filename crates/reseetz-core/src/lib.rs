@@ -1,4 +1,4 @@
-//! Dependency-light building blocks shared by the server, client, CLI and desktop app.
+//! Dependency-light building blocks shared by the server, client and CLI.
 //!
 //! Everything that reads time takes a [`clock::Clock`] so tests drive it with [`clock::Fake`]
 //! instead of sleeping. Nothing here depends on an async runtime.

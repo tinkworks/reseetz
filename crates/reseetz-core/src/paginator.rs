@@ -50,7 +50,6 @@ pub fn decode<T: DeserializeOwned>(cursor: &str) -> Result<T, CursorError> {
 
 /// Response envelope for list endpoints.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))] // strip:web
 #[serde(rename_all = "camelCase")]
 pub struct Page<T> {
     pub items: Vec<T>,
