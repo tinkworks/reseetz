@@ -1,0 +1,10 @@
+{
+  // Codespaces / VS Code Dev Containers: the same setup a cloud agent runs
+  // (scripts/cloud-env-setup.sh; docs/development.md#cloud-agents-and-fresh-vms).
+  "name": "rust-build",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
+  "postCreateCommand": "scripts/cloud-env-setup.sh",
+  "remoteEnv": {
+    "PATH": "/home/vscode/.cargo/bin:/home/vscode/.local/bin:${containerEnv:PATH}"
+  }
+}

@@ -1,0 +1,14 @@
+target
+# strip:desktop begin
+desktop
+# strip:desktop end
+.git
+certs
+.env
+# strip:web begin
+web/node_modules
+web/dist
+web/coverage
+web/test-results
+web/playwright-report
+# strip:web end

@@ -1,0 +1,80 @@
+# Version updates, grouped into one PR per ecosystem per week. Each entry states its cooldown: a
+# release must be this many days old before a PR proposes it, so a broken or yanked release is
+# usually caught by others first. Security updates ignore the cooldown.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    ignore:
+      # Pinned to the version axum depends on; bump together with axum (see deny.toml [bans]).
+      - dependency-name: tokio-tungstenite
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+    groups:
+      cargo:
+        patterns: ["*"]
+  # strip:desktop begin
+  # The desktop app is its own workspace (desktop/Cargo.lock). Rune's `rev` and every
+  # [patch.crates-io] entry move together by hand (AGENTS.md), so Rune's crates are not proposed.
+  - package-ecosystem: cargo
+    directory: /desktop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    ignore:
+      # A path dependency brings the root manifest in, so this entry needs the pin above too.
+      - dependency-name: tokio-tungstenite
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: rune
+      - dependency-name: winit
+      - dependency-name: sctk-adwaita
+      - dependency-name: parley_engine
+      - dependency-name: wgpu-hal
+      - dependency-name: accesskit_windows
+      - dependency-name: accesskit_macos
+    groups:
+      desktop:
+        patterns: ["*"]
+  # strip:desktop end
+  # strip:web begin
+  - package-ecosystem: bun
+    directory: /web
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    ignore:
+      # typescript-eslint refuses to run on TypeScript 7 (typescript-eslint#10940). Drop this once it does.
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+    groups:
+      web:
+        patterns: ["*"]
+  # strip:web end
+  # rust-toolchain.toml.
+  # strip:desktop begin
+  # The pin matches Rune's toolchain (desktop/): treat this PR as a prompt to
+  # bump Rune and `rust-version` with it, not as something to merge alone.
+  # strip:desktop end
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    ignore:
+      # A release's tag still runs the release before it (tinkworks/ci-setup#5): pin the commit after it by hand.
+      - dependency-name: tinkworks/ci-setup
+    groups:
+      actions:
+        patterns: ["*"]

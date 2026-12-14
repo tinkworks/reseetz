@@ -1,0 +1,10 @@
+load("//bazel:crate.bzl", "rb_library")
+
+exports_files(["Cargo.toml"])
+
+rb_library(
+    name = "rb-tokens",
+    deps = [
+        "//crates/rb-core",
+    ],
+)

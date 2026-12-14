@@ -1,0 +1,92 @@
+name: Reads
+
+# The tests under strace, on main: every repository path a test opens, stats or runs, checked
+# against the reads `rb-classify audit` finds in the source and `ci/runtime-reads.txt` declares
+# (crates/rb-classify/src/trace.rs). It finds what the source scan can't see: a read through a
+# variable that a pull request could skip by changing only that path, and paths nothing declares.
+# The report goes to the run summary, and a finding fails the run (#107). A main run's first
+# report was clean (224 tests, 257 paths, 0 findings), so a new finding is something a merge added.
+# On main only, after the merge, like `hosts.yml`: `test` runs the same tests on every PR. A red
+# run is fixed forward; `scripts/ci/dispatch.sh reads reads <ref>` runs it at one commit.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Comma-separated job ids (reads) or all"
+        required: false
+        default: all
+        type: string
+      ref:
+        description: "Branch, tag or full commit SHA to check out (default: the workflow's ref)"
+        required: false
+        type: string
+  repository_dispatch:
+    types: [reads]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: reads-${{ contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && github.run_id || github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+  RUST_BACKTRACE: short
+
+jobs:
+  reads:
+    if: contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs || 'all'), ',reads,') || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # The dependencies are the entry that CI's `test` job saves: same profile, so the same build. This
+      # workflow saves none of its own.
+      - id: setup
+        continue-on-error: true
+        uses: tinkworks/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c # 0.2.0
+        with:
+          sha: ${{ inputs.ref || github.event.client_payload.ref }}
+          deps-prefix: deps-${{ runner.os }}-${{ runner.arch }}-test-
+      # When ci-setup failed: the code and the toolchain alone (docs/ci.md, "Getting a job ready").
+      - if: steps.setup.outcome == 'failure'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+      - if: steps.setup.outcome == 'failure'
+        uses: ./.github/actions/toolchain
+      - id: tools
+        shell: bash
+        run: echo "list=$(scripts/ci/tools.sh install-action cargo-nextest)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: ${{ steps.tools.outputs.list }}
+      - run: scripts/ci/apt-install.sh strace
+      - run: cargo nextest run --locked --cargo-profile ci --profile ci --no-run --cargo-quiet
+      - run: cargo build --locked --profile ci -p rb-classify
+      # A test that fails under the trace's slowdown is a warning here: the report still covers
+      # every test that ran, and `test` in ci.yml is where a failure counts.
+      - name: trace
+        run: |
+          syscalls=$(target/ci/rb-classify trace --syscalls)
+          if ! strace -f -qq -y -e signal=none -s 400 -e "trace=$syscalls" -o "$RUNNER_TEMP/strace.txt" \
+            cargo nextest run --locked --cargo-profile ci --profile ci --cargo-quiet --no-fail-fast; then
+            echo "::warning::some tests failed under strace; the report covers the ones that ran"
+          fi
+        env:
+          PBT_SEED: "20261212"
+          PBT_FAILURE_DIR: none
+      # Exits 1 on a finding, and on a log in which no test ran; the summary gets the report first.
+      - name: report
+        run: |
+          status=0
+          target/ci/rb-classify trace "$RUNNER_TEMP/strace.txt" > "$RUNNER_TEMP/report.txt" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/report.txt"
+          { echo '### Run-time reads'; echo '```'; cat "$RUNNER_TEMP/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

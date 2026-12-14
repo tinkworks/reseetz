@@ -1,0 +1,4 @@
+# Fuzzing needs nightly (-Zsanitizer). Pinned so a corpus run is reproducible; bump it on purpose.
+[toolchain]
+channel = "nightly-2026-12-11"
+profile = "minimal"

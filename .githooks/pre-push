@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Runs the change-aware gate before every push (installed by scripts/install-hooks.sh).
+# Skip it once with `git push --no-verify`. With `git config rb.attest true`, the gate checks a
+# clean worktree of HEAD, signs the result and pushes it to refs/attest/<sha> (docs/attest.md).
+root="$(git rev-parse --show-toplevel)"
+if [[ "$(git config --bool rb.attest)" == true ]]; then
+  exec "$root/scripts/prepush.sh" --attest --publish "$1"
+fi
+exec "$root/scripts/prepush.sh"

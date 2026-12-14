@@ -1,0 +1,12 @@
+# Text files are LF in every checkout, Windows included: a CRLF fixture or script changes what a
+# test reads and breaks bash. Binary files are never converted.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
+*.woff2 binary
+
+# Append-only lists whose line order doesn't matter: a merge keeps both sides' lines instead of
+# conflicting. Only for files of independent one-item bullets, never anything with structure
+# (tables, headings, ordered steps); union keeps both sides' text, it doesn't reconcile it.
+docs/benchmarks-pending.md merge=union

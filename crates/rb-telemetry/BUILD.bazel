@@ -1,0 +1,7 @@
+load("//bazel:crate.bzl", "rb_library")
+
+exports_files(["Cargo.toml"])
+
+rb_library(
+    name = "rb-telemetry",
+)

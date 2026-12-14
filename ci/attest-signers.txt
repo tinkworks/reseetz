@@ -1,0 +1,4 @@
+# Who may sign pre-push attestations (docs/attest.md): one `<public key hex> <name>` per line.
+# `rb-attest keygen` prints a new key's line. PR CI reads this file from the PR's base, and a PR
+# that changes it gets no attested path, so a key is added by a reviewed PR that runs full CI.
+# Empty until the owner decides per-person or per-agent keys (#104).

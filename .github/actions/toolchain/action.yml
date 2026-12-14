@@ -1,0 +1,18 @@
+name: Rust toolchain
+description: >-
+  The toolchain rust-toolchain.toml pins: restored from the Actions cache (keyed on that file),
+  else installed with rustup. For jobs that don't use tinkworks/ci-setup, which finds the same entry.
+  Only ci.yml's `static` job saves it, from main's pushes (docs/ci.md, "Caches").
+runs:
+  using: composite
+  steps:
+    # The path and key are ci-setup's defaults, letter for letter. `1.*` is the pinned toolchain only:
+    # the runner's preinstalled one is called stable.
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.rustup/toolchains/1.*
+        key: toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+    # On a hit `show` finds the toolchain and nothing installs (the key hashes rust-toolchain.toml,
+    # which names the components); on a miss rustup installs it.
+    - shell: bash
+      run: rustup show active-toolchain || rustup toolchain install

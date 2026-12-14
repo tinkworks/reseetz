@@ -1,0 +1,50 @@
+# Coverage-guided fuzz targets (cargo fuzz, libFuzzer). Its own workspace and lockfile, on the
+# nightly pinned in rust-toolchain.toml here; the main workspace never builds it. See docs/fuzzing.md.
+[package]
+name = "rb-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rb-core = { path = "../crates/rb-core" }
+rb-tokens = { path = "../crates/rb-tokens" }
+rb-tunnel = { path = "../crates/rb-tunnel" } # strip:tunnel
+
+# strip:tunnel begin
+[[bin]]
+name = "tunnel_path"
+path = "fuzz_targets/tunnel_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "allow_rules"
+path = "fuzz_targets/allow_rules.rs"
+test = false
+doc = false
+bench = false
+# strip:tunnel end
+
+[[bin]]
+name = "token_verify"
+path = "fuzz_targets/token_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cursor_decode"
+path = "fuzz_targets/cursor_decode.rs"
+test = false
+doc = false
+bench = false

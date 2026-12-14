@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Is a tool's main faster than its latest release, with the same answers?
+
+  faster <tool> <directory> -- <argument>...
+
+Runs `<tool> <argument>...` in <directory> with the latest released binary and with one built from the
+tool's main, in turns, and compares exit codes, output and wall time. The last line is the verdict:
+
+  faster    main wins by 10% or more, in three runs out of four
+  slower    main loses by 5% or more, in three runs out of four
+  same      neither
+  differs   another exit code or other output, or an answer that isn't always the same while the released
+            one is: not a speed release, whatever the time
+
+Exit codes: 0 for faster, 1 for any other verdict, 2 when it can't tell.
+
+What it can't see: files the command writes, and which crates one-unit compiled or linted, since cargo
+says so only when it has work to do. For one-unit it compares the tool's own lines and the tests that ran.
+It names the commit it built, which is the only one the verdict is about. Needs gh, git and cargo on an
+Apple silicon Mac: the Linux releases use another C library than a local build, so timing the two would
+compare the libraries. Builds through compile-slot, next to this file.
+"""
+
+import hashlib
+import json
+import os
+import platform
+import re
+import statistics
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+
+OWNER = "kaeawc"
+TOOLS = ("ci-verdict", "lock-rules", "one-unit", "release-plan", "repo-rules")
+RUNS = 20
+TARGET = "aarch64-apple-darwin"
+# one-unit's own lines, then cargo test's and nextest's lines about tests.
+ONE_UNIT = re.compile(r"one-unit: |running \d+ test|test |\s*(PASS|FAIL|SKIP|Summary|Starting)\b")
+
+
+def fail(why):
+    print(f"faster: {why}", file=sys.stderr)
+    sys.exit(2)
+
+
+def run(*command, **options):
+    done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, **options)
+    if done.returncode:
+        fail(f"{' '.join(command)}: {done.stderr.strip()[-600:]}")
+    return done.stdout.strip()
+
+
+def released(tool, scratch):
+    """The latest release's binary, checked against its .sha256."""
+    tag = json.loads(run("gh", "release", "view", "--repo", f"{OWNER}/{tool}", "--json", "tagName"))["tagName"]
+    archive = f"{tool}-{TARGET}-{tag}.tar.gz"
+    run("gh", "release", "download", tag, "--repo", f"{OWNER}/{tool}", "--dir", scratch, "--pattern", f"{archive}*")
+    path = os.path.join(scratch, archive)
+    with open(path, "rb") as file, open(f"{path}.sha256", encoding="utf-8") as sums:
+        if hashlib.sha256(file.read()).hexdigest() != sums.read().split()[0]:
+            fail(f"{archive} doesn't match its checksum")
+    home = os.path.join(scratch, "released")
+    with tarfile.open(path) as tar:
+        tar.extractall(home, filter="data")
+    return tag, os.path.join(home, tool)
+
+
+def built(tool, scratch):
+    """main's binary."""
+    source = os.path.join(scratch, "main")
+    run("git", "clone", "--quiet", "--depth", "1", f"https://github.com/{OWNER}/{tool}.git", source)
+    slot = os.path.join(os.path.dirname(os.path.abspath(__file__)), "compile-slot")
+    # No RUSTUP_TOOLCHAIN from the caller: the tool's own rust-toolchain.toml decides.
+    env = {key: value for key, value in os.environ.items() if key not in ("RUSTUP_TOOLCHAIN", "CARGO_TARGET_DIR")}
+    run(slot, "cargo", "build", "--release", "--locked", "--quiet", cwd=source, env=env)
+    return run("git", "-C", source, "rev-parse", "HEAD"), os.path.join(source, "target", "release", tool)
+
+
+def once(tool, binary, arguments, directory):
+    start = time.perf_counter()
+    done = subprocess.run([binary, *arguments], cwd=directory, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          errors="replace")
+    took = time.perf_counter() - start
+    # The tools print how long they took, which is the one thing allowed to change. Whole seconds stay:
+    # those are limits and settings.
+    streams = [re.sub(r"\d+(\.\d+ ?m?s| ?ms)\b", "<time>", text) for text in (done.stdout, done.stderr)]
+    if tool == "one-unit":  # It passes cargo's output through: progress in any order, tests in any order.
+        streams = ["\n".join(sorted(line.strip() for line in text.splitlines() if ONE_UNIT.match(line))) for text in streams]
+    return took, (done.returncode, *streams)
+
+
+def verdict(old, new):
+    """Compares paired times."""
+    before, after = statistics.median(old), statistics.median(new)
+    wins = sum(b < a for a, b in zip(old, new))
+    if after <= before * 0.9 and wins * 4 >= len(old) * 3:
+        return "faster"
+    if after >= before * 1.05 and sum(b > a for a, b in zip(old, new)) * 4 >= len(old) * 3:
+        return "slower"
+    return "same"
+
+
+def main():
+    arguments = sys.argv[1:]
+    if len(arguments) < 4 or arguments[2] != "--" or arguments[0] not in TOOLS:
+        print(__doc__, file=sys.stderr)
+        sys.exit(2)
+    tool, directory, command = arguments[0], arguments[1], arguments[3:]
+    if not os.path.isdir(directory):
+        fail(f"{directory} isn't a directory")
+    if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
+        fail("needs an Apple silicon Mac")
+    with tempfile.TemporaryDirectory(prefix="faster-") as scratch:
+        tag, old = released(tool, scratch)
+        commit, new = built(tool, scratch)
+        names = (tag, f"main {commit}")
+        answers = [once(tool, binary, command, directory)[1] for binary in (old, new)]
+        print(f"{tool} {' '.join(command)}: exit {answers[0][0]}")
+        if answers[0][0] not in (0, 1):
+            fail(f"{tag} can't run this command here, so its time says nothing:\n{answers[0][2].strip()[-600:]}")
+        if answers[0] != answers[1]:
+            for name, (code, out, err) in zip(names, answers):
+                print(f"--- {name}, exit {code}\n{out.strip()}\n--- {name}, stderr\n{err.strip()}")
+            print("differs")
+            sys.exit(1)
+        times = ([], [])
+        for index in range(RUNS):
+            # Take turns going first, so a busy moment or a warm cache doesn't favor one of them.
+            for side in (0, 1) if index % 2 else (1, 0):
+                took, answer = once(tool, (old, new)[side], command, directory)
+                if answer != answers[side]:
+                    print(f"{names[side]} doesn't answer the same way every time")
+                    if side == 0:
+                        fail("there is nothing to compare with")
+                    print("differs")
+                    sys.exit(1)
+                times[side].append(took)
+    for name, side in zip(names, times):
+        print(f"{name}: median {statistics.median(side) * 1000:.1f} ms ({min(side) * 1000:.1f}-{max(side) * 1000:.1f}), {RUNS} runs")
+    answer = verdict(*times)
+    print(answer)
+    sys.exit(answer != "faster")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:  # An uncaught one would exit 1, which is a verdict.
+        fail(f"{type(error).__name__}: {error}")

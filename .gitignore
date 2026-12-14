@@ -1,0 +1,26 @@
+/target
+# strip:desktop begin
+/desktop/target
+# strip:desktop end
+/certs
+.env
+junit.xml
+lcov.info
+*.png
+!docs/**/*.png
+# strip:bazel begin
+# Bazel (docs/bazel.md): its output links, grotz's address and key, and a lockfile that would change
+# with every Cargo.lock update (crate versions and checksums are already pinned there).
+/bazel-*
+/user.bazelrc
+/MODULE.bazel.lock
+# strip:bazel end
+# scripts/release output
+/dist/
+# tear-pbt saves local failures here and replays them first; a real bug becomes a named test.
+.tear-failures/
+__pycache__/
+# TLC run by hand, not through scripts/verify.sh (which keeps its state under target/).
+/docs/verification/states/
+/docs/verification/*_TTrace_*
+/docs/verification/*.out

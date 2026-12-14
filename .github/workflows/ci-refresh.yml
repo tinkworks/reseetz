@@ -1,0 +1,70 @@
+# When main's CI goes green after red, update the branch of each open pull request whose last CI run
+# failed only because main was red at the base it tested (#148): the same job, and a test both
+# name where both name some. A re-run would test the old base again. A PR from a fork, or one
+# whose branch doesn't merge cleanly, gets a comment instead. Not every PR on every merge: that
+# multiplies CI by the number of open PRs. scripts/ci/stale-base.py does the matching; docs/ci.md,
+# "My PR is red: is it me?".
+# The update is pushed with a token of the repository's App (GH_APP_ID, GH_APP_PRIVATE_KEY): a push
+# made with the workflow's own GITHUB_TOKEN starts no CI. Without the App, it comments only.
+# Manual run (Actions tab): picks the newest finished run on main, a dry run unless told otherwise.
+name: ci-refresh
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- checks out main only, runs no PR code
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "A green CI run on main (id); default: main's newest finished run"
+        required: false
+        type: string
+      dry-run:
+        description: "Only print what it would do"
+        required: false
+        type: boolean
+        default: true
+permissions: {}
+concurrency:
+  group: ci-refresh
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      # write: without the App, the fallback comment goes out with this token.
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - name: Is the App set up?
+        id: app-set
+        env:
+          APP_ID: ${{ secrets.GH_APP_ID }}
+        run: echo "set=$([[ -n "$APP_ID" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Mint the App token
+        id: app
+        if: steps.app-set.outputs.set == 'true'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.GH_APP_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Refresh the pull requests main's fix helps
+        env:
+          REPO: ${{ github.repository }}
+          WORKFLOW: ci.yml
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run }}
+          DRY_RUN: ${{ inputs.dry-run && '1' || '0' }}
+          COMMENT_ONLY: ${{ steps.app-set.outputs.set != 'true' && '1' || '0' }}
+          GH_TOKEN: ${{ github.token }}
+          WRITE_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 -I scripts/ci/stale-base.py refresh | tee -a "$GITHUB_STEP_SUMMARY"

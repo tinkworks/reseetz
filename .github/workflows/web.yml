@@ -1,0 +1,172 @@
+name: Web
+
+# The web UI (web/) and its Rust side (crates/rb-web, the ts-rs DTOs). Path-filtered: commits
+# that touch neither skip it. Nothing else in CI needs bun.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "web/**"
+      - "crates/rb-web/**"
+      - "crates/rb-server/**"
+      - "crates/rb-core/**"
+      - "crates/rb-tokens/**"
+      - "apps/rb/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "Makefile"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths: *paths
+  # Run one job at one commit (docs/ci.md): "Run workflow", or
+  # `scripts/ci/dispatch.sh web <jobs> <ref>` (repository_dispatch).
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Comma-separated job ids (web,e2e) or all"
+        required: false
+        default: all
+        type: string
+      ref:
+        description: "Branch, tag or full commit SHA to check out (default: the workflow's ref)"
+        required: false
+        type: string
+  repository_dispatch:
+    types: [web]
+
+# Main coalesces (never cancels; the newest push waits), PRs cancel superseded runs, dispatched
+# runs get their own group. See ci.yml.
+concurrency:
+  group: web-${{ contains(fromJSON('["workflow_dispatch","repository_dispatch"]'), github.event_name) && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Bump together with web/package.json "packageManager".
+  BUN_VERSION: 1.4.5
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  # Lint, types, unit/component tests with the coverage gate, dead code, production build.
+  web:
+    if: contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs || 'all'), ',web,') || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+      # Only GitHub-owned actions are allowed, so no oven-sh/setup-bun: npm (preinstalled, with
+      # registry integrity checks) installs the pinned version.
+      - name: Install bun
+        run: npm install --global "bun@${BUN_VERSION}" && bun --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+      - run: bun run lint:types
+      - run: bun run typecheck
+      - run: bun run test:coverage
+      - run: bun run coverage:check
+      - run: bun run dead-code
+      - run: bun run build
+      # The router plugin regenerates routeTree.gen.ts on build; a stale committed copy fails here.
+      - name: Route tree is up to date
+        run: git diff --exit-code -- src/routeTree.gen.ts
+
+  # Rust side: ts-rs bindings match the DTOs, then Playwright + axe against the real binary
+  # (`rb serve` built with --features web, so the embedded assets and headers are what ships).
+  e2e:
+    if: github.event_name != 'pull_request' && (contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs || 'all'), ',e2e,') || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.event.client_payload.ref }}
+      - uses: ./.github/actions/toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: web
+          save-if: ${{ github.event_name == 'push' }}
+      - name: TypeScript bindings match the Rust DTOs
+        run: |
+          make types
+          git diff --exit-code -- web/src/api/gen
+          test -z "$(git status --porcelain -- web/src/api/gen)" || { git status --short -- web/src/api/gen; exit 1; }
+      - name: Install bun
+        run: npm install --global "bun@${BUN_VERSION}" && bun --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('web/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+        working-directory: web
+      - run: bun run build
+        working-directory: web
+      - run: cargo build --locked --profile ci -p rb --features web
+      # The browser download is cached by Playwright version (it changes only when bun.lock moves
+      # Playwright); apt (install-deps: apt-get update and install) runs only as the step below says.
+      - name: Playwright version
+        id: playwright
+        working-directory: web
+        run: |
+          v=$(jq -er .version node_modules/playwright-core/package.json)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - id: browser
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      - name: Playwright browser
+        working-directory: web
+        run: bunx playwright install chromium
+      # `--dry-run` simulates `install-deps` (apt-get -s over its whole list) and lists what's
+      # missing. Any missing library: apt installs the whole list. Only fonts missing (the image
+      # lacks CJK, Thai and X fonts): skipped, since e2e is headless, compares no screenshots and
+      # renders Latin text only. A dry run that errors falls back to the full install.
+      - name: Playwright system packages
+        working-directory: web
+        run: |
+          out=$(bunx playwright install-deps --dry-run chromium 2>&1) || true
+          echo "$out"
+          if grep -q '^All system dependencies are installed' <<<"$out"; then exit 0; fi
+          if grep -q '^Missing system dependencies' <<<"$out" &&
+            ! sed -n 's/^  //p' <<<"$out" | grep -qvE '^x?fonts-'; then
+            echo "only fonts are missing: no apt"
+            exit 0
+          fi
+          bunx playwright install-deps chromium
+      - if: steps.browser.outputs.cache-hit != 'true' && github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.browser.outputs.cache-primary-key }}
+      - name: E2E + accessibility
+        working-directory: web
+        env:
+          RB_BIN: ../target/ci/rb
+        run: bun run e2e
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report
+          path: |
+            web/playwright-report
+            web/test-results
+          retention-days: 7
+          if-no-files-found: ignore

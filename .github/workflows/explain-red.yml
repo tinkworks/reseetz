@@ -1,0 +1,147 @@
+# When a workflow fails on a push to main, find out why and keep one open issue saying so (#170):
+# whether the failed check also fails on the last green commit (something outside changed), the
+# first merge it fails at, and why that pull request was green. scripts/ci/explain-red.sh does the
+# work; docs/ci.md, "Why main is red". Closes the issue when every workflow passes on main again.
+# Manual run (Actions tab, on main): explain one run of a push to main by its id.
+#
+# Only runs of a push to this repository's main start anything: pull request runs are filtered out
+# by `branches:` and the jobs' `if:` (a fork's branch may be called main too). The job that runs
+# the repository's code reads only, and runs main's commits only (explain-red.sh refuses others).
+# The jobs that write the issue run explain-red-issue.sh from main and post the report as text.
+name: explain-red
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] -- runs main's code only, at commits already on main
+    workflows:
+      - CI
+      - Hosts
+      - Strip
+      - Template
+      - Web # strip:web
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "A failed run of a push to main (id)"
+        required: true
+        type: string
+permissions: {}
+# Red runs of one workflow on main share a group, so two bisects of it never run at once; GitHub
+# keeps one pending run per group, so of several red pushes queued behind a bisect the latest is
+# explained. Everything else (a green run, a manual one) gets a group of its own: no other run can
+# replace a red one, and closing the issue never waits for a bisect.
+concurrency:
+  group: explain-red-${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'failure' && format('wf-{0}', github.event.workflow_run.workflow_id) || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  explain:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      # Replaced by the script's report; what the issue says if a step before it fails.
+      - name: Start the report
+        env:
+          OUT: ${{ runner.temp }}/out
+        run: |
+          mkdir -p "$OUT"
+          echo "**explain-red failed**: it stopped before explain-red.sh ran." > "$OUT/report.md"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/toolchain
+      - id: tools
+        # Pinned in ci/tools.txt: what the failed checks it reruns use.
+        run: echo "list=$(scripts/ci/tools.sh install-action cargo-nextest cargo-deny cargo-shear)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: ${{ steps.tools.outputs.list }}
+      - name: Explain the red run
+        env:
+          # The script hands it to `gh` only, never to the checks it runs.
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run }}
+          EXPLAIN_RED_DIR: ${{ runner.temp }}/explain-red
+          OUT: ${{ runner.temp }}/out
+        run: |
+          status=0
+          scripts/ci/explain-red.sh "$RUN_ID" > "$OUT/report.md" || status=$?
+          cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: explain-red
+          path: ${{ runner.temp }}/out/
+          retention-days: 30
+
+  # One open issue, labeled main-red-explained, kept from the runs' conclusions on main rather than
+  # from what the issue says, so the report and close jobs of different workflows need no lock (a
+  # shared concurrency group would keep only one pending job and drop the others' updates). Two
+  # that open an issue at once: the newer is closed as a duplicate. explain-red-issue.sh.
+  report:
+    needs: explain
+    if: always() && needs.explain.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows/explain-red.yml
+            scripts/ci/explain-red-issue.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: explain-red
+          path: ${{ runner.temp }}/out
+      - name: Keep the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run }}
+          RESULT: ${{ needs.explain.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REPORT: ${{ runner.temp }}/out/report.md
+        run: scripts/ci/explain-red-issue.sh report "$RUN_ID" "$REPORT" "$RESULT" "$RUN_URL"
+
+  # A workflow passed on main: close the issue when none is red any more, else say what still is.
+  close:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/workflows/explain-red.yml
+            scripts/ci/explain-red-issue.sh
+          sparse-checkout-cone-mode: false
+      - name: Close the issue when main is green
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: scripts/ci/explain-red-issue.sh close "$RUN_ID"

@@ -1,0 +1,79 @@
+# The local stack `rb devup` drives: Postgres, Valkey, an OpenTelemetry collector and the API.
+#   rb devup up            # all services, waits for health checks
+#   rb devup up postgres valkey && eval "$(rb devup env)" && cargo run -p rb --features full -- serve --migrate
+# Ports, user and password match `rb devup env` (an e2e test keeps them in step).
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: appuser
+      POSTGRES_PASSWORD: apppass
+      POSTGRES_DB: appdb
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U appuser -d appdb"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:8
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  otel-collector:
+    image: otel/opentelemetry-collector:0.115.1
+    command: ["--config=/etc/otelcol/config.yaml"]
+    configs:
+      - source: otelcol
+        target: /etc/otelcol/config.yaml
+    ports: ["127.0.0.1:4318:4318"]
+
+  api:
+    build:
+      context: .
+      dockerfile: ci/Dockerfile
+      args:
+        PROFILE: release
+    environment:
+      DATABASE_URL: postgres://appuser:apppass@postgres:5432/appdb?sslmode=disable
+      VALKEY_URL: redis://valkey:6379
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      RB_MIGRATE_ON_BOOT: "true"
+      RB_JOBS: "true"
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+      otel-collector: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "/rb", "get", "http://127.0.0.1:8080/readyz"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+configs:
+  otelcol:
+    content: |
+      receivers:
+        otlp:
+          protocols:
+            http:
+              endpoint: 0.0.0.0:4318
+      exporters:
+        debug:
+          verbosity: basic
+      service:
+        pipelines:
+          traces:
+            receivers: [otlp]
+            exporters: [debug]
+
+volumes:
+  pgdata:

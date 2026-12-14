@@ -1,0 +1,42 @@
+[package]
+name = "rb-core"
+description = "Dependency-light building blocks: clock, ids, retry, circuit breaker, rate limit, kv, event bus, pagination."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+# Doctests compile and link one binary per example; unit tests cover the same ground far faster.
+doctest = false
+
+# strip:web begin
+[features]
+# Derive TypeScript bindings (ts-rs) for the DTOs; see `make types`.
+ts = ["dep:ts-rs"]
+
+# strip:web end
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ts-rs = { workspace = true, optional = true } # strip:web
+
+[dev-dependencies]
+tear-pbt.workspace = true
+
+# `quota`'s model tests: RUSTFLAGS="--cfg loom" cargo test -p rb-core --lib quota::
+[target.'cfg(loom)'.dev-dependencies]
+loom.workspace = true
+
+[lints]
+workspace = true
+
+# docs.rs: document every feature, with feature badges on gated items.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

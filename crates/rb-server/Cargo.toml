@@ -1,0 +1,52 @@
+[package]
+name = "rb-server"
+description = "JSON API + WebSocket server: HTTP/1.1 and HTTP/2 (TLS via ALPN or h2c), graceful shutdown."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[features]
+otel = ["rb-telemetry/otel"]
+postgres = ["rb-db/postgres", "rb-jobs/postgres"]
+valkey = ["rb-db/valkey"]
+# strip:web begin
+# TypeScript bindings for the web UI's API types (`make types`); never part of a normal build.
+ts = ["dep:ts-rs", "rb-core/ts", "rb-tokens/ts"]
+# strip:web end
+
+[dependencies]
+axum.workspace = true
+futures-util.workspace = true
+http.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rb-core.workspace = true
+rb-db.workspace = true
+rb-jobs.workspace = true
+rb-telemetry.workspace = true
+rb-tls.workspace = true
+rb-tokens.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+ts-rs = { workspace = true, optional = true } # strip:web
+
+# docs.rs: document every feature, with feature badges on gated items.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

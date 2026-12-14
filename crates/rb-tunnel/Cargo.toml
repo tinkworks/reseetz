@@ -1,0 +1,38 @@
+[package]
+name = "rb-tunnel"
+description = "TLS tunnels: wrap any TCP service in rustls (server side) or reach one through TLS (client side), with optional mTLS, HTTP/2 multiplexing, dynamic targets and SNI routing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[dev-dependencies]
+tear-pbt.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rb-core.workspace = true
+rb-telemetry.workspace = true
+rb-tls.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tracing.workspace = true
+
+# docs.rs: document every feature, with feature badges on gated items.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

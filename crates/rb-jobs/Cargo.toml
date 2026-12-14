@@ -1,0 +1,41 @@
+[package]
+name = "rb-jobs"
+description = "Background jobs: retries with backoff, scheduling, uniqueness, periodic jobs, rescue. Postgres (SKIP LOCKED + LISTEN/NOTIFY) or in-memory."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[features]
+postgres = ["rb-db/postgres"]
+# `rb_jobs::conformance`: the Store contract suite, for running against other stores (e2e).
+conformance = []
+
+[dependencies]
+rb-core.workspace = true
+rb-db.workspace = true
+prometheus-client.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+# docs.rs: document every feature, with feature badges on gated items.
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dev-dependencies]
+tear-pbt.workspace = true

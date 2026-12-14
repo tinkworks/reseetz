@@ -1,0 +1,22 @@
+# Thresholds and project rules for clippy (`cargo lint`). Lint levels live in Cargo.toml
+# [workspace.lints]; this file holds what those lints read.
+
+# Keep in step with `rust-version` in Cargo.toml (repo-rules.toml checks it).
+msrv = "1.99"
+
+# Latency hides in fixed sleeps and per-call subprocesses, and neither shows as hot in a CPU
+# profile. A real need carries `#[expect(clippy::disallowed_methods, reason = "...")]`, so each one
+# is greppable and argued in review. `allow-invalid` keeps crates built without tokio's `process` or
+# `time` feature from warning that the path does not resolve.
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "wait on the event (a channel, a readiness signal, a deadline), or inject `rb_core::retry::Sleeper`" },
+    { path = "std::process::Command::new", reason = "use the syscall or library the data comes from, or keep one long-lived child instead of spawning per call" },
+    { path = "tokio::process::Command::new", allow-invalid = true, reason = "use the syscall or library the data comes from, or keep one long-lived child instead of spawning per call" },
+    # Test scratch: a hand-made temp dir is keyed on the process id (reused by a later run) and
+    # removed by a trailing call a failed assertion skips. rb-testkit's guard is the one way in.
+    { path = "std::env::temp_dir", reason = "use rb_testkit::Scratch (removed on drop, never reused); production code takes its directory from config" },
+    # A test can't move the real clock: it would have to wait, and a loaded host makes that flaky.
+    { path = "std::time::Instant::now", reason = "read an injected `rb_core::clock::Clock` (`now`), so a test can move the time" },
+    { path = "std::time::SystemTime::now", reason = "read an injected `rb_core::clock::Clock` (`unix`), so a test can set the time" },
+    { path = "tokio::time::sleep", allow-invalid = true, reason = "wait on the event (`tokio::time::timeout` caps it, `rb_core::wait::until` polls for it), or inject `rb_core::retry::Sleeper`" },
+]

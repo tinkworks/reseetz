@@ -1,0 +1,16 @@
+# Category of a sampled stack: the first frame from the leaf up whose name matches a pattern below
+# (Python regex, searched in the demangled name, which starts with the crate the frame's code is
+# in; first matching line wins). A frame that matches nothing, such as memcpy, passes the sample
+# on to its caller. See scripts/profile/categorize.py.
+# pattern	category
+\[kernel\]	kernel (syscalls, network)
+^(malloc|free|realloc|calloc|cfree|_int_malloc|_int_free|_int_realloc|malloc_consolidate|tcache_|unlink_chunk|__libc_(malloc|free|realloc|calloc))\b	allocator
+^(alloc::alloc::|__rust_(alloc|dealloc|realloc)|__rdl_)	allocator
+^(serde_json|serde|serde_core)::	serialization
+^(hyper|hyper_util|httparse|http|h2|http_body|http_body_util)::	http (hyper)
+^(axum|axum_core|tower|tower_http|tower_layer|tower_service|matchit)::	routing and middleware
+^(tracing|tracing_core|tracing_subscriber)::	tracing
+^(tokio|mio|futures_util|futures_core|futures_channel)::	async runtime
+^rb_core::(kv|cache)::	cache
+^rb_server::store::	store
+^(rb_[a-z_]+|rb)::	own code

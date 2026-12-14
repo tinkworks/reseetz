@@ -1,0 +1,177 @@
+name: Audit
+
+# Advisories published after a push: a daily check of main's lockfiles, so a new RustSec or npm
+# advisory shows up as an issue within a day instead of failing some unrelated PR. Covers:
+# - the root workspace (Cargo.lock)
+# - desktop/ (its own Cargo.lock, which `ci.yml` doesn't check) # strip:desktop
+# - web/ (web/bun.lock) # strip:web
+# The `cache` job also keeps the Actions cache in budget (docs/ci.md "Caches").
+# A pull request that changes the audit runs its checks, and fails only if one can't run.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/audit.yml
+      - scripts/ci/audit.sh
+      - scripts/ci/tools.sh
+      - ci/tools.txt
+
+concurrency:
+  group: audit-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10
+  # strip:web begin
+  # Bump together with web/package.json "packageManager" (web.yml).
+  BUN_VERSION: 1.4.5
+  # strip:web end
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      root: ${{ steps.root.outputs.result }}
+      desktop: ${{ steps.desktop.outputs.result }} # strip:desktop
+      web: ${{ steps.web.outputs.result }} # strip:web
+    # Each check says clean, advisories or broken (scripts/ci/audit.sh); `report` reads that.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "REPORT=$RUNNER_TEMP/report.txt" >> "$GITHUB_ENV"
+      - id: tools
+        run: echo "list=$(scripts/ci/tools.sh install-action cargo-deny)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: ${{ steps.tools.outputs.list }}
+      - id: root
+        continue-on-error: true
+        run: scripts/ci/audit.sh cargo deny --locked check advisories
+      # strip:desktop begin
+      # The root deny.toml's advisory policy, applied to the desktop workspace's lockfile.
+      - id: desktop
+        continue-on-error: true
+        run: scripts/ci/audit.sh cargo deny --locked --manifest-path desktop/Cargo.toml --config deny.toml check advisories
+      # strip:desktop end
+      # strip:web begin
+      - name: Install bun
+        run: npm install --global "bun@${BUN_VERSION}" && bun --version
+      - id: web
+        continue-on-error: true
+        working-directory: web
+        run: ../scripts/ci/audit.sh bun audit
+      # strip:web end
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-report
+          path: ${{ runner.temp }}/report.txt
+          retention-days: 14
+      - name: Every check ran
+        if: github.event_name == 'pull_request'
+        env:
+          ROOT: ${{ steps.root.outputs.result }}
+          DESKTOP: ${{ steps.desktop.outputs.result }} # strip:desktop
+          WEB: ${{ steps.web.outputs.result }} # strip:web
+        run: |
+          rc=0
+          # Empty: the step ended before it had a result.
+          ran() { case "$2" in clean | advisories) echo "$1: $2" ;; *) echo "::error::$1: not checked"; rc=1 ;; esac; }
+          ran root "$ROOT"
+          ran desktop "$DESKTOP" # strip:desktop
+          ran web "$WEB" # strip:web
+          exit $rc
+
+  # One open issue with a fixed title, updated by each failing run and closed by the next clean one.
+  report:
+    needs: audit
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ROOT: ${{ needs.audit.outputs.root }}
+          DESKTOP: ${{ needs.audit.outputs.desktop }} # strip:desktop
+          WEB: ${{ needs.audit.outputs.web }} # strip:web
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Security advisories against main's lockfiles"
+          existing=$(gh api "repos/$REPO/issues?state=open&per_page=100" \
+            --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          failing=()
+          # No result at all: the job ended before that check.
+          note() {
+            case "$2" in
+              clean) ;;
+              advisories) failing+=("$1: advisories found") ;;
+              *) failing+=("$1: **not checked**, the check itself failed") ;;
+            esac
+          }
+          note "root workspace (Cargo.lock)" "$ROOT"
+          note "desktop (desktop/Cargo.lock)" "$DESKTOP" # strip:desktop
+          note "web (web/bun.lock)" "$WEB" # strip:web
+          if [[ ${#failing[@]} -eq 0 ]]; then
+            if [[ -n "$existing" ]]; then
+              gh api -X POST "repos/$REPO/issues/$existing/comments" -f body="Clean as of $RUN_URL; closing." >/dev/null
+              gh api -X PATCH "repos/$REPO/issues/$existing" -f state=closed >/dev/null
+            fi
+            exit 0
+          fi
+          body=$(printf "The daily audit is not clean:\n\n%s\n\nReport: %s (artifact \`audit-report\`).\n\nFix by updating the dependency, or add an \`ignore\` with a reason in \`deny.toml\`. A check that failed itself needs a fix in \`audit.yml\`.\n" \
+            "$(printf -- '- %s\n' "${failing[@]}")" "$RUN_URL")
+          if [[ -n "$existing" ]]; then
+            gh api -X POST "repos/$REPO/issues/$existing/comments" -f body="$body" >/dev/null
+          else
+            gh api -X POST "repos/$REPO/issues" -f title="$title" -f body="$body" >/dev/null
+          fi
+          exit 1
+
+  # Superseded cache entries go (the newest per group and ref stays), then the total is checked
+  # against the budget: past 10 GB GitHub evicts least-recently-used entries, CI's own included.
+  cache:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          list() {
+            local page=1 rows
+            while :; do
+              # An API error fails the job: a short list would pass the budget check.
+              rows=$(gh api "repos/$REPO/actions/caches?per_page=100&page=$page" \
+                --jq '.actions_caches[] | [.id, .key, .size_in_bytes, .ref, .last_accessed_at] | @tsv') || exit 1
+              [[ -n "$rows" ]] || break
+              echo "$rows"
+              page=$((page + 1))
+            done
+          }
+          all=$(list)
+          for id in $(scripts/ci/cache-budget.sh --stale <<<"$all"); do
+            gh api -X DELETE "repos/$REPO/actions/caches/$id" --silent
+            echo "deleted superseded cache $id"
+          done
+          list >"$RUNNER_TEMP/caches.tsv"
+          scripts/ci/cache-budget.sh <"$RUNNER_TEMP/caches.tsv"

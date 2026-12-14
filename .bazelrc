@@ -1,0 +1,30 @@
+# docs/bazel.md
+build --incompatible_strict_action_env
+# Build scripts and proc macros unoptimized, like Cargo: optimizing them doubles a clean build's CPU.
+build --host_compilation_mode=fastbuild
+test --test_output=errors
+
+# Clippy with each crate's [lints], warnings as errors: bazel test --config=clippy //...
+# The two settings are on for every build, so adding the config doesn't discard the analysis cache.
+build --@rules_rust//rust/settings:clippy.toml=//:clippy.toml
+build --@rules_rust//rust/settings:clippy_flags=-Dwarnings
+build:clippy --aspects=@rules_rust//rust:defs.bzl%rust_clippy_aspect
+build:clippy --output_groups=+clippy_checks
+
+# grotz (tinkworks/grotz), our own remote cache and x86_64 Linux build machine. Its address and key
+# go in user.bazelrc (docs/bazel.md), never here: whoever knows the address can wake the machine.
+build:cache --remote_timeout=10m
+
+# The same, with compiles and tests on grotz. It has one worker with 8 slots.
+build:rbe --config=cache
+build:rbe --extra_execution_platforms=@toolchains_buildbuddy//platforms:linux_x86_64
+build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x86_64
+build:rbe --jobs=8
+build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
+build:rbe --remote_download_minimal
+
+# The address and key (never committed):
+#   build:cache --remote_cache=grpcs://<app>.fly.dev
+#   build:cache --remote_header=x-grotz-key=<key>
+#   build:rbe --remote_executor=grpcs://<app>.fly.dev
+try-import %workspace%/user.bazelrc

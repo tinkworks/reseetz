@@ -1,0 +1,24 @@
+# typos (scripts/lint.sh): spelling in code, docs and configs, in US English.
+[default]
+locale = "en-us"
+
+[default.extend-words]
+# axe-core, the accessibility checker.
+axe = "axe"
+# flate2, the compression crate.
+flate = "flate"
+# "look-alikes".
+alikes = "alikes"
+# MSVC's object-output flag (`-Fo`/`/Fo`), in scripts/stub-cc.sh.
+Fo = "Fo"
+
+[files]
+extend-exclude = [
+    "*.lock",
+    # strip:web begin
+    "web/bun.lock",
+    "web/src/api/gen/",
+    "web/src/routeTree.gen.ts",
+    "web/src/components/ui/",
+    # strip:web end
+]

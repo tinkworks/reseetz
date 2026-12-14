@@ -1,0 +1,134 @@
+# Which checks a change to a path needs: the one list that scripts/ci/changes.sh (the first step of
+# every CI job), crates/rb-classify (src/rules.rs) and scripts/prepush.sh (`plan_steps`) all read.
+#
+# One rule a line: a pattern, then the checks a path it matches needs, separated by spaces. `-`
+# alone means none. `#` starts a comment, also after a rule (strip markers go there: docs/strip.md).
+# A pattern is a path, or a path with `*`, which matches any run of characters, `/` included (a
+# shell `case` pattern; no other wildcard). The first rule that matches a path decides all of its
+# checks, so a narrower pattern goes above a wider one. A path no rule matches needs `rust`: when
+# unsure, a path is Rust.
+#
+# The checks:
+#   rust     CI's Rust jobs (lint, cross, test); locally, the tests. Tests read README.md, AGENTS.md,
+#            CONTRIBUTING.md, docs/benchmarks.md and every Cargo.toml (e2e's license test).
+#   release  the e2e release-script tests (publish, set-version, changelog, release, preflight): the
+#            scripts, the manifests they copy, the tests and their support, the CI wiring that
+#            skips them. They build no workspace code, so a change to the crates alone skips them.
+#   tla      TLC on the TLA+ safety configs (docs/verification.md)
+#   loom     the loom model tests
+#   kani     every crate's Kani harnesses (what a change to the tool or its runner must re-check)
+#   cargo    locally: fmt, clippy, doc, unsafe, shear and the tests
+#   deny     locally: the dependency policy (and shear)
+#   types    locally: whether the generated TypeScript types are current
+#   desktop  locally: fmt, clippy and the tests of the second workspace, and unsafe
+#   web      locally: the web checks
+#   unsafe   locally: the unsafe-boundary check
+#   prepush  locally: the gate's own tests
+#
+# Rules that read a file stay in code (changes.sh `formal`, rules.rs): a `.rs` file with loom tests
+# reruns loom, a manifest with the loom dev-dependency too, any source of a crate with Kani
+# harnesses that crate's Kani.
+#
+# Workflows and scripts need `rust` only when listed: a Rust job runs them or a test reads them.
+# rb-classify's tests fail when one is missing: `rust_jobs_scripts_are_rust` for what the jobs run,
+# the read audit (and the Reads workflow on main) for what the tests read.
+
+# The CI wiring and the formal checks' runner.
+.github/workflows/ci.yml        rust release tla loom kani
+.github/workflows/release.yml   rust release
+ci/tools.txt                    rust release tla loom kani
+ci/tools.sha256                 rust tla
+ci/paths.txt                    rust release prepush
+scripts/verify.sh               rust tla loom kani
+
+# Manifests: every Cargo.toml is Rust (a separate workspace's too).
+Cargo.toml                      rust release loom cargo deny types
+Cargo.lock                      rust release loom cargo deny types
+crates/rb-core/Cargo.toml       rust release cargo deny types
+crates/rb-server/Cargo.toml     rust release cargo deny types
+crates/rb-tokens/Cargo.toml     rust release cargo deny types
+crates/*/Cargo.toml             rust release cargo deny
+apps/*/Cargo.toml               rust release cargo deny
+desktop/Cargo.toml              rust release desktop # strip:desktop
+*/Cargo.toml                    rust release
+
+# The workspace's code. rb-core, rb-server and rb-tokens hold the types TypeScript is generated from.
+crates/rb-testkit/*             rust release cargo
+apps/rb/tests/*                 rust release cargo
+crates/rb-core/*                rust cargo types
+crates/rb-server/*              rust cargo types
+crates/rb-tokens/*              rust cargo types
+crates/*                        rust cargo
+apps/*                          rust cargo
+desktop/*                       rust desktop # strip:desktop
+rust-toolchain.toml             rust release cargo desktop
+rustfmt.toml                    rust cargo desktop
+clippy.toml                     rust cargo desktop
+.cargo/*                        rust cargo
+.config/nextest.toml            rust release cargo
+deny.toml                       rust deny
+
+# Scripts a Rust job runs, or a test reads.
+scripts/release/*               rust release
+scripts/leak-check.sh           rust release
+scripts/ci/changes.sh           rust release
+scripts/ci/recover.sh           rust release
+scripts/ci/target-cap.sh        rust
+scripts/ci/tools.sh             rust
+scripts/ci/flaky.sh             rust
+scripts/cross-clippy.sh         rust
+scripts/stub-cc.sh              rust
+scripts/ci/workspace-cache.sh   rust
+# What a VM of the pool installs before a Rust job.
+scripts/ci/vm-tools.sh          rust
+scripts/cloud-env-setup.sh      rust
+scripts/low-disk.sh             rust
+scripts/ci/actionlint.sh        rust
+scripts/ci/stale-base.py        rust
+
+# What no Rust job runs or reads. `static` lints every script and runs their tests.
+scripts/check-unsafe.sh         unsafe
+scripts/prepush.sh              prepush
+scripts/prepush.test.sh         prepush
+scripts/install-hooks.sh        prepush
+scripts/*                       -
+.githooks/*                     prepush
+repo-rules.toml                 unsafe
+.github/workflows/bazel.yml     - # strip:bazel
+.github/workflows/*             -
+.github/ISSUE_TEMPLATE/*        -
+.github/dependabot.yml          -
+.github/CODEOWNERS              -
+.github/labels.tsv              -
+.github/home-repository         -
+.github/*.md                    -
+ci/vm/*                         -
+ci/Dockerfile                   -
+Makefile                        -
+bacon.toml                      -
+_typos.toml                     -
+.shellcheckrc                   -
+.editorconfig                   -
+changelog.d/*                   -
+.claude/*.rs                    cargo
+.claude/*                       -
+docs/benchmarks.md              rust
+docs/verification/*             tla
+docs/*                          -
+# It has its own workflow, and its build output isn't committed. # strip:web
+web/*                           web # strip:web
+fuzz/*.rs                       cargo # strip:fuzz
+fuzz/*                          - # strip:fuzz
+.bazel*                         - # strip:bazel
+bazel/*                         - # strip:bazel
+
+# Documents: the top-level ones and the .github ones, unless a test reads them. A crate's README
+# is Rust (it may be its docs).
+README.md                       rust
+AGENTS.md                       rust
+CONTRIBUTING.md                 rust
+*.rs                            rust cargo
+*/*.md                          rust
+LICENSE*/*                      rust
+*.md                            -
+LICENSE*                        -

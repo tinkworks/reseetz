@@ -1,0 +1,2 @@
+# The release copies web/dist here before packaging the crate (build.rs); never committed.
+/dist/

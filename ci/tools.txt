@@ -1,0 +1,39 @@
+# Every tool CI and `make tools` install, at one version each. Read by scripts/ci/tools.sh: CI's
+# taiki-e/install-action steps, `make tools` (cargo binstall) and scripts/lint.sh all use these, so
+# a local run and CI run the same versions. Bump by hand: change the line, push, CI picks it up.
+# Pick versions taiki-e/install-action has a prebuilt binary for at its pinned commit (its
+# manifests/<tool>.json); for any other version it falls back to building or binstalling.
+# install-action doesn't ship actionlint: scripts/ci/actionlint.sh downloads its release.
+# bun: the web workflows' BUN_VERSION must match (repo-rules.toml). strip:web
+# A tool our own scripts download as a tarball has its SHA-256 in ci/tools.sha256.
+# The formal checks (scripts/verify.sh, docs/verification.md) install their own: tla2tools.jar is
+# fetched and checked against ci/tools.sha256 (stay on a release: v1.8.0 is a pre-release rebuilt
+# daily, so its checksum changes), and kani-verifier is `cargo install`ed only by the steps that
+# run Kani (`cargo kani setup` adds its own toolchain and solver), not by `make tools` or a new VM.
+#
+# tool                 version   crate on crates.io for `cargo binstall` (- = not through binstall)
+cargo-binstall         1.30.0
+cargo-nextest          0.9.152
+cargo-deny             0.22.2
+cargo-llvm-cov         0.9.2
+cargo-semver-checks    0.51.0
+bacon                  3.27.0
+sccache                0.21.0
+actionlint             1.7.12    -
+shellcheck             0.11.0    -
+zizmor                 1.33.1
+typos                  1.53.0    typos-cli
+cargo-cyclonedx        0.5.10
+cargo-shear            1.14.1
+cargo-hack             0.6.46
+# strip:fuzz begin
+cargo-fuzz             0.13.2
+# strip:fuzz end
+# strip:web begin
+bun                    1.4.5     -
+# strip:web end
+tla2tools              1.7.4     -
+kani-verifier          0.68.0    -
+lock-rules             0.2.0     -
+release-plan           0.2.0     -
+repo-rules             0.2.0     -

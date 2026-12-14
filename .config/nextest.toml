@@ -1,0 +1,48 @@
+[profile.default]
+# Fail fast locally: the first failing test is usually all you need.
+fail-fast = true
+slow-timeout = { period = "10s", terminate-after = 3 }
+# A test whose child process still holds its stdout or stderr this long after it ends leaked
+# that process (a stand-in script without `exec`, a server it never stopped): fail it, don't
+# just print LEAK. A child that detached from the test's output isn't seen here (AGENTS.md,
+# "Tests leave nothing behind").
+leak-timeout = { period = "500ms", result = "fail" }
+
+# Groups cap how many of a kind of test run at once. A heavy test joins a group with a reason;
+# a slow test gets its own override with a reason, never a global timeout bump.
+# Add a cap only where a failure or a measurement showed it was needed: everything else shares the
+# profile's threads, and more threads than cores ran the suite faster, even on a loaded host
+# (docs/benchmarks.md rows B10, B11), so a cap "to go easy on the machine" costs time.
+[test-groups]
+# Tests that run the built `rb` binary and its clients over every front (HTTP, MCP over stdio,
+# the CLI): each spawns processes and a server, so one per CPU keeps a loaded runner from timing
+# them out.
+fronts = { max-threads = "num-cpus" }
+# Release-script tests: each builds a throwaway git repository and runs the release scripts
+# (git, bash, a fake cargo and gh), which are process-heavy and touch the filesystem a lot.
+release-scripts = { max-threads = 2 }
+
+[[profile.default.overrides]]
+filter = "binary(e2e) & test(/^table_walk/)"
+test-group = "fronts"
+
+[[profile.default.overrides]]
+filter = "binary(e2e) & test(/^release_/)"
+test-group = "release-scripts"
+
+# The two longest tests, about 2 s each, start first. Started late, they end alone, after every other
+# CPU has run out of tests.
+[[profile.default.overrides]]
+filter = "test(=tests::sockets::streams_open_and_close_without_leaks) | test(=tests::rules_agree_with_changes_sh_on_every_tracked_path)"
+priority = 100
+
+[profile.ci]
+fail-fast = false
+# No retries: a retry hides a test that fails under load, which is often a real bug in time-based
+# code (docs/timing-tests.md). Give a known-slow test a per-test slow-timeout override instead.
+retries = 0
+failure-output = "immediate-final"
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci.junit]
+path = "junit.xml"

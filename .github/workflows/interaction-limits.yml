@@ -1,0 +1,40 @@
+# Keeps the repository's "collaborators only" interaction limit in place (#10). GitHub caps a limit
+# at six months, so this renews it monthly with expiry=six_months: the limit never gets within five
+# months of lapsing, and a missed run or two costs nothing.
+# Token: GITHUB_TOKEN cannot set interaction limits. Store a fine-grained personal access token for
+# this repository with "Administration: write" as the INTERACTION_LIMITS_TOKEN secret. Without it
+# the job fails and says so, so a lapse shows up as a red scheduled run rather than silently.
+name: interaction-limits
+
+on:
+  schedule:
+    - cron: "17 6 1 * *" # 06:17 UTC on the 1st of each month
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: interaction-limits
+  cancel-in-progress: false
+
+jobs:
+  renew:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Renew the collaborators-only limit for six months
+        env:
+          GH_TOKEN: ${{ secrets.INTERACTION_LIMITS_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::INTERACTION_LIMITS_TOKEN is not set (fine-grained token, Administration: write)"
+            exit 1
+          fi
+          before=$(gh api "repos/$REPO/interaction-limits" --jq '.expires_at // "none"')
+          after=$(gh api -X PUT "repos/$REPO/interaction-limits" \
+            -f limit=collaborators_only -f expiry=six_months --jq '.limit + " until " + .expires_at')
+          echo "before: $before"
+          echo "now: $after"
+          echo "Interaction limit: $after (was until $before)" >> "$GITHUB_STEP_SUMMARY"

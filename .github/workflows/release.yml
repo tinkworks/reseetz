@@ -1,0 +1,782 @@
+name: Release
+
+# Merging a release PR (scripts/release/release.sh X.Y.Z) to main, or pushing a vX.Y.Z[-pre] tag
+# (scripts/release/bump.sh), builds, smoke-tests and publishes: a GitHub release with
+# attestations, a multi-arch GHCR image, and the Homebrew formula (stable versions only). The
+# `verify` job decides the mode (release-plan, through scripts/release/plan.sh): release, skip (a
+# main push that didn't move the version to an untagged one, or a PR that doesn't move it, isn't the
+# release PR and doesn't edit the release build) or dry-run. workflow_dispatch, the release PR itself
+# (branch release/*), a PR that raises the version and PRs that edit the release machinery run the
+# same build + package + smoke pipeline as a dry run: nothing is pushed, attested or published, and
+# the artifacts are kept for 14 days. Merge the release PR once its dry run passes: a broken target
+# then fails before the tag, not after.
+# The tag is made last, when the draft release is published, so it only exists for a published
+# release. Every publishing step is safe to rerun: "Re-run failed jobs" finishes a broken release.
+# Design: docs/research/release-pipeline.md.
+#
+# One-time setup before the first release (see README "Releases"):
+#   - environment `release` (Settings → Environments), deployment rules: branch `main`, tags `v*`
+#   - secret HOMEBREW_TAP_TOKEN in that environment (fine-grained PAT, Contents: read/write on
+#     kaeawc/homebrew-tap). GHCR and attestations use GITHUB_TOKEN.
+#   - optional repo variables: HOMEBREW_TAP=false (skip the tap)
+#     and RELEASE_DESKTOP=false (skip desktop) # strip:desktop
+#   - crates.io (only once a crate opts in, see README "Releases → crates.io"): environment
+#     `crates-io`, and a trusted publisher per crate: this repo, `release.yml`, `crates-io`.
+#   scripts/release/setup-github.sh makes both environments; scripts/release/first-publish.sh
+#   does the first crates.io publish. The verify job checks both (scripts/release/preflight.sh).
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - ".github/workflows/release.yml"
+      - "scripts/release/**"
+      - "ci/Dockerfile"
+      - ".dockerignore"
+
+concurrency:
+  # Main pushes group by commit: a queued run is replaced by a newer one in its group, and a
+  # pending release must not be replaced by the next (skip) push to main.
+  group: release-${{ github.ref_type == 'branch' && github.event_name == 'push' && github.sha || github.ref }}
+  # Never cancel a release; a newer PR push supersedes its dry run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+  RUST_BACKTRACE: short
+  IMAGE: ghcr.io/tinkworks/rust-build
+  # strip:web begin
+  # Bump together with web/package.json "packageManager".
+  BUN_VERSION: 1.4.5
+  # strip:web end
+
+# No Actions caches anywhere in this workflow: release builds start from scratch with --locked.
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # gh run list: CI status of the tagged commit
+    outputs:
+      mode: ${{ steps.v.outputs.mode }}
+      version: ${{ steps.v.outputs.version }}
+      label: ${{ steps.v.outputs.label }}
+      tag: ${{ steps.v.outputs.tag }}
+      sha: ${{ steps.v.outputs.sha }}
+      epoch: ${{ steps.v.outputs.epoch }}
+      publish: ${{ steps.v.outputs.publish }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
+      retention: ${{ steps.v.outputs.retention }}
+      license: ${{ steps.license.outputs.spdx }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve and validate version
+        id: v
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          BEFORE: ${{ github.event.before }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          bash scripts/release/plan.sh | tee -a "$GITHUB_OUTPUT"
+          sed -n 's/^\(mode\|why\|version\|label\|publish\|prerelease\)=/- \1: /p' "$GITHUB_OUTPUT" >> "$GITHUB_STEP_SUMMARY"
+      # The SPDX expression for the image labels, from Cargo.toml (the one place it's chosen).
+      - name: License
+        id: license
+        run: echo "spdx=$(bash scripts/release/license.sh)" >> "$GITHUB_OUTPUT"
+      # One-time setup (crates on crates.io, environments), before anything builds: an error for a
+      # release, a warning on a dry run (the release PR), so it shows before the merge.
+      - name: Release setup
+        if: steps.v.outputs.mode != 'skip'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LEVEL: ${{ steps.v.outputs.publish == 'true' && 'error' || 'warning' }}
+        run: bash scripts/release/preflight.sh "$LEVEL"
+      - name: Released commit is on main
+        if: steps.v.outputs.publish == 'true'
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD FETCH_HEAD || {
+            echo "::error::$(git rev-parse HEAD) is not on main"; exit 1; }
+      - name: CI passed on the tagged commit
+        if: steps.v.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.v.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # The release starts with its commit (a merged release PR, or git push --atomic origin
+          # main vX.Y.Z), so CI may still be running: wait up to 20 minutes for it.
+          for _ in $(seq 1 60); do
+            result=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$SHA" \
+              --json status,conclusion \
+              --jq '[.[] | select(.status == "completed")] | .[0].conclusion // "pending"')
+            case "$result" in
+              success) echo "CI green on $SHA"; exit 0 ;;
+              pending) sleep 20 ;;
+              *) echo "::error::CI on $SHA concluded '$result'; re-run CI for that commit, then this job"; exit 1 ;;
+            esac
+          done
+          echo "::error::CI did not finish on $SHA within 20 minutes"; exit 1
+
+  # strip:web begin
+  # The web UI, built once and embedded by every rb build (--features full includes web).
+  web:
+    needs: verify
+    if: needs.verify.outputs.mode != 'skip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install bun
+        run: npm install --global "bun@${BUN_VERSION}" && bun --version
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          # As long as the run's other artifacts: a re-run of `crates-io` downloads it again.
+          retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
+
+  # strip:web end
+  build-cli:
+    name: build rb (${{ matrix.target }})
+    needs:
+      - verify
+      - web # strip:web
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, musl: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, musl: true }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      LABEL: ${{ needs.verify.outputs.label }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # strip:web begin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-dist
+          path: web/dist
+      # strip:web end
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup target add "$TARGET"
+      - name: Install musl-tools
+        if: matrix.musl
+        run: scripts/ci/apt-install.sh musl-tools
+      - name: Build
+        env:
+          # ring's C/asm for musl targets.
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          # Static CRT: no VC++ redistributable needed on the user's machine.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: cargo build --locked --profile dist -p rb --features full --target "$TARGET"
+      # install-action unpacks the Windows build with unzip, which windows-2025 images stopped
+      # shipping (image 20261207); Chocolatey is on the image.
+      - name: unzip for install-action
+        if: runner.os == 'Windows'
+        run: command -v unzip || choco install unzip --no-progress -y
+      - id: tools
+        shell: bash
+        # Pinned in ci/tools.txt (one version for CI and `make tools`).
+        run: echo "list=$(scripts/ci/tools.sh install-action cargo-cyclonedx)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: ${{ steps.tools.outputs.list }}
+      - name: SBOM (CycloneDX, this target's dependency graph)
+        run: |
+          set -euo pipefail
+          cargo cyclonedx --manifest-path apps/rb/Cargo.toml --format json --target "$TARGET" --features full --override-filename sbom -q
+          mkdir -p dist
+          cp apps/rb/sbom.json "dist/rb-${LABEL}-${TARGET}.cdx.json"
+      - name: Package
+        run: bash scripts/release/package-cli.sh "$LABEL" "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
+
+  # strip:desktop begin
+  build-desktop:
+    name: build desktop (${{ matrix.target }})
+    needs: verify
+    if: needs.verify.outputs.mode != 'skip' && vars.RELEASE_DESKTOP != 'false'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      LABEL: ${{ needs.verify.outputs.label }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: rustup target add "$TARGET"
+      - name: Install Rune's Linux build deps
+        if: runner.os == 'Linux'
+        run: scripts/ci/apt-install.sh libxkbcommon-dev libwayland-dev
+      # --locked here (unlike desktop.yml): a stale desktop/Cargo.lock must fail the release.
+      - name: Build
+        working-directory: desktop
+        run: cargo build --locked --release --target "$TARGET"
+      - name: Package
+        run: bash scripts/release/package-desktop.sh "$LABEL" "$VERSION" "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
+  # strip:desktop end
+
+  # Funnel: one sorted SHA256SUMS over every file that will be released.
+  checksums:
+    needs:
+      - verify
+      - build-cli
+      # build-desktop may be skipped (RELEASE_DESKTOP=false); a skipped need must not skip this. # strip:desktop
+      - build-desktop # strip:desktop
+    if: ${{ !cancelled() && !failure() && needs.verify.outputs.mode != 'skip' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      LABEL: ${{ needs.verify.outputs.label }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            apps/rb
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-*
+          path: dist
+          merge-multiple: true
+      # strip:desktop begin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: desktop-*
+          path: dist
+          merge-multiple: true
+      # strip:desktop end
+      - name: SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- * | sort -k2 > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
+          cat SHA256SUMS
+      # `cargo binstall rb` reads apps/rb/Cargo.toml's templates: every target's URL and binary
+      # path must name an archive and a file this run built.
+      - name: cargo binstall metadata matches the archives
+        run: bash scripts/release/check-binstall.sh dist "$LABEL"
+      # The formula is rendered on every run, so a template or checksum mistake shows up in dry runs.
+      - name: Homebrew formula renders
+        env:
+          RENDER_ONLY: "1"
+          TAG: v${{ needs.verify.outputs.version }}
+        run: |
+          bash scripts/release/update-brew-formula.sh
+          ruby -c rust-build.rb
+          cat rust-build.rb >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
+
+  smoke-cli:
+    name: smoke rb (${{ matrix.target }})
+    needs: [verify, checksums]
+    if: ${{ !cancelled() && needs.checksums.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04, alpine: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm, alpine: true }
+          - { target: aarch64-apple-darwin, os: macos-15 }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      LABEL: ${{ needs.verify.outputs.label }}
+      VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - name: Smoke (host)
+        if: ${{ !matrix.alpine }}
+        run: bash scripts/release/smoke-cli.sh dist "$LABEL" "$VERSION" "$TARGET"
+      - name: Smoke (Alpine, proves the musl binary is static)
+        if: matrix.alpine
+        run: |
+          docker run --rm -v "$PWD:/w" -w /w -e LABEL -e VERSION -e TARGET \
+            alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f \
+            sh -c 'apk add --no-cache bash >/dev/null && bash scripts/release/smoke-cli.sh dist "$LABEL" "$VERSION" "$TARGET"'
+
+  # strip:desktop begin
+  smoke-desktop:
+    name: smoke desktop (${{ matrix.target }})
+    needs: [verify, checksums, build-desktop]
+    if: ${{ !cancelled() && needs.checksums.result == 'success' && needs.build-desktop.result == 'success' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    # Windows hosted-runner GPU/WARP launch isn't proven yet; flip to false once it is.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-15, experimental: false }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, experimental: false }
+          - { target: x86_64-pc-windows-msvc, os: windows-2025, experimental: true }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            scripts/ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - name: Install a display and software Vulkan
+        if: runner.os == 'Linux'
+        run: scripts/ci/apt-install.sh xvfb libxkbcommon-x11-0 libwayland-client0 mesa-vulkan-drivers
+      - name: Launch and wait for Rune's ready receipt
+        env:
+          TARGET: ${{ matrix.target }}
+          LABEL: ${{ needs.verify.outputs.label }}
+        run: bash scripts/release/smoke-desktop.sh dist "$LABEL" "$TARGET"
+  # strip:desktop end
+
+  # Per-arch image: native build (no QEMU), push by digest only when publishing, smoke the image.
+  docker:
+    name: image (${{ matrix.arch }})
+    needs: verify
+    if: needs.verify.outputs.mode != 'skip'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, platform: linux/amd64, os: ubuntu-24.04 }
+          - { arch: arm64, platform: linux/arm64, os: ubuntu-24.04-arm }
+    env:
+      PUBLISH: ${{ needs.verify.outputs.publish }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      SHA: ${{ needs.verify.outputs.sha }}
+      SOURCE_DATE_EPOCH: ${{ needs.verify.outputs.epoch }}
+      SPDX_LICENSE: ${{ needs.verify.outputs.license }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # docker-container driver: needed for attestations and push-by-digest.
+      - name: Set up buildx
+        run: docker buildx create --name rb --driver docker-container --bootstrap --use
+      - name: Log in to GHCR
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build
+        id: build
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          args=(--file ci/Dockerfile --platform "$PLATFORM"
+            --label "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}"
+            --label "org.opencontainers.image.revision=${SHA}"
+            --label "org.opencontainers.image.version=${VERSION}"
+            --label "org.opencontainers.image.licenses=${SPDX_LICENSE}")
+          if [[ "$PUBLISH" == "true" ]]; then
+            args+=(--provenance=mode=max --sbom=true --metadata-file "$RUNNER_TEMP/meta.json"
+              --output "type=image,name=${IMAGE},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true")
+            docker buildx build "${args[@]}" .
+            digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/meta.json")
+            ref="${IMAGE}@${digest}"
+            docker pull "$ref"
+          else
+            docker buildx build "${args[@]}" --load --tag rb:smoke .
+            digest=""; ref="rb:smoke"
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+      - name: Smoke
+        env:
+          REF: ${{ steps.build.outputs.ref }}
+        run: |
+          set -euo pipefail
+          got=$(docker run --rm --entrypoint /rb "$REF" --version)
+          [[ "$got" == "rb $VERSION" ]] || { echo "::error::image reports '$got'"; exit 1; }
+          user=$(docker image inspect "$REF" --format '{{.Config.User}}')
+          [[ -n "$user" && "$user" != "root" && "$user" != "0" ]] || { echo "::error::image runs as root"; exit 1; }
+          cid=$(docker run -d -p 127.0.0.1:18080:8080 "$REF")
+          trap 'docker logs "$cid" || true; docker rm -f "$cid" >/dev/null' EXIT
+          for _ in $(seq 1 50); do curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1 && break; sleep 0.2; done
+          curl -fsS http://127.0.0.1:18080/healthz
+          curl -fsS http://127.0.0.1:18080/readyz
+          curl -fsS http://127.0.0.1:18080/ | grep -q '<div id="root"></div>' || { echo "::error::web UI not embedded"; exit 1; } # strip:web
+      - name: Record digest
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: mkdir -p "$RUNNER_TEMP/digests" && echo "$DIGEST" > "$RUNNER_TEMP/digests/$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.PUBLISH == 'true'
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # crates.io, opt-in: every publishable crate (no `publish = false`) is packaged and built from
+  # its .crate, the way users get it, on every run including dry runs. With none, a no-op.
+  crates:
+    needs:
+      - verify
+      - web # strip:web
+    if: needs.verify.outputs.mode != 'skip'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      publishable: ${{ steps.list.outputs.publishable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # strip:web begin
+      # rb-web packages the UI from its own dist/ (crates/rb-web/build.rs); gitignored, so the tree
+      # stays clean for publish.sh.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-dist
+          path: crates/rb-web/dist
+      # strip:web end
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Publishable crates
+        id: list
+        run: |
+          set -euo pipefail
+          crates=$(bash scripts/release/publish.sh list)
+          echo "${crates:-none}"
+          if [[ -n "$crates" ]]; then publishable=true; else publishable=false; fi
+          echo "publishable=$publishable" >> "$GITHUB_OUTPUT"
+      - name: Package
+        run: bash scripts/release/publish.sh package
+
+  # Draft → upload → attest → verify → publish. Re-runs are idempotent: an existing draft gets
+  # `upload --clobber`, an already-published release is left alone (GitHub releases are immutable).
+  # A draft has no tag: publishing it creates vX.Y.Z at the released commit (a pushed tag is kept).
+  release:
+    needs:
+      - verify
+      - checksums
+      - smoke-cli
+      - smoke-desktop # strip:desktop
+      - docker
+      - crates
+    if: ${{ !cancelled() && !failure() && needs.verify.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.verify.outputs.tag }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      SHA: ${{ needs.verify.outputs.sha }}
+      PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - name: Build provenance for every released file
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Release notes
+        run: bash scripts/release/notes.sh "$TAG" "$SHA" > "$RUNNER_TEMP/notes.md"
+      - name: Draft, upload, verify, publish
+        run: |
+          set -euo pipefail
+          if is_draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [[ "$is_draft" == "false" ]]; then echo "$TAG is already published"; exit 0; fi
+            gh release upload "$TAG" dist/* --clobber
+          else
+            args=(--draft --target "$SHA" --title "rust-build $TAG" --notes-file "$RUNNER_TEMP/notes.md")
+            [[ "$PRERELEASE" == "true" ]] && args+=(--prerelease)
+            gh release create "$TAG" "${args[@]}" dist/*
+          fi
+          gh attestation verify "dist/rb-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" -R "$GH_REPO"
+          latest=--latest
+          [[ "$PRERELEASE" == "true" ]] && latest=--latest=false
+          gh release edit "$TAG" --draft=false "$latest"
+          tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          [[ "$tagged" == "$SHA" ]] || { echo "::error::$TAG points at $tagged, not the released commit $SHA"; exit 1; }
+
+  attest-sbom:
+    name: SBOM attestation (${{ matrix.target }})
+    needs: [verify, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-gnu, ext: tar.gz }
+          - { target: aarch64-unknown-linux-gnu, ext: tar.gz }
+          - { target: x86_64-unknown-linux-musl, ext: tar.gz }
+          - { target: aarch64-unknown-linux-musl, ext: tar.gz }
+          - { target: aarch64-apple-darwin, ext: tar.gz }
+          - { target: x86_64-apple-darwin, ext: tar.gz }
+          - { target: x86_64-pc-windows-msvc, ext: zip }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/rb-${{ needs.verify.outputs.version }}-${{ matrix.target }}.${{ matrix.ext }}
+          sbom-path: dist/rb-${{ needs.verify.outputs.version }}-${{ matrix.target }}.cdx.json
+
+  # Tags the per-arch digests as one index only after the GitHub release exists.
+  ghcr:
+    needs: [verify, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.verify.outputs.version }}
+      SHA: ${{ needs.verify.outputs.sha }}
+      PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+      SPDX_LICENSE: ${{ needs.verify.outputs.license }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          path: digests
+          merge-multiple: true
+      - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Create and tag the multi-arch index
+        id: index
+        run: |
+          set -euo pipefail
+          tags=(-t "$IMAGE:$VERSION")
+          if [[ "$PRERELEASE" != "true" ]]; then tags+=(-t "$IMAGE:${VERSION%.*}" -t "$IMAGE:latest"); fi
+          sources=()
+          for f in digests/*; do sources+=("$IMAGE@$(cat "$f")"); done
+          docker buildx imagetools create "${tags[@]}" \
+            --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+            --annotation "index:org.opencontainers.image.description=rust-build server (rb serve): HTTP/1.1 + HTTP/2, TLS, WebSockets, web UI" \
+            --annotation "index:org.opencontainers.image.version=${VERSION}" \
+            --annotation "index:org.opencontainers.image.revision=${SHA}" \
+            --annotation "index:org.opencontainers.image.licenses=${SPDX_LICENSE}" \
+            "${sources[@]}"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false # storage records are org-only; this repo is user-owned
+      - run: gh attestation verify "oci://$IMAGE:$VERSION" -R "$GITHUB_REPOSITORY"
+
+  homebrew:
+    needs: [verify, release]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.verify.outputs.prerelease != 'true' && vars.HOMEBREW_TAP != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-dist
+          path: dist
+      - name: Update kaeawc/homebrew-tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          REPO: ${{ github.repository }}
+          REQUIRE_TOKEN: "1"
+        run: bash scripts/release/update-brew-formula.sh
+
+  # Trusted publishing: the job's OIDC token is exchanged for a crates.io token that lives 30
+  # minutes and is revoked at the end, so no registry secret is stored. Resumable: crates already
+  # on the index are skipped, so a rerun carries on, and a rerun of a finished release is a no-op.
+  crates-io:
+    needs:
+      - verify
+      - web # strip:web
+      - crates
+      - release
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.crates.outputs.publishable == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CRATES_API: https://crates.io/api/v1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # strip:web begin
+      # rb-web packages the UI from its own dist/ (crates/rb-web/build.rs); gitignored, so the tree
+      # stays clean for publish.sh.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: web-dist
+          path: crates/rb-web/dist
+      # strip:web end
+      - run: rustup show active-toolchain || rustup toolchain install
+      - id: tools
+        shell: bash
+        # Pinned in ci/tools.txt (one version for CI and `make tools`).
+        run: echo "list=$(scripts/ci/tools.sh install-action cargo-semver-checks)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: ${{ steps.tools.outputs.list }}
+      # Against each crate's last release; a crate's first release has no baseline and is skipped.
+      - name: No accidental breaking change
+        run: bash scripts/release/publish.sh semver
+      - name: Publish
+        run: |
+          set -euo pipefail
+          pending=$(bash scripts/release/publish.sh pending)
+          if [[ -z "$pending" ]]; then echo "nothing to publish: every crate is on the index"; exit 0; fi
+          echo "$pending"
+          ua="rust-build-release (github.com/${GITHUB_REPOSITORY})"
+          jwt=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=crates.io" | jq -r .value)
+          echo "::add-mask::$jwt"
+          token=$(JWT="$jwt" jq -n '{jwt: env.JWT}' | curl -sS --fail-with-body -A "$ua" \
+            -H 'Content-Type: application/json' --data @- "$CRATES_API/trusted_publishing/tokens" | jq -r .token)
+          if [[ -z "$token" || "$token" == null ]]; then
+            echo "::error::crates.io issued no token: is a trusted publisher (this repo, release.yml, crates-io) set on every crate?"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          revoke() {
+            curl -fsS -A "$ua" -X DELETE -H "Authorization: Bearer $token" "$CRATES_API/trusted_publishing/tokens" >/dev/null ||
+              echo "::warning::could not revoke the crates.io token; it expires on its own within 30 minutes"
+          }
+          trap revoke EXIT
+          CARGO_REGISTRY_TOKEN="$token" bash scripts/release/publish.sh publish

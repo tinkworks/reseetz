@@ -1,0 +1,25 @@
+name: Feature or change
+description: A new capability, or a change to how the template works.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: why
+    attributes:
+      label: Why
+      description: The problem, with evidence (a measurement, a failure, a link).
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What to change, as a short list.
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: Done when
+      description: What can be checked to say it's finished.
+    validations:
+      required: true

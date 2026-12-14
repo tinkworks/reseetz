@@ -1,0 +1,48 @@
+# Bazel build of the workspace's crates, beside Cargo (docs/bazel.md). Cargo.toml and Cargo.lock stay
+# the source of truth: crate_universe reads every third-party crate from them.
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+bazel_dep(name = "toolchains_buildbuddy", version = "0.0.4")
+
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    # The same version as rust-toolchain.toml.
+    versions = ["1.99.1"],
+)
+use_repo(rust, "rust_toolchains")
+
+register_toolchains("@rust_toolchains//:all")
+
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_lockfile = "//:Cargo.lock",
+    manifests = [
+        "//:Cargo.toml",
+        "//apps/rb:Cargo.toml",
+        "//crates/rb-attest:Cargo.toml",
+        "//crates/rb-boundary-example:Cargo.toml",  # strip:boundary-example
+        "//crates/rb-classify:Cargo.toml",
+        "//crates/rb-client:Cargo.toml",
+        "//crates/rb-core:Cargo.toml",
+        "//crates/rb-db:Cargo.toml",
+        "//crates/rb-jobs:Cargo.toml",
+        "//crates/rb-server:Cargo.toml",
+        "//crates/rb-telemetry:Cargo.toml",
+        "//crates/rb-testkit:Cargo.toml",
+        "//crates/rb-tls:Cargo.toml",
+        "//crates/rb-tokens:Cargo.toml",
+        "//crates/rb-tunnel:Cargo.toml",  # strip:tunnel
+        "//crates/rb-web:Cargo.toml",  # strip:web
+    ],
+)
+use_repo(crate, "crates")
+
+# The remote machines (--config=rbe): Ubuntu 24.04 with GCC 13. A digest, not `latest`: the image is
+# part of every action's cache key, so a moving tag would hide what a cached result was built with.
+buildbuddy = use_extension("@toolchains_buildbuddy//:extensions.bzl", "buildbuddy")
+buildbuddy.platform(
+    container_image = "docker://gcr.io/flame-public/rbe-ubuntu24-04@sha256:be9853fc45092d2cf2bda3abed30d22182881659a50bf35c7125161d7cfc8a75",
+)
+buildbuddy.gcc_toolchain(gcc_major_version = "13")

@@ -1,0 +1,119 @@
+name: Fuzz
+
+# Coverage-guided fuzzing of the parsers that read network input (fuzz/, docs/fuzzing.md). Nightly
+# on main: each target runs for a while from the corpus the last run left, and a crash opens one
+# issue per target with the input and the command that replays it. On a PR that touches fuzz/ or a fuzzed parser,
+# each target builds and runs briefly. Not part of the required `ci` check.
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        required: false
+        default: "600"
+  pull_request:
+    paths:
+      - fuzz/**
+      - .github/workflows/fuzz.yml
+      - crates/rb-tunnel/src/target.rs # strip:tunnel
+      - crates/rb-tunnel/src/allow.rs # strip:tunnel
+      - crates/rb-tokens/src/**
+      - crates/rb-core/src/paginator.rs
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_NET_RETRY: 10
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - tunnel_path # strip:tunnel
+          - allow_rules # strip:tunnel
+          - token_verify
+          - cursor_decode
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # fuzz/rust-toolchain.toml names the nightly; rustup installs it on first use there.
+      - name: Nightly toolchain
+        working-directory: fuzz
+        run: rustup show active-toolchain || rustup toolchain install
+      - id: tools
+        run: echo "list=$(scripts/ci/tools.sh install-action cargo-fuzz)" >> "$GITHUB_OUTPUT"
+      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        with:
+          tool: ${{ steps.tools.outputs.list }}
+      # Each run starts from the corpus the last one grew, and saves what it adds.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Run
+        working-directory: fuzz
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_PER_TARGET: ${{ github.event_name == 'pull_request' && '30' || inputs.seconds || '600' }}
+        # cargo-fuzz defaults to the triple it was built for, and install-action's binary is musl,
+        # where the sanitizer can't link: name the runner's own.
+        run: cargo fuzz run --target x86_64-unknown-linux-gnu "$TARGET" -- -max_total_time="$SECONDS_PER_TARGET" -max_len=4096
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          retention-days: 30
+      # One open issue per target, with the crashing input inline so it outlives the artifact.
+      - if: failure() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET: ${{ matrix.target }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          crash=$(find "fuzz/artifacts/$TARGET" -type f -name 'crash-*' -o -type f -name 'oom-*' -o -type f -name 'timeout-*' | head -1)
+          [[ -n "$crash" ]] || { echo "no crash input; see the log"; exit 0; }
+          name=$(basename "$crash")
+          title="Fuzz: $TARGET fails"
+          fence='```'
+          body="The \`$TARGET\` fuzz target failed: $RUN_URL
+
+          Input \`$name\`, base64:
+
+          $fence
+          $(base64 -w 76 "$crash")
+          $fence
+
+          Replay from the repository root:
+
+          ${fence}bash
+          echo $(base64 -w 0 "$crash") | base64 -d > $name
+          cd fuzz && cargo fuzz run $TARGET ../$name
+          $fence
+
+          Once fixed, the input becomes a named regression test in its crate (docs/fuzzing.md)."
+          existing=$(gh api "repos/$REPO/issues?state=open&per_page=100" --jq ".[] | select(.title == \"$title\") | .number" | head -1)
+          if [[ -n "$existing" ]]; then
+            gh api -X POST "repos/$REPO/issues/$existing/comments" -f body="$body" >/dev/null
+          else
+            gh api -X POST "repos/$REPO/issues" -f title="$title" -f body="$body" >/dev/null
+          fi

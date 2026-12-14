@@ -1,0 +1,35 @@
+name: Changelog
+
+# A PR that changes shipped code adds a changelog.d/ fragment, or says why not (scripts/ci/fragment.sh).
+# Its own workflow, not a ci.yml job: adding the `no-changelog` label or editing the body reruns
+# this check in seconds instead of the whole CI.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: changelog-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      # The PR's merge commit: HEAD^1 is the base it merges into.
+      - run: |
+          changed=$(git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD)
+          scripts/ci/fragment.sh <<<"$changed"
+        env:
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+      - run: scripts/release/changelog.sh check

@@ -1,0 +1,66 @@
+name: devup
+
+# The `rb devup` stack (docker-compose.yml) against a real Docker daemon: builds the API image,
+# starts Postgres, Valkey, the OTel collector and the API, waits for their health checks, then
+# checks the API through `rb admin` (health probes reach Postgres and Valkey) and that the
+# collector accepts OTLP. Runs when the stack's inputs change, and on demand.
+on:
+  push:
+    branches: [main]
+    paths: &stack
+      - docker-compose.yml
+      - ci/Dockerfile
+      - .dockerignore
+      - apps/rb/src/cmd/devup.rs
+      - apps/rb/src/cmd/admin.rs
+      - .github/workflows/devup.yml
+  pull_request:
+    paths: *stack
+  workflow_dispatch:
+
+concurrency:
+  group: devup-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUSTUP_MAX_RETRIES: 10
+  RB: target/ci/rb
+
+jobs:
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/toolchain
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: devup
+          save-if: ${{ github.event_name == 'push' }}
+      # The host `rb` drives the stack; the API inside it is built from ci/Dockerfile by compose.
+      - run: cargo build --locked --profile ci -p rb
+      - run: docker compose -f docker-compose.yml build api
+      # `up` waits for every health check, the API's `/readyz` included.
+      - run: $RB devup up
+      - run: $RB devup ps
+      - run: $RB admin status
+      # Exits non-zero if any probe (Postgres, Valkey) is unhealthy.
+      - run: $RB admin health
+      - run: $RB admin users --json
+      - run: $RB admin traffic
+      - name: collector accepts OTLP/HTTP
+        run: >-
+          curl -fsS -X POST http://127.0.0.1:4318/v1/traces
+          -H 'content-type: application/json' -d '{"resourceSpans":[]}'
+      - if: failure()
+        run: docker compose -f docker-compose.yml logs --no-color
+      - if: always()
+        run: $RB devup down --volumes

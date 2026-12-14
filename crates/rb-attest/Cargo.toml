@@ -1,0 +1,29 @@
+[package]
+name = "rb-attest"
+description = "Pre-push attestations: the gate signs (tree key, checks, tools, result); PR CI verifies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "rb-attest"
+path = "src/main.rs"
+
+[dependencies]
+ring.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rb-testkit.workspace = true
+tear-pbt.workspace = true
+
+[lints]
+workspace = true

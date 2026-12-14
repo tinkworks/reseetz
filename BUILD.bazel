@@ -1,0 +1,61 @@
+load("//bazel:crate.bzl", "SECRETS")
+
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+    "clippy.toml",
+])
+
+# What the e2e tests read from the checkout: docs, scripts, workflows, every crate's sources. Named
+# one by one: these files are uploaded for a remote test, so a local secret must never match.
+filegroup(
+    name = "repo_files",
+    srcs = glob(
+        [
+            ".dockerignore",
+            ".github/**",
+            "AGENTS.md",
+            "BUILD.bazel",
+            "CHANGELOG.md",
+            "CLAUDE.md",
+            "CONTRIBUTING.md",
+            "Cargo.lock",
+            "Cargo.toml",
+            "LICENSE-*",
+            "MODULE.bazel",
+            "Makefile",
+            "README.md",
+            "SECURITY.md",
+            "changelog.d/**",
+            "ci/**",
+            "deny.toml",
+            "desktop/Cargo.*",  # strip:desktop
+            "docker-compose.yml",
+            "docs/**",
+            "rust-toolchain.toml",
+            "rustfmt.toml",
+            "scripts/**",
+            "sql/**",
+        ],
+        allow_empty = True,
+        exclude = ["**/__pycache__/**"] + SECRETS,
+        exclude_directories = 1,
+    ) + [
+        "//apps/rb:repo_files",
+        "//crates/rb-attest:repo_files",
+        "//crates/rb-boundary-example:repo_files",  # strip:boundary-example
+        "//crates/rb-classify:repo_files",
+        "//crates/rb-client:repo_files",
+        "//crates/rb-core:repo_files",
+        "//crates/rb-db:repo_files",
+        "//crates/rb-jobs:repo_files",
+        "//crates/rb-server:repo_files",
+        "//crates/rb-telemetry:repo_files",
+        "//crates/rb-testkit:repo_files",
+        "//crates/rb-tls:repo_files",
+        "//crates/rb-tokens:repo_files",
+        "//crates/rb-tunnel:repo_files",  # strip:tunnel
+        "//crates/rb-web:repo_files",  # strip:web
+    ],
+    visibility = ["//visibility:public"],
+)

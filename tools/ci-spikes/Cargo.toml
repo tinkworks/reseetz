@@ -1,0 +1,20 @@
+# Throwaway spikes for docs/research/ci-in-one-second.md. Its own workspace (not a member of the
+# root one), so the template's Cargo.lock, deny policy and CI are untouched. Not built by CI.
+[workspace]
+
+[package]
+name = "ci-spikes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# The root workspace's version (TLS stays on ring: Ed25519 and SHA-256 come from it too).
+ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b" }
+
+[profile.release]
+codegen-units = 16

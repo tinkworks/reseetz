@@ -1,0 +1,34 @@
+name: Save what ci-setup missed
+description: >-
+  Saves the toolchain and the dependencies that tinkworks/ci-setup had no cache entry for, or refused, under
+  the key and paths it names. It names no key when it couldn't make one. Call it from main's pushes only, after the build passed, as a job's last use
+  of target/: it deletes what doesn't belong in the entry (docs/ci.md, "Caches").
+inputs:
+  toolchain:
+    description: ci-setup's output. Leave the three out in a job that shares another one's toolchain.
+  toolchain-key:
+    description: ci-setup's output.
+  toolchain-path:
+    description: ci-setup's output.
+  deps:
+    description: ci-setup's output. Leave the three out in a job without dependencies.
+  deps-key:
+    description: ci-setup's output.
+  deps-path:
+    description: ci-setup's output.
+runs:
+  using: composite
+  steps:
+    - if: inputs.toolchain-key != '' && inputs.toolchain != 'hit'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.toolchain-path }}
+        key: ${{ inputs.toolchain-key }}
+    - if: inputs.deps-key != '' && inputs.deps != 'hit'
+      shell: bash
+      run: scripts/ci/workspace-cache.sh trim
+    - if: inputs.deps-key != '' && inputs.deps != 'hit'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.deps-path }}
+        key: ${{ inputs.deps-key }}

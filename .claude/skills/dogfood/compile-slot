@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Run a command while holding one of the machine's compile slots.
+
+    .claude/skills/dogfood/compile-slot cargo nextest run
+
+At most SLOTS of these run at once, across every repository and session on the machine; the others
+wait their turn. A slot frees itself when its holder exits, however it exits. The exit code is the
+command's. COMPILE_SLOTS sets another number, COMPILE_SLOT_DIR another place for the lock files.
+Inside a command that already holds a slot, it runs the command without taking a second one.
+
+What it can't limit: a command that isn't run through it; whatever a daemon started under a slot runs
+later; and what is left running when this script gets SIGKILL, or when SIGTERM or SIGHUP, which it
+passes on to the command alone, doesn't reach the command's children.
+"""
+
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SLOTS = 4
+
+
+def acquire(directory: Path, slots: int):
+    directory.mkdir(parents=True, exist_ok=True)
+    said = False
+    while True:
+        for n in range(slots):
+            lock = open(directory / f"{n}.lock", "a")
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return lock
+            except BlockingIOError:
+                lock.close()
+        if not said:
+            print(f"compile-slot: all {slots} are busy, waiting", file=sys.stderr)
+            said = True
+        time.sleep(0.2)
+
+
+def run() -> int:
+    try:
+        child = subprocess.Popen(sys.argv[1:], env={**os.environ, "COMPILE_SLOT_HELD": "1"})
+    except OSError as e:
+        print(f"compile-slot: {sys.argv[1]}: {e.strerror}", file=sys.stderr)
+        return 127 if isinstance(e, FileNotFoundError) else 126
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C reaches the child by itself
+    for forwarded in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(forwarded, lambda number, _: child.send_signal(number))
+    code = child.wait()
+    return code if code >= 0 else 128 - code
+
+
+def main() -> int:
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return 0 if len(sys.argv) > 1 else 2
+    slots = os.environ.get("COMPILE_SLOTS") or str(SLOTS)
+    if not slots.isdecimal() or int(slots) < 1:
+        print(f"compile-slot: COMPILE_SLOTS={slots}: not a positive number", file=sys.stderr)
+        return 2
+    if os.environ.get("COMPILE_SLOT_HELD"):
+        return run()
+    directory = Path(os.environ.get("COMPILE_SLOT_DIR") or Path.home() / ".cache/compile-slots")
+    # The child doesn't inherit the lock (Python closes it), so a daemon it leaves can't keep a slot.
+    with acquire(directory, int(slots)):
+        return run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
