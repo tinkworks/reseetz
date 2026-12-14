@@ -1728,7 +1728,18 @@ fn agents_md_keeps_its_sections_and_size_budget() {
     let sections: Vec<&str> = agents.lines().filter_map(|l| l.strip_prefix("## ")).collect();
     assert_eq!(
         sections,
-        ["Working rules", "Layout", "Benchmarks and public docs", "CI", "Build & validate", "Unsafe boundaries", "Map"],
+        [
+            "Purpose",
+            "Properties that must never break",
+            "Next",
+            "Working rules",
+            "Layout",
+            "Benchmarks and public docs",
+            "CI",
+            "Build & validate",
+            "Unsafe boundaries",
+            "Map"
+        ],
         "AGENTS.md sections changed: update this list and docs/development.md together"
     );
     let map = agents.find("\n## Map\n").expect("a Map section");
@@ -1736,7 +1747,7 @@ fn agents_md_keeps_its_sections_and_size_budget() {
     // Measured with the template's names: a renamed copy's longer prefix (reseetz_core -> acme_core) isn't
     // growth, and the budget would otherwise depend on the name chosen in init.py.
     let (rules_len, map_len) = (len_as_template(rules), len_as_template(map));
-    assert!(rules_len <= 9_000, "AGENTS.md rules are {rules_len} bytes (as the template), over the 9,000 budget");
+    assert!(rules_len <= 11_500, "AGENTS.md rules are {rules_len} bytes (as the template), over the 11,500 budget");
     assert!(map_len <= 3_000, "AGENTS.md Map is {map_len} bytes (as the template), over the 3,000 budget: one line per crate");
     assert!(!agents.contains("Push directly to `main`"), "branch and PR, never push to main");
 }

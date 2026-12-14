@@ -1,6 +1,53 @@
 # reseetz
 
-Rust port of golang-build: API server, CLI clients.
+Proves what a model said: a proxy between an agent and its model provider that keeps verifiable receipts.
+
+This repository started as the rust-build template and has no reseetz code yet. The rules below are the
+template's; the sections after them are the project's.
+
+## Purpose
+
+A local proxy and library in the path of every agentic operation. waaagh sends model traffic through it;
+mek's CLI and MCP server use it; mek's server verifies that reseetz was in the pipe and used properly.
+It keeps two kinds of receipt:
+
+- The client signs the captured context with the user's key at capture time (tamper evidence, who
+  submitted it).
+- A proof that the response came from the provider's server without the provider's help (zkTLS or
+  TLSNotary style: MPC-TLS or a notary). It reveals neither the API key nor redacted parts.
+
+It works with erk (tinkworks/erk): redaction happens before anything is uploaded, and proofs must survive
+redaction (selective disclosure). Receipts are versioned, small and verifiable offline by a CLI and by
+mek's server.
+
+## Properties that must never break
+
+- The API key never leaves the machine, is never written to a receipt or a log, and is never revealed by
+  a proof.
+- A receipt that verifies was not altered after capture: any change to a signed byte fails verification.
+- A verifier never accepts a receipt it cannot fully check. Unknown version, unknown field that matters,
+  or a missing proof is a failure, never a pass.
+- The proxy passes requests and responses through unchanged. Capture must not alter what the agent or the
+  provider sees.
+- Redaction (selective disclosure) cannot be used to forge: a redacted receipt verifies only if the
+  hidden parts were committed to before they were hidden.
+- Verification is offline and deterministic: no network, no clock except a time the receipt carries.
+- Parsers of receipts and of provider traffic take untrusted input: they never panic and have fuzz targets.
+
+## Next
+
+1. Pass-through proxy for the Anthropic API with signed receipts.
+2. Receipt format and offline verifier.
+3. Provider proofs: research and prototype.
+4. Selective disclosure with erk's redactions.
+5. Integration in waaagh, mek's CLI and MCP, and mek's server check.
+6. Verification: fuzzing, tear, TLA+ and Lean of the receipt protocol.
+
+Template parts kept for now and to be cut when the work shows they are not needed: `reseetz-server`,
+`reseetz-db`, `reseetz-jobs` (the server's database and job parts cannot be stripped by script yet; see
+docs/template.md), the `bazel` and `fuzz` components (wanted), and the template's own files listed in
+docs/template.md step 4 (`scripts/template/check.sh`, `template.yml`, the `new-tool` and `dogfood`
+skills, `docs/research/`, benchmark rows, changelog fragments).
 
 ## Working rules
 
