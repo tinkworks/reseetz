@@ -5,6 +5,7 @@
 //! upgrades on both (RFC 8441 extended CONNECT on HTTP/2) and bounded graceful shutdown.
 
 mod api;
+pub mod capture;
 mod error;
 mod health;
 pub mod mcp;

@@ -9,13 +9,15 @@
 //! each would change what the agent or the provider sees.
 //!
 //! The proxy is the TLS client to the provider, so the upstream connection stays in reseetz's
-//! hands. Capture (#2) and signing (#4) hook in at [`forward`]: the request and the response pass
-//! through it whole, before and after the upstream call.
+//! hands. Capture (#2, [`crate::capture`]) and signing (#4) hook in at [`forward`]: when the
+//! upstream was given a [`Capturer`] with [`Upstream::with_capture`], both bodies are copied as
+//! they stream through, and the copy is stored when the response ends.
 //!
 //! The API key travels in `x-api-key` or `Authorization`. The proxy forwards it and never logs a
-//! header; it marks both values sensitive, so `Debug` output redacts them and HTTP/2 never
-//! indexes them.
+//! header or stores one in a capture; it marks both values sensitive, so `Debug` output redacts
+//! them and HTTP/2 never indexes them.
 
+use crate::capture::Capturer;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
@@ -52,6 +54,7 @@ struct Inner {
     /// Path prefix of the base URL without its trailing slash (`""` for a bare origin).
     prefix: String,
     client: Client<Connector, Body>,
+    capture: Option<Capturer>,
 }
 
 impl Upstream {
@@ -90,7 +93,23 @@ impl Upstream {
             .pool_timer(TokioTimer::new())
             .pool_idle_timeout(Duration::from_secs(90))
             .build(Connector::with_timeouts(reseetz_tls::client_config(tls)?, timeouts));
-        Ok(Upstream { inner: Arc::new(Inner { scheme, authority, prefix, client }) })
+        Ok(Upstream { inner: Arc::new(Inner { scheme, authority, prefix, client, capture: None }) })
+    }
+
+    /// Records every exchange this upstream answers into `capturer`'s store.
+    #[must_use]
+    pub fn with_capture(self, capturer: Capturer) -> Self {
+        let i = &*self.inner;
+        let client = i.client.clone();
+        Upstream {
+            inner: Arc::new(Inner {
+                scheme: i.scheme.clone(),
+                authority: i.authority.clone(),
+                prefix: i.prefix.clone(),
+                client,
+                capture: Some(capturer),
+            }),
+        }
     }
 
     /// The upstream URI for a request the agent sent to `uri` (origin form, path and query kept).
@@ -116,6 +135,11 @@ async fn handle(State(upstream): State<Upstream>, req: Request) -> Response {
 /// Sends `req` to `upstream` and returns its response with a streaming body.
 pub async fn forward(upstream: &Upstream, req: Request) -> Result<Response, ProxyError> {
     let (mut parts, body) = req.into_parts();
+    let exchange = upstream.inner.capture.as_ref().map(|c| c.begin(&parts.method, &parts.uri));
+    let body = match &exchange {
+        Some(ex) => Body::new(ex.request_body(body)),
+        None => body,
+    };
     parts.uri = upstream.target(&parts.uri).map_err(|e| ProxyError::BadRequest(e.to_string()))?;
     // The agent may speak HTTP/2 to the proxy; the upstream version is settled by ALPN.
     parts.version = Version::HTTP_11;
@@ -128,7 +152,11 @@ pub async fn forward(upstream: &Upstream, req: Request) -> Result<Response, Prox
     })?;
     let (mut parts, body) = resp.into_parts();
     strip_hop_by_hop(&mut parts.headers);
-    Ok(Response::from_parts(parts, Body::new(body)))
+    let body = match exchange {
+        Some(ex) => Body::new(ex.response_body(parts.status.as_u16(), body)),
+        None => Body::new(body),
+    };
+    Ok(Response::from_parts(parts, body))
 }
 
 /// Why a request was not forwarded, answered in the Anthropic error shape so SDKs report it.

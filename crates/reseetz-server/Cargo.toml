@@ -23,8 +23,10 @@ valkey = ["reseetz-db/valkey"]
 
 [dependencies]
 axum.workspace = true
+bytes.workspace = true
 futures-util.workspace = true
 http.workspace = true
+http-body.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 reseetz-client.workspace = true
@@ -44,8 +46,8 @@ tower-http.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-bytes.workspace = true
 http-body-util.workspace = true
+tracing-subscriber.workspace = true
 
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]
