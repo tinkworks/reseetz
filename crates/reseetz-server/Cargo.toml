@@ -27,6 +27,7 @@ futures-util.workspace = true
 http.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+reseetz-client.workspace = true
 reseetz-core.workspace = true
 reseetz-db.workspace = true
 reseetz-jobs.workspace = true
@@ -35,11 +36,16 @@ reseetz-tls.workspace = true
 reseetz-tokens.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
 
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]

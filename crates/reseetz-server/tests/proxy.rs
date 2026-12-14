@@ -1,0 +1,363 @@
+//! The Messages proxy against a fake provider over TLS (#1): a recorded request and its streamed
+//! response pass through byte for byte, and the response streams rather than arriving whole.
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Version};
+use axum::response::Response;
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use reseetz_server::proxy::{self, Upstream};
+use reseetz_server::{ServeOptions, serve};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{Notify, oneshot};
+
+const API_KEY: &str = "sk-ant-api03-test-key-not-real";
+
+/// A recorded `POST /v1/messages` with `stream: true`, as an Anthropic SDK sends it.
+const REQUEST_BODY: &str =
+    r#"{"model":"claude-sonnet-4-5","max_tokens":1024,"stream":true,"messages":[{"role":"user","content":"Say hi."}]}"#;
+
+/// Its recorded event stream, cut where the provider flushed.
+const SSE_CHUNKS: [&str; 4] = [
+    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-4-5\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\n",
+    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: ping\ndata: {\"type\": \"ping\"}\n\n",
+    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi.\"}}\n\n",
+    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+];
+
+/// Response headers the fake provider sets on the stream.
+const SSE_HEADERS: [(&str, &str); 4] = [
+    ("content-type", "text/event-stream; charset=utf-8"),
+    ("cache-control", "no-cache"),
+    ("request-id", "req_011CTest"),
+    ("anthropic-ratelimit-requests-remaining", "49"),
+];
+
+/// What the fake provider received.
+#[derive(Clone, Debug)]
+struct Seen {
+    method: Method,
+    version: Version,
+    authority: Option<String>,
+    path_and_query: String,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+#[derive(Clone, Default)]
+struct Fake {
+    seen: Arc<Mutex<Vec<Seen>>>,
+    /// The stream holds its tail back until this is notified.
+    release: Arc<Notify>,
+}
+
+async fn fake_provider(State(fake): State<Fake>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = body.collect().await.expect("request body").to_bytes();
+    let authority =
+        parts.uri.authority().map(ToString::to_string).or_else(|| parts.headers.get("host").map(|h| h.to_str().expect("host").to_string()));
+    let path_and_query = parts.uri.path_and_query().expect("path").to_string();
+    fake.seen.lock().expect("lock").push(Seen {
+        method: parts.method,
+        version: parts.version,
+        authority,
+        path_and_query: path_and_query.clone(),
+        headers: parts.headers,
+        body,
+    });
+    let mut resp = match path_and_query.as_str() {
+        "/v1/rate-limited" => {
+            let mut r = Response::new(Body::from(r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#));
+            *r.status_mut() = StatusCode::TOO_MANY_REQUESTS;
+            r.headers_mut().insert("content-type", HeaderValue::from_static("application/json"));
+            r.headers_mut().insert("retry-after", HeaderValue::from_static("7"));
+            r
+        }
+        "/v1/hop" => {
+            let mut r = Response::new(Body::from("ok"));
+            r.headers_mut().insert("connection", HeaderValue::from_static("x-hop"));
+            r.headers_mut().insert("x-hop", HeaderValue::from_static("1"));
+            r.headers_mut().insert("x-kept", HeaderValue::from_static("1"));
+            r
+        }
+        _ => {
+            let release = fake.release.clone();
+            let stream = futures_util::stream::unfold(0, move |i| {
+                let release = release.clone();
+                async move {
+                    let chunk = *SSE_CHUNKS.get(i)?;
+                    if i == 1 {
+                        release.notified().await;
+                    }
+                    Some((Ok::<_, std::io::Error>(Bytes::from_static(chunk.as_bytes())), i + 1))
+                }
+            });
+            let mut r = Response::new(Body::from_stream(stream));
+            for (k, v) in SSE_HEADERS {
+                r.headers_mut().insert(k, HeaderValue::from_static(v));
+            }
+            r
+        }
+    };
+    resp.headers_mut().insert("x-fake", HeaderValue::from_static("provider"));
+    resp
+}
+
+/// Runs `app` until the returned sender is dropped.
+async fn spawn(app: Router, tls: Option<Arc<reseetz_tls::rustls::ServerConfig>>) -> (SocketAddr, oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (tx, rx) = oneshot::channel::<()>();
+    let opts = ServeOptions { tls, ..ServeOptions::default() };
+    tokio::spawn(serve(listener, app, opts, async {
+        let _ = rx.await;
+    }));
+    (addr, tx)
+}
+
+struct Harness {
+    fake: Fake,
+    proxy: SocketAddr,
+    upstream: SocketAddr,
+    _stop: [oneshot::Sender<()>; 2],
+}
+
+/// A fake provider over TLS offering `alpn`, and the proxy in front of it.
+async fn harness(alpn: &[&[u8]]) -> Harness {
+    let ss = reseetz_tls::self_signed(&["127.0.0.1".into()]).expect("cert");
+    let certs = ss.identity.certs.clone();
+    let fake = Fake::default();
+    let app = Router::new().fallback(fake_provider).with_state(fake.clone());
+    let (upstream, stop_upstream) = spawn(app, Some(reseetz_tls::server_config(ss.identity, alpn).expect("tls"))).await;
+    let trust = reseetz_tls::ClientOptions { trust: reseetz_tls::Trust::Custom(certs), ..Default::default() };
+    let up = Upstream::new(&format!("https://{upstream}"), trust).expect("upstream");
+    let (proxy, stop_proxy) = spawn(proxy::router(up), None).await;
+    Harness { fake, proxy, upstream, _stop: [stop_upstream, stop_proxy] }
+}
+
+/// The agent's side: one request to the proxy over HTTP/1.1 or h2c, with the response streaming.
+async fn agent(proxy: SocketAddr, h2: bool, req: http::Request<Full<Bytes>>) -> http::Response<hyper::body::Incoming> {
+    let io = TokioIo::new(TcpStream::connect(proxy).await.expect("connect"));
+    if h2 {
+        let (mut send, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io).await.expect("h2 handshake");
+        tokio::spawn(conn);
+        send.send_request(req).await.expect("send")
+    } else {
+        let (mut send, conn) = hyper::client::conn::http1::handshake(io).await.expect("h1 handshake");
+        tokio::spawn(conn);
+        send.send_request(req).await.expect("send")
+    }
+}
+
+fn messages_request(proxy: SocketAddr, h2: bool) -> http::Request<Full<Bytes>> {
+    // HTTP/2 carries the authority in the URI; HTTP/1.1 in `Host`.
+    let mut b = if h2 {
+        http::Request::post(format!("http://{proxy}/v1/messages?beta=true"))
+    } else {
+        http::Request::post("/v1/messages?beta=true").header("host", proxy.to_string())
+    };
+    b = b
+        .header("content-type", "application/json")
+        .header("content-length", REQUEST_BODY.len())
+        .header("accept", "application/json")
+        .header("x-api-key", API_KEY)
+        .header("anthropic-version", "2023-06-01")
+        .header("anthropic-beta", "prompt-caching-2024-07-31")
+        .header("user-agent", "Anthropic/Python 0.40.0")
+        .header("x-stainless-retry-count", "0");
+    b.body(Full::new(Bytes::from_static(REQUEST_BODY.as_bytes()))).expect("request")
+}
+
+fn without(headers: &HeaderMap, drop: &[&str]) -> Vec<(String, Vec<u8>)> {
+    let mut v: Vec<_> =
+        headers.iter().filter(|(k, _)| !drop.contains(&k.as_str())).map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect();
+    v.sort();
+    v
+}
+
+async fn recorded_stream_passes_through(h2_agent: bool) {
+    let h = harness(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11]).await;
+    let req = messages_request(h.proxy, h2_agent);
+    let sent_headers = req.headers().clone();
+    let resp = agent(h.proxy, h2_agent, req).await;
+
+    // The request reached the provider unchanged, over HTTP/2 like the real API.
+    let seen = h.fake.seen.lock().expect("lock").clone();
+    assert_eq!(seen.len(), 1);
+    let seen = &seen[0];
+    assert_eq!(seen.method, Method::POST);
+    assert_eq!(seen.version, Version::HTTP_2);
+    assert_eq!(seen.path_and_query, "/v1/messages?beta=true");
+    assert_eq!(seen.authority.as_deref(), Some(h.upstream.to_string().as_str()));
+    assert_eq!(without(&seen.headers, &["host"]), without(&sent_headers, &["host"]));
+    assert_eq!(seen.body, REQUEST_BODY.as_bytes());
+
+    // The response headers came back as the provider sent them.
+    assert_eq!(resp.status(), StatusCode::OK);
+    for (k, v) in SSE_HEADERS.iter().chain(&[("x-fake", "provider")]) {
+        assert_eq!(resp.headers().get(*k).map(HeaderValue::as_bytes), Some(v.as_bytes()), "{k}");
+    }
+    let expected: Vec<&str> = SSE_HEADERS.iter().map(|(k, _)| *k).chain(["x-fake", "date"]).collect();
+    for k in resp.headers().keys() {
+        assert!(expected.contains(&k.as_str()) || k == "transfer-encoding", "unexpected header {k}");
+    }
+
+    // The first event arrives while the provider still holds the rest back: no buffering.
+    let mut body = resp.into_body();
+    let first = tokio::time::timeout(Duration::from_secs(10), body.frame()).await.expect("first event streamed before the response ended");
+    let mut got = first.expect("frame").expect("frame ok").into_data().expect("data").to_vec();
+    assert_eq!(got, SSE_CHUNKS[0].as_bytes());
+    h.fake.release.notify_one();
+    got.extend_from_slice(&body.collect().await.expect("rest").to_bytes());
+    assert_eq!(got, SSE_CHUNKS.concat().as_bytes());
+}
+
+#[tokio::test]
+async fn recorded_stream_passes_through_byte_for_byte_over_http1() {
+    recorded_stream_passes_through(false).await;
+}
+
+#[tokio::test]
+async fn recorded_stream_passes_through_byte_for_byte_over_h2c() {
+    recorded_stream_passes_through(true).await;
+}
+
+#[tokio::test]
+async fn error_status_headers_and_body_pass_through() {
+    let h = harness(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11]).await;
+    let req = http::Request::post("/v1/rate-limited").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
+    let resp = agent(h.proxy, false, req).await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(resp.headers()["retry-after"], "7");
+    assert_eq!(resp.headers()["content-type"], "application/json");
+    let body = resp.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(body, r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#.as_bytes());
+}
+
+#[tokio::test]
+async fn hop_by_hop_headers_stop_at_the_proxy_both_ways() {
+    // HTTP/1.1 upstream: HTTP/2 forbids connection-specific headers on the wire anyway.
+    let h = harness(&[reseetz_tls::ALPN_HTTP11]).await;
+    let req = http::Request::get("/v1/hop")
+        .header("host", "localhost")
+        .header("connection", "x-agent-hop")
+        .header("x-agent-hop", "1")
+        .header("proxy-authorization", "Basic eDp5")
+        .header("x-api-key", API_KEY)
+        .body(Full::new(Bytes::new()))
+        .expect("request");
+    let resp = agent(h.proxy, false, req).await;
+
+    let seen = h.fake.seen.lock().expect("lock")[0].clone();
+    assert_eq!(seen.version, Version::HTTP_11);
+    for k in ["connection", "x-agent-hop", "proxy-authorization"] {
+        assert!(!seen.headers.contains_key(k), "{k} reached the provider");
+    }
+    assert_eq!(seen.headers["x-api-key"], API_KEY);
+    assert_eq!(seen.headers["host"], h.upstream.to_string().as_str());
+
+    assert_eq!(resp.headers()["x-kept"], "1");
+    assert!(!resp.headers().contains_key("x-hop"), "x-hop reached the agent");
+    assert_eq!(resp.into_body().collect().await.expect("body").to_bytes(), "ok".as_bytes());
+}
+
+#[tokio::test]
+async fn unreachable_upstream_is_a_bad_gateway_in_the_anthropic_error_shape() {
+    let gone = TcpListener::bind("127.0.0.1:0").await.expect("bind").local_addr().expect("addr");
+    let up = Upstream::new(&format!("https://{gone}"), reseetz_tls::ClientOptions::default()).expect("upstream");
+    let (proxy, _stop) = spawn(proxy::router(up), None).await;
+    let req = http::Request::post("/v1/messages")
+        .header("host", "localhost")
+        .header("x-api-key", API_KEY)
+        .body(Full::new(Bytes::new()))
+        .expect("request");
+    let resp = agent(proxy, false, req).await;
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    let body = resp.into_body().collect().await.expect("body").to_bytes();
+    let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+    assert_eq!(json["type"], "error");
+    assert_eq!(json["error"]["type"], "api_error");
+    assert!(!String::from_utf8_lossy(&body).contains(API_KEY));
+}
+
+/// Sends `head` raw over HTTP/1.1 to the proxy, so a request line `hyper`'s client would not
+/// build (absolute-form, `//host`) reaches it as written. Returns the response.
+async fn raw(proxy: SocketAddr, head: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = TcpStream::connect(proxy).await.expect("connect");
+    s.write_all(head.as_bytes()).await.expect("write");
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    // `connection: close` ends the response; the cap only guards a hang.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+            }
+        }
+    })
+    .await
+    .expect("response");
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A request that tries to steer the proxy elsewhere still goes to the configured upstream.
+async fn steering_stays_on_upstream(request_line: &str, extra: &str, want_path: &str) {
+    let h = harness(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11]).await;
+    let head = format!("{request_line}\r\n{extra}x-api-key: {API_KEY}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    // The fake streams its reply and holds the tail until released; let it run to the end.
+    h.fake.release.notify_one();
+    let resp = raw(h.proxy, &head).await;
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    let seen = h.fake.seen.lock().expect("lock").clone();
+    assert_eq!(seen.len(), 1, "request did not reach the configured upstream");
+    assert_eq!(seen[0].authority.as_deref(), Some(h.upstream.to_string().as_str()));
+    assert_eq!(seen[0].path_and_query, want_path);
+}
+
+#[tokio::test]
+async fn an_absolute_form_uri_to_another_host_still_goes_to_the_upstream() {
+    steering_stays_on_upstream("POST http://evil.example/v1/messages HTTP/1.1", "host: evil.example\r\n", "/v1/messages").await;
+}
+
+#[tokio::test]
+async fn a_host_header_naming_another_host_is_ignored() {
+    steering_stays_on_upstream("POST /v1/messages HTTP/1.1", "host: evil.example:443\r\n", "/v1/messages").await;
+}
+
+#[tokio::test]
+async fn a_double_slash_path_is_a_path_not_a_host() {
+    steering_stays_on_upstream("POST //evil.example/v1/messages HTTP/1.1", "host: localhost\r\n", "//evil.example/v1/messages").await;
+}
+
+#[tokio::test]
+async fn an_at_sign_in_the_path_is_a_path_not_userinfo() {
+    steering_stays_on_upstream("POST /@evil.example/v1/messages HTTP/1.1", "host: localhost\r\n", "/@evil.example/v1/messages").await;
+}
+
+#[tokio::test]
+async fn a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout() {
+    // Accepts TCP and never answers the TLS handshake, as a drop-everything middlebox might.
+    let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = silent.local_addr().expect("addr");
+    let _held = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((s, _)) = silent.accept().await {
+            held.push(s);
+        }
+    });
+    let timeouts = reseetz_client::Timeouts { connect: Duration::from_secs(5), handshake: Duration::from_millis(300) };
+    let up = Upstream::with_timeouts(&format!("https://{addr}"), reseetz_tls::ClientOptions::default(), timeouts).expect("upstream");
+    let (proxy, _stop) = spawn(proxy::router(up), None).await;
+    let req = http::Request::post("/v1/messages").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
+    let resp =
+        tokio::time::timeout(Duration::from_secs(8), agent(proxy, false, req)).await.expect("502 arrives long before the OS gives up");
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+}
