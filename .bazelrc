@@ -15,11 +15,11 @@ build:clippy --output_groups=+clippy_checks
 # go in user.bazelrc (docs/bazel.md), never here: whoever knows the address can wake the machine.
 build:cache --remote_timeout=10m
 
-# The same, with compiles and tests on grotz. It has one worker with 8 slots.
+# The same, with compiles and tests on grotz. It has one worker with 16 cores.
 build:rbe --config=cache
 build:rbe --extra_execution_platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --extra_toolchains=@toolchains_buildbuddy//toolchains/cc:ubuntu_gcc_x86_64
-build:rbe --jobs=8
+build:rbe --jobs=32
 build:rbe --platforms=@toolchains_buildbuddy//platforms:linux_x86_64
 build:rbe --remote_download_minimal
 
