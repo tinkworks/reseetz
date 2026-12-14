@@ -5,6 +5,7 @@ exports_files(["Cargo.toml"])
 reseetz_library(
     name = "reseetz-server",
     deps = [
+        "//crates/reseetz-client",
         "//crates/reseetz-core",
         "//crates/reseetz-db",
         "//crates/reseetz-jobs",
