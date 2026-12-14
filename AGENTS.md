@@ -45,9 +45,8 @@ mek's server.
 
 Template parts kept for now and to be cut when the work shows they are not needed: `reseetz-server`,
 `reseetz-db`, `reseetz-jobs` (the server's database and job parts cannot be stripped by script yet; see
-docs/template.md), the `bazel` and `fuzz` components (wanted), and the template's own files listed in
-docs/template.md step 4 (`scripts/template/check.sh`, `template.yml`, the `new-tool` and `dogfood`
-skills, `docs/research/`, benchmark rows, changelog fragments).
+docs/template.md), and the `bazel` and `fuzz` components (wanted). The template's own files (docs/template.md
+step 4) are deleted.
 
 ## Working rules
 
@@ -181,6 +180,6 @@ Keep them thin: logic stays in safe crates. None yet; to add one, follow `docs/u
 - `crates/reseetz-jobs` — background jobs: `Store` trait with `MemStore` (`mem.rs`) and `PgStore` (`pg.rs`, feature `postgres`), `Runner` (`runner.rs`), `/metrics` families (`metrics.rs`), the `Store` contract suite (`conformance.rs`, feature `conformance`; e2e runs it against Postgres).
 - `crates/reseetz-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `ws`, `loadgen`.
 - `apps/reseetz` — CLI; one module per subcommand under `src/cmd/`.
-- `scripts/template/strip.py` — drops optional components (`--list`); their lines carry `strip:<component>` markers or are edits in `strip.py`, and the `strip` workflow fails on a leftover (docs/strip.md).
+- `scripts/template/strip.py` — drops optional components (`--list`); their lines carry `strip:<component>` markers or are edits in `strip.py`, and `strip-check.sh` fails on a leftover (docs/strip.md).
 - `scripts/prepush.sh` — the pre-push gate: CI's commands for what changed (hook: `make hooks`).
 - `fuzz/` — cargo-fuzz targets for the network parsers: own workspace, pinned nightly (docs/fuzzing.md).

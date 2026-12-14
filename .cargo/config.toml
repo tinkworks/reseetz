@@ -1,6 +1,6 @@
 # Linkers: macOS uses ld-prime (Xcode 15+) and x86_64 Linux uses rust-lld by default since Rust
 # 1.90 — both already fast, so nothing to set. mold is no faster than rust-lld here
-# (docs/benchmarks.md rows B9, L9, L10), so CI doesn't install it. Windows MSVC: use rustc's bundled rust-lld
+# (measured on the template), so CI doesn't install it. Windows MSVC: use rustc's bundled rust-lld
 # instead of link.exe (zero extra installs, several times faster).
 [target.x86_64-pc-windows-msvc]
 linker = "rust-lld"

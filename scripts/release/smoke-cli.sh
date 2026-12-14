@@ -17,30 +17,30 @@ case "$archive" in
   *.zip) 7z x -bso0 -o"$work" "$dist/$archive" ;;
   *) tar -xzf "$dist/$archive" -C "$work" ;;
 esac
-reseetz="$work/$name/$exe"
+cli="$work/$name/$exe"
 # Run from the unpacked archive, as a user would: nothing resolves against the source checkout.
 cd "$work"
 
-got="$("$rb" --version | tr -d '\r')"
+got="$("$cli" --version | tr -d '\r')"
 [[ "$got" == "reseetz $version" ]] || { echo "reseetz --version printed '$got', expected 'reseetz $version'" >&2; exit 1; }
 
 port=$((20000 + RANDOM % 20000)); tls=$((port + 1))
 pids=()
 cleanup() { local p; for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || true; done; }
 trap cleanup EXIT
-wait_up() { for _ in $(seq 1 50); do "$rb" get -k "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "server at $1 never came up" >&2; return 1; }
+wait_up() { for _ in $(seq 1 50); do "$cli" get -k "$1" >/dev/null 2>&1 && return 0; sleep 0.2; done; echo "server at $1 never came up" >&2; return 1; }
 
-"$rb" serve --addr "127.0.0.1:$port" & pids+=($!)
+"$cli" serve --addr "127.0.0.1:$port" & pids+=($!)
 wait_up "http://127.0.0.1:$port/healthz"
-"$rb" get "http://127.0.0.1:$port/healthz"
-"$rb" get -i "http://127.0.0.1:$port/api/info"
-"$rb" loadgen -c 4 -d 2s "http://127.0.0.1:$port/healthz"
+"$cli" get "http://127.0.0.1:$port/healthz"
+"$cli" get -i "http://127.0.0.1:$port/api/info"
+"$cli" loadgen -c 4 -d 2s "http://127.0.0.1:$port/healthz"
 
-"$rb" serve --addr "127.0.0.1:$tls" --self-signed & pids+=($!)
+"$cli" serve --addr "127.0.0.1:$tls" --self-signed & pids+=($!)
 wait_up "https://127.0.0.1:$tls/healthz"
-"$rb" get -k -i "https://127.0.0.1:$tls/api/info" | tee "$work/info.txt"
+"$cli" get -k -i "https://127.0.0.1:$tls/api/info" | tee "$work/info.txt"
 grep -q 'HTTP/2.0' "$work/info.txt" || { echo "TLS + ALPN did not negotiate HTTP/2" >&2; exit 1; }
 
-"$rb" cert --out "$work/certs"
+"$cli" cert --out "$work/certs"
 test -s "$work/certs/cert.pem" && test -s "$work/certs/key.pem"
 echo "smoke OK: $archive"

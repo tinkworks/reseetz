@@ -41,7 +41,7 @@ shared cache, and can't write to it.
 
 ## Is it faster?
 
-On a 4 vCPU machine ([Z1–Z28](benchmarks.md#cargo-and-bazel)), without remote machines, and with
+On a 4 vCPU machine (the template measured it; its rows are deleted), without remote machines, and with
 Cargo set up as in CI (not incremental). A plain `cargo t` on your own machine is incremental, so
 Bazel gains less there:
 

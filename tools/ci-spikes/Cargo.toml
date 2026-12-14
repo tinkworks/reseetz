@@ -1,4 +1,4 @@
-# Throwaway spikes for docs/research/ci-in-one-second.md. Its own workspace (not a member of the
+# Throwaway spikes for the template's "PR CI in one second" research note. Its own workspace (not a member of the
 # root one), so the template's Cargo.lock, deny policy and CI are untouched. Not built by CI.
 [workspace]
 

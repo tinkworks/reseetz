@@ -21,10 +21,10 @@ shift $((OPTIND - 1))
 
 command -v hyperfine >/dev/null || { echo "needs hyperfine (cargo binstall hyperfine)" >&2; exit 1; }
 if [ $# -ge 1 ]; then
-  reseetz=$1
+  cli=$1
 else
   cargo build --release --locked -q -p reseetz
-  reseetz="${CARGO_TARGET_DIR:-target}/release/reseetz"
+  cli="${CARGO_TARGET_DIR:-target}/release/reseetz"
 fi
 
 floor=/bin/true
@@ -35,7 +35,7 @@ trap 'rm -rf "$out"' EXIT
 echo "load before: $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || uptime)"
 for i in $(seq "$rounds"); do
   hyperfine -N --style none --warmup 20 --runs "$runs" --export-json "$out/$i.json" \
-    "$floor" "$rb --version" "$rb token issue --sub bench" "$rb call" >/dev/null
+    "$floor" "$cli --version" "$cli token issue --sub bench" "$cli call" >/dev/null
 done
 echo "load after:  $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || uptime)"
 

@@ -1,4 +1,4 @@
-//! Spikes for "PR CI in one second" (docs/research/ci-in-one-second.md). Throwaway code: enough
+//! Spikes for "PR CI in one second" (the template's research note, deleted from this repository). Throwaway code: enough
 //! to measure the claims, not a design.
 //!
 //! - [`key`]: a job's input key from git's own content hashes (`git ls-tree`), so computing it

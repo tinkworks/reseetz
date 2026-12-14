@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Times one-target work (one crate, one test, one fast PR check) for docs/benchmarks.md rows U1-U9 and U11.
+# Times one-target work (one crate, one test, one fast PR check) for the template's rows U1-U9 and U11 (deleted from docs/benchmarks.md).
 # Run it inside a 4-vCPU, 16 GB Ubuntu 24.04 machine, from a throwaway clean checkout: it edits
 # files and restores them with `git checkout`. Needs hyperfine, lld, zstd, perl, cargo-nextest.
 #

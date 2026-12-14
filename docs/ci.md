@@ -15,7 +15,7 @@ How CI is laid out, what a red main means and how to forward-fix it.
   ([verification.md](verification.md#placement)), and `test` runs the e2e release-script tests
   (`changelog_*`, `first_publish_*`, `publish_*`, `release_*`, `set_version_*`) only when their
   inputs change: the release scripts, the manifests, the e2e tests and their support, and the files
-  `test` runs them with (`scripts/leak-check.sh`, `scripts/ci/recover.sh`, `ci/tools.txt`) (benchmarks L18).
+  `test` runs them with (`scripts/leak-check.sh`, `scripts/ci/recover.sh`, `ci/tools.txt`).
   The release tests copy the scripts into a throwaway workspace, so the changelog is not an input.
   A test takes one of those names only if it runs a release script (an e2e test checks it).
   `crates/reseetz-classify` holds the same rules in
@@ -51,8 +51,7 @@ How CI is laid out, what a red main means and how to forward-fix it.
   of them finish even when one fails. They share a job because every job waits for a runner: a pull
   request uses five (`static`, `lint`, `cross`, `test`, `ci`).
 - **`cross`** lints the macOS and Windows code and runs the loom tests. `lint` and `test` decide when a
-  pull request is done, so what needs neither's build runs beside them
-  ([C28](benchmarks.md#ci-wall-time)).
+  pull request is done, so what needs neither's build runs beside them.
 - **`semver`** gets a runner only once a crate has a release. `static` looks that up, so from then on
   `semver` starts when `static` is done.
 - **The `ci` job** of `ci.yml` is the one check to require. It is red if any job failed or was
@@ -92,8 +91,8 @@ the first column hides. Run it before and after a change to compare medians; its
    scripts/ci/dispatch.sh ci test <sha>
    ```
 
-   `scripts/ci/dispatch.sh <workflow> <jobs> [ref]` runs any job of `ci`, `hosts`, `reads`,
-   `template` or `strip` alone, at any branch, tag or commit, without a push. It sends a `repository_dispatch` event, which
+   `scripts/ci/dispatch.sh <workflow> <jobs> [ref]` runs any job of `ci`, `hosts` or `reads`
+   alone, at any branch, tag or commit, without a push. It sends a `repository_dispatch` event, which
    needs only Contents write (what a cloud agent session has); the same inputs (`jobs`, `ref`) are
    on each workflow's "Run workflow" button for `workflow_dispatch`. Dispatched runs get their own
    concurrency group, so they never delay or displace main's run, and they don't save caches.
@@ -107,7 +106,7 @@ the first column hides. Run it before and after a change to compare medians; its
 
 ### Why main is red: the explain-red issue
 
-Steps 1 and 2 usually run by themselves. When CI, Web, Hosts, Template or Strip fails on a push to
+Steps 1 and 2 usually run by themselves. When CI, Web or Hosts fails on a push to
 main, the `explain-red` workflow runs `scripts/ci/explain-red.sh` on the red run and keeps one open
 issue, labeled `main-red-explained`, with what it found:
 
@@ -152,12 +151,10 @@ repository, saved API answers, stand-in checks and a fake `gh` that keeps issues
 
 Job ids: `ci`: `static`, `lint`, `cross`, `features`, `test`, `integration`, `coverage`,
 `build`. `hosts`: `macos`, `windows`. `reads`: `reads`.
-`template`: `template`. `strip`: `strip`. Several at once: `static,lint`; everything: `all`.
+Several at once: `static,lint`; everything: `all`.
 
 The `Hosts` workflow runs the tests on macOS and Windows (CI runs them on Linux and only lints the
 other hosts' `cfg` arms). It isn't part of the `ci` check: a host-only failure is fixed forward.
-The `Template` workflow checks that `scripts/template/init.py` still renames the whole tree
-([docs/template.md](template.md)); also outside `ci`, also fixed forward.
 
 The `Reads` workflow runs the tests under strace after each merge and writes to its run summary
 every repository path a test opened, stat'ed or ran that a change could skip (`skippable`: the
@@ -174,19 +171,13 @@ strace -f -qq -y -e signal=none -s 400 -e "trace=$(cargo run -q -p reseetz-class
 cargo run -q -p reseetz-classify -- trace target/strace.txt --report
 ```
 
-The `Strip` workflow strips throwaway copies of the template to fewer components
-([strip.md](strip.md)): on main, every preset builds, tests and passes `cargo deny`; on a PR, only
-the strip and its leftover check run, unless the PR changes the strip tool. Not part of the `ci`
-check either.
-
 `cross` lints the macOS and Windows code. Its toolchain has a cache entry of its own that holds those
 two targets' standard libraries, so nothing downloads them again. Its workspace-crate entry holds
-both targets' profile directories, so a pull request relints only the crates it changed, for each
-([L17](benchmarks.md#ci-work-locally)).
+both targets' profile directories, so a pull request relints only the crates it changed, for each.
 
 `integration` is one job, not one per Postgres major. The tests take about a second on each major
 and the setup and build before them about 30 s, so one job builds once and runs the tests on every major in turn, also
-after one failed ([C26](benchmarks.md#ci-wall-time)). Each extra job would also have to get a runner of its own: when the account's
+after one failed. Each extra job would also have to get a runner of its own: when the account's
 runners are all busy, a run waits for its unluckiest job.
 
 It starts Postgres and Valkey from a step, `scripts/ci/services.sh start`, rather than
@@ -231,7 +222,7 @@ gets the comment.
 A pull request's `static`, `lint`, `cross` and `test` start with one step, the
 [ci-setup](https://github.com/tinkworks/ci-setup) action. It fetches the code, restores the pinned toolchain
 and restores the dependencies at the same time, where `actions/checkout`, the toolchain's cache and
-`Swatinem/rust-cache` took turns ([C31](benchmarks.md#ci-wall-time)).
+`Swatinem/rust-cache` took turns.
 
 - **A docs-only pull request restores the caches too.** Whether anything Rust changed is known only once
   the code is there, and by then they are nearly done.
@@ -267,7 +258,7 @@ restored by ci-setup or `actions/cache/restore` and saved by an explicit `action
 - **The dependencies of `lint`, `cross` and `test`**: one entry per job, keyed on `rust-toolchain.toml`,
   `Cargo.lock`, and every `Cargo.toml` and `.cargo/config.toml`. When one of them changes, but not the toolchain, a
   run starts from the nearest entry (a `partial`), and main's next run saves a new one. Runs after a changed profile
-  then rebuild nothing ([C33](benchmarks.md#ci-wall-time)).
+  then rebuild nothing.
   `.github/actions/save-setup` saves it, and first runs `scripts/ci/workspace-cache.sh trim`, which leaves only the
   dependencies' artifacts in `target/`.
   **An entry saved after a `partial` keeps the crates built before the change**, so it grows until the toolchain
@@ -280,7 +271,7 @@ restored by ci-setup or `actions/cache/restore` and saved by an explicit `action
 
   **A refused entry**, one that would write outside its paths, is replaced by one whose key ends in `-again`.
 - **The workspace crates** (`lint`, `cross` and `test`): the dependencies' entry leaves them out, so each job
-  rebuilt all of them (benchmarks C6). `scripts/ci/workspace-cache.sh pack` takes the members' files
+  rebuilt all of them. `scripts/ci/workspace-cache.sh pack` takes the members' files
   from every profile directory under `target/` (pax tar, which keeps sub-second mtimes), with the
   checkout's `git ls-files -s`; the entry is keyed on the job and commit and restored by prefix,
   so a PR gets main's latest. `unpack` extracts it after the dependencies and dates every
@@ -289,8 +280,8 @@ restored by ci-setup or `actions/cache/restore` and saved by an explicit `action
   rebuilds exactly what they feed. Dating everything old would let a PR's changed file look
   older than main's artifact, and cargo would reuse it silently. A changed manifest, lockfile,
   `.cargo/` or toolchain file skips the entry (a full workspace build, as before). The gain
-  depends on the PR: an edit in `apps/reseetz` rebuilds one crate, one in `reseetz-core` all of them
-  (benchmarks L15). One entry per main push and job. After such a push, `ci.yml`'s
+  depends on the PR: an edit in `apps/reseetz` rebuilds one crate, one in `reseetz-core` all of them.
+  One entry per main push and job. After such a push, `ci.yml`'s
   `cache-prune` job deletes the entries they supersede (`scripts/ci/cache-prune.sh`, which groups
   keys without the SHA as the daily `Audit` sweep does and keeps the newest), so they don't wait a
   day and push the dependency entries out.
@@ -408,8 +399,7 @@ is an annotation on the run: a notice when the pool is used or a fork PR is kept
 
 Off by default. `scripts/ci/vm.py` can run your own pull requests' `ci.yml` jobs in throwaway Linux
 VMs on an Apple silicon Mac, with the tools installed and main's build already in `target/`. The
-jobs' commands take about 11 s there, on a busy laptop, after an edit that rebuilds every crate
-([C21](benchmarks.md#ci-wall-time)). It needs [Lima](https://lima-vm.io), and `gh` signed in as an
+jobs' commands run there on a laptop's own cores, not a shared runner's. It needs [Lima](https://lima-vm.io), and `gh` signed in as an
 admin of the repository.
 
 ```bash
@@ -439,8 +429,8 @@ change to `ci/vm/lima.yaml` or `ci/vm/provision.sh`, run `bake` again. Two runs 
 each with 8 CPUs and 12 GiB, and the run that has waited longest goes next.
 
 **When the queue is long**, GitHub's machines are faster. `serve` estimates the wait for a VM from
-how long the last runs took here, and compares it with the 55 s a pull request takes on GitHub's
-machines ([C22](benchmarks.md#ci-wall-time)):
+how long the last runs took here, and compares it with the time a pull request takes on GitHub's
+machines (`GITHUB_SECONDS` in `scripts/ci/vm.py`, 55 s to start):
 
 - If the next new run would wait longer, it sets the variable to `(paused)`. That is nobody's login,
   so new runs use GitHub's machines. It turns the pool on again after at least 55 s, once nothing

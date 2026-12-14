@@ -49,10 +49,10 @@ it. They are the next candidates, and they will need `needs` (`jobs` needs `db`)
 
 ## What it doesn't touch
 
-- **History.** `CHANGELOG.md`, the fragments in `changelog.d/`, `docs/research/` and `tools/`
-  describe the template as it was; they may still name a dropped component.
+- **History.** `CHANGELOG.md`, the fragments in `changelog.d/` and `tools/` describe the
+  project as it was; they may still name a dropped component.
 - **Measurements.** Rows in `docs/benchmarks.md` and bullets in `docs/benchmarks-pending.md` are
-  dated records of the full template. Re-measure the ones you publish.
+  dated records of the tree as it was. Re-measure the ones you publish.
 - **Names.** The crates, binary, image and Homebrew formula keep their `reseetz`/`reseetz` names.
 
 ## How a component is declared
@@ -83,12 +83,15 @@ that doesn't close, fails `strip.py` before it changes anything (and its unit te
 
 ## CI
 
-`.github/workflows/strip.yml` runs `scripts/template/strip-check.sh`. On every PR it strips throwaway
-copies of the commit (the presets below, then every component one at a time in both orders),
-strips each again to show nothing changes, runs `--check` and lints the workflows and scripts
-that are left: seconds, no build. On main, and on a PR that changes `scripts/template/strip*`,
-each preset also runs `cargo check`, `cargo nextest run`, `cargo deny check`, `cargo clippy` and
-`cargo doc` (all `--locked --all-features`) and `cargo shear`:
+The template ran `scripts/template/strip-check.sh` in a `Strip` workflow on every PR and on main.
+This repository doesn't: it keeps the `bazel` and `fuzz` components and documents them, so a
+check that strips every component and fails on any mention of one always fails here. Run
+`strip-check.sh` by hand if you change `strip.py`. It strips throwaway copies of the commit (the
+presets below, then every component one at a time in both orders), strips each again to show
+nothing changes, runs `--check` and lints the workflows and scripts that are left: seconds, no
+build. With a full run, each preset also runs `cargo check`, `cargo nextest run`,
+`cargo deny check`, `cargo clippy` and `cargo doc` (all `--locked --all-features`) and
+`cargo shear`:
 
 - `bazel,desktop,web,tunnel,fuzz,boundary-example`: a CLI and server only
 - `desktop`

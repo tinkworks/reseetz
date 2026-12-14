@@ -14,8 +14,6 @@ on:
     workflows:
       - CI
       - Hosts
-      - Strip
-      - Template
     types: [completed]
     branches: [main]
   workflow_dispatch:

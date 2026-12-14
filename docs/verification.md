@@ -31,8 +31,7 @@ results, not this repository's (their timings are in those issues):
 | Kani 0.68 | a targeted harness on a header decoder's arithmetic | a real u64 overflow found |
 | Kani | a whole-decoder harness (32 symbolic bytes, `String` errors, `format!`) | did not finish |
 
-This repository's own timings of the examples are rows V1–V4 in
-[benchmarks.md](benchmarks.md#formal-checks).
+Time the examples here and put the result in [benchmarks.md](benchmarks.md).
 
 ## Placement
 
@@ -62,7 +61,7 @@ There is no pre-push hook in this repository yet; run the line for what you chan
 
 A design with several actors that can crash, retry or time out has interleavings no test run
 covers. Write a small spec of the design before the code, let TLC check every interleaving of a
-small model in seconds ([V1, V2](benchmarks.md#formal-checks)), and settle the design while it is
+small model in seconds, and settle the design while it is
 still cheap to change.
 
 [`docs/verification/JobLease.tla`](verification/JobLease.tla) models reseetz-jobs: one job row,
@@ -117,7 +116,7 @@ The pattern avoids a workspace-wide shim:
 - Its tests sit in a `loom_tests` module under `#[cfg(all(test, loom))]`.
   `RUSTFLAGS="--cfg loom"` changes every unit's flags, so it rebuilds the whole dependency tree of
   the crate under test (`scripts/verify.sh loom` uses `target/loom`, so the main build is kept):
-  in `reseetz-core` that is serde, base64 and loom's own tree ([V3](benchmarks.md#formal-checks)).
+  in `reseetz-core` that is serde, base64 and loom's own tree.
 
 `quota`'s loom tests check that workers share exactly the budget and that a stop racing them never
 overspends. `a_check_then_act_quota_is_caught` runs loom on the broken version, a load and a store

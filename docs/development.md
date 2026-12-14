@@ -1,6 +1,6 @@
 # Development
 
-The everyday commands are in the [README](../README.md#the-fast-loop) and
+The everyday commands are in the [README](../README.md#build) and
 [AGENTS.md](../AGENTS.md#build--validate). This page covers setups beyond one checkout.
 
 ## Working in several worktrees
@@ -11,13 +11,9 @@ worktrees, and parallel `cargo` runs compete for the same cores.
 
 ### What one worktree costs
 
-Measured in a fresh worktree, each step adding to the last ([Sizes](benchmarks.md#sizes)):
-
-| After | Root `target/` | Of which `incremental/` | Row |
-| --- | --- | --- | --- |
-| `cargo c` | 256 MB | 81 MB | [S2](benchmarks.md#sizes) |
-| `cargo t` (test binaries built) | 1.19 GB | 470 MB | [S3](benchmarks.md#sizes) |
-| `cargo build --release -p reseetz` | 1.71 GB | 609 MB | [S4](benchmarks.md#sizes) |
+In a fresh worktree each step adds to the last: `cargo c`, then `cargo t` (test binaries built),
+then `cargo build --release -p reseetz`, and the root `target/` (much of it `incremental/`) grows
+with each. Measure the sizes and put them in [benchmarks.md](benchmarks.md).
 
 The `dev` profile already keeps this down: `debug = "line-tables-only"` for our crates and no
 debuginfo for dependencies (`Cargo.toml`, `[profile.dev]`). Keep those settings when you tune the
@@ -124,17 +120,15 @@ with a reason; a slow test gets an override with a reason, never a global timeou
 ### Which test runner
 
 Use `cargo t` (nextest) in the inner loop as well as in CI. On this suite it is the faster runner,
-quiet or loaded: 5.6 s against 6.7 s for `cargo test --workspace` on a quiet 4-CPU VM
-([B10](benchmarks.md#build-loop)), 17.8 s against 19.5 s under a CPU and fork burner
-([B11](benchmarks.md#build-loop)). libtest spends less CPU (no process per test), but it runs one
+quiet or loaded, when measured on the template's 4-CPU VM against `cargo test --workspace`. libtest spends less CPU (no process per test), but it runs one
 binary after another, so each binary's few multi-second socket and process tests wait in line.
-nextest at 2× cores threads was faster still (5.2 s and 14.7 s), since many tests wait on sockets
+nextest at 2× cores threads was faster still, since many tests wait on sockets
 and child processes; `--test-threads 8` is yours to pass, not a default, until other hosts are
 measured.
 
 A workspace of hundreds of sub-millisecond tests can turn this around, since there the process per
-test dominates (reported in #147, not measured here: [pending](benchmarks-pending.md)). Re-run
-B10's command before switching runners, here or in a repository made from this template.
+test dominates. Time both runners on your own suite before switching, and put the result in
+[benchmarks.md](benchmarks.md).
 
 `cargo test` stays the tool for what needs one process: `make props`, the first pass of
 `make stress`, and the scheduled `properties` and `i686` workflows. Two things to know when you
@@ -209,7 +203,7 @@ For each operation the script:
 2. Starts one `reseetz serve` and seeds it with `-u` users. This is the large-state fixture.
 3. Makes 1 warm-up call and `-n` timed calls (default 200) over one keep-alive connection from a
    Python client, and prints the median, the p90 and the load average. The client's own time is in
-   these numbers, and the same for every operation. For the server alone, use `reseetz loadgen` (rows R1–R3).
+   these numbers, and the same for every operation. For the server alone, use `reseetz loadgen`.
 4. Runs the operation back to back while `perf record` samples the server for `-s` seconds
    (default 2), with DWARF call stacks.
 5. Gives each sample the category of the nearest frame, from the leaf up, that has one.
@@ -242,15 +236,12 @@ On a cloud VM, `/usr/bin/perf` refuses the kernel; the script then uses the vers
 
 ### What it found
 
-At 50,000 users, the store's share of a deep page was 26%
-([O3](benchmarks.md#where-an-operations-time-goes)). At 500,000 it was 80%, and the page took
-0.92 ms ([O5](benchmarks.md#where-an-operations-time-goes)). `MemoryStore::list` scanned from the
-first user to the cursor. Ids only ascend, so it now binary-searches for the cursor:
-a deep page at 500,000 users now takes 0.127 ms, with the store at 3% of it
-([O6, O7](benchmarks.md#where-an-operations-time-goes)). Everywhere else, the kernel's network
-syscalls take the largest share, 55–63%, because one request per round trip is mostly I/O. The
-routing and middleware stack (axum, tower-http's trace, request-id, timeout and compression
-layers) comes next at 12–17%, ahead of hyper itself.
+On the template, the store's share of a deep page grew with the number of users, to most of the
+page at 500,000. `MemoryStore::list` scanned from the first user to the cursor. Ids only ascend,
+so it now binary-searches for the cursor, and the store is a small share of a deep page.
+Everywhere else, the kernel's network syscalls take the largest share, because one request per
+round trip is mostly I/O. The routing and middleware stack (axum, tower-http's trace,
+request-id, timeout and compression layers) comes next, ahead of hyper itself.
 
 ## Which crate gates the build
 
@@ -281,11 +272,10 @@ Put the result in [benchmarks.md](benchmarks.md).
 
 ### What it shows here
 
-- **Cold:** `rustls` (opt-level 2 in dev) and `ring`'s build script bound the build. No workspace
-  crate starts before 12 s ([L8](benchmarks.md#ci-work-locally)).
+- **Cold:** `rustls` (opt-level 2 in dev) and `ring`'s build script bound the build, and no
+  workspace crate starts before they finish.
 - **Warm:** with dependencies cached, as in CI, the build closes with the `reseetz` app's three large
-  targets: the bin, its unit tests and `e2e`, about 4 s each, in parallel
-  ([L7](benchmarks.md#ci-work-locally)). `reseetz-core` takes under a second.
+  targets: the bin, its unit tests and `e2e`, in parallel. `reseetz-core` takes under a second.
 
 So today the bottleneck is the app crate, not `reseetz-core`.
 
@@ -341,9 +331,8 @@ share of a short command. Measure before cutting it.
 If clap's first parse is more than about a fifth of a hot command, consider a hand-written fast
 path for that command. Otherwise don't.
 
-Today it isn't: clap's first parse is 0.25 ms of `reseetz token issue`'s 2.06 ms, about 12%
-([P4, P2](benchmarks.md#cli-start-up)). The process floor alone is 1.13 ms
-([P1](benchmarks.md#cli-start-up)). `reseetz`'s agent front, `reseetz mcp`, is one long-lived process, so it
+On the template it wasn't: clap's first parse was about a tenth of `reseetz token issue`'s run time,
+and the process floor was over half of it. `reseetz`'s agent front, `reseetz mcp`, is one long-lived process, so it
 pays start-up once rather than per call.
 
 If a fast path is ever added, keep it from drifting from the clap definition:
@@ -396,13 +385,11 @@ and the script exits 0 so that a setup hook still boots; `--strict` exits 1 inst
 ## Small VMs: low-disk mode
 
 A small VM or cloud agent (4 vCPU, 4 GiB of RAM, 10 GB of disk) can run out of disk or memory
-under the default `dev` profile: incremental output is 470 MB of the 1.19 GB a test build leaves
-in `target/` ([S3](benchmarks.md#sizes)), and every parallel rustc or linker takes its own
+under the default `dev` profile: incremental output is over a third of what a test build leaves
+in `target/`, and every parallel rustc or linker takes its own
 memory. Low-disk mode builds without incremental output or debuginfo, runs fewer jobs, and checks
-free disk before a build starts. After every gate, `target/` holds 629 MB in the mode
-([S6](benchmarks.md#sizes)). In a 4 GiB, 4 CPU, 10 GB box, `scripts/check.sh` passes from a
-fresh clone with no manual cleanup, peaking at 1.77 GB of memory and using 1.03 GB of disk
-([S7](benchmarks.md#sizes)).
+free disk before a build starts. In a 4 GiB, 4 CPU, 10 GB box, `scripts/check.sh` passes from a
+fresh clone with no manual cleanup.
 
 Switch it on with `RESEETZ_LOW_DISK=1`. Without the variable, `scripts/low-disk.sh` switches it on by
 itself when the disk holding `target/` has less than 20 GB free (`RESEETZ_LOW_DISK_FREE_GB`) or the

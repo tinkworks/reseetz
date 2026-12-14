@@ -1,7 +1,7 @@
 # Pre-push attestations
 
 The pre-push gate can sign what it checked, and PR CI can verify that signature. This is rank 1 of
-[ci-in-one-second.md](research/ci-in-one-second.md): the only way a PR that changes code can get a
+the template's "PR CI in one second" design (deleted with its research notes): the only way a PR that changes code can get a
 check without running the checks again. Today the `attest` job only reports what it found. Nothing
 is skipped because of it, and main's CI still runs every job after the merge.
 

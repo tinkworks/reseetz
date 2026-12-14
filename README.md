@@ -87,8 +87,8 @@ cargo c && cargo lint && cargo t
 ```
 
 See [AGENTS.md](AGENTS.md) for the working rules and [docs/](docs/) for development, CI, fuzzing and
-verification notes. [docs/benchmarks.md](docs/benchmarks.md) holds the template's measurements, not
-reseetz's.
+verification notes. [docs/benchmarks.md](docs/benchmarks.md) is where reseetz's own measurements go; it
+has none yet.
 
 ## License
 

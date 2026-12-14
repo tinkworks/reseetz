@@ -51,14 +51,13 @@ POLL_SECONDS = 2
 RUN_SECONDS = 1800  # A run still going after this has lost its runners: give its VM to another.
 TRIES = 3  # VMs for one attempt of a run, and failures to start jobs in one VM.
 BUILD_SECONDS = 1800  # For each step of building a base; the first downloads the Ubuntu image.
-GITHUB_SECONDS = 55  # A pull request on GitHub's machines (docs/benchmarks.md, C22).
+GITHUB_SECONDS = 55  # A pull request on GitHub's machines, measured once on the template's `ci.yml`: measure your own.
 CANCEL_SECONDS = 5  # Between two requests to cancel a run.
 RERUNS = 6  # Requests to run it again, 5 s apart at first, then twice as long each time.
 SETTLE_SECONDS = 10  # At the end, how long to watch for runs that still ask for a VM.
 CLOSE_SECONDS = 90  # At the end, how long to try to move the runs that are left.
 BAKE_GB = 20  # Free disk space to start a bake with: an image is 7.5 GB, and the last one stays until the end.
 REFRESH_SECONDS = 600  # At most this often, the base catches up with main while nothing runs.
-COMPILE_SLOT = ROOT / ".claude/skills/dogfood/compile-slot"
 
 
 def log(message):
@@ -330,10 +329,9 @@ class Lima:
     def commit(self):
         return (self.base() or "").removeprefix(f"{self.prefix}-base-")[:12]
 
-    def shell(self, name, *command, slot=False, **options):
-        prefix = [sys.executable, str(COMPILE_SLOT)] if slot and COMPILE_SLOT.exists() else []
+    def shell(self, name, *command, **options):
         return subprocess.run(
-            [*prefix, "limactl", "shell", "--workdir", "/", name, *command], check=True, text=True, **options
+            ["limactl", "shell", "--workdir", "/", name, *command], check=True, text=True, **options
         )
 
     def script(self, name, file, *args, user="root", **options):
@@ -358,7 +356,7 @@ class Lima:
             else:
                 self.ctl("clone", "--tty=false", old, new)
                 self.ctl("start", "--tty=false", new)
-            self.script(new, "warm.sh", self.repo, commit, user="runner", slot=True)
+            self.script(new, "warm.sh", self.repo, commit, user="runner")
             self.ctl("stop", new)
             self.check(new)
             self.state.mkdir(parents=True, exist_ok=True)
@@ -868,7 +866,7 @@ def bench(lima, runs=3):
         name = lima.boot()
         try:
             log(f"boot {time.monotonic() - start:.1f} s")
-            lima.script(name, "bench.sh", lima.repo, str(core), user="runner", slot=True)
+            lima.script(name, "bench.sh", lima.repo, str(core), user="runner")
         finally:
             lima.delete(name)
 
