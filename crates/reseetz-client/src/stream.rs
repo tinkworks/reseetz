@@ -83,7 +83,7 @@ impl AsyncWrite for Stream {
 }
 
 /// A [`Stream`] adapted to hyper's IO traits, reporting ALPN to the connection pool.
-pub(crate) struct Conn(pub(crate) TokioIo<Stream>);
+pub struct Conn(pub(crate) TokioIo<Stream>);
 
 impl Connection for Conn {
     fn connected(&self) -> Connected {

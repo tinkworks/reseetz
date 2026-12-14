@@ -9,6 +9,7 @@ mod error;
 mod health;
 pub mod mcp;
 pub mod methods;
+pub mod proxy;
 mod serve;
 mod state;
 mod store;

@@ -12,8 +12,8 @@ mod stream;
 pub mod ws;
 
 pub use error::Error;
-pub use http_client::{ClientOptions, HttpClient, Response};
-pub use stream::Stream;
+pub use http_client::{ClientOptions, Connector, HttpClient, Response};
+pub use stream::{Conn, Stream};
 
 use std::time::Duration;
 

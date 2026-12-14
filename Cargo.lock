@@ -1739,10 +1739,13 @@ name = "reseetz-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
  "futures-util",
  "http",
+ "http-body-util",
  "hyper",
  "hyper-util",
+ "reseetz-client",
  "reseetz-core",
  "reseetz-db",
  "reseetz-jobs",
@@ -1751,6 +1754,7 @@ dependencies = [
  "reseetz-tokens",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
  "tokio-rustls",
  "tower",

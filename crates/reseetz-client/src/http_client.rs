@@ -40,9 +40,18 @@ impl Default for ClientOptions {
     }
 }
 
+/// hyper's connector for [`Stream`]: TCP, then rustls for `https` URIs, reporting ALPN `h2` to the
+/// pool. [`HttpClient`] reads whole bodies; build a `hyper_util` client on this connector to stream
+/// them instead (the proxy in `reseetz-server` does).
 #[derive(Clone)]
-struct Connector {
+pub struct Connector {
     tls: Arc<ClientConfig>,
+}
+
+impl Connector {
+    pub fn new(tls: Arc<ClientConfig>) -> Self {
+        Connector { tls }
+    }
 }
 
 impl tower::Service<Uri> for Connector {
