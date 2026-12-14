@@ -30,7 +30,7 @@ build:rbe --remote_executor=grpcs://<app>.fly.dev
 | `--config=rbe` | Builds and tests on grotz's x86_64 Linux machine |
 
 grotz sleeps after 10 minutes without a build, and the first call wakes it, which takes a few seconds.
-It has one worker with 8 slots, so `--config=rbe` uses `--jobs=8`.
+It has one worker with 16 cores, so `--config=rbe` uses `--jobs=32`, leaving room for uploads and downloads.
 
 CI is `.github/workflows/bazel.yml`: one `bazel` check on every pull request and every commit on main,
 with the address and key in the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part of the
