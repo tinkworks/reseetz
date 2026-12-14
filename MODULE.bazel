@@ -20,21 +20,21 @@ crate.from_cargo(
     cargo_lockfile = "//:Cargo.lock",
     manifests = [
         "//:Cargo.toml",
-        "//apps/rb:Cargo.toml",
-        "//crates/rb-attest:Cargo.toml",
-        "//crates/rb-boundary-example:Cargo.toml",  # strip:boundary-example
-        "//crates/rb-classify:Cargo.toml",
-        "//crates/rb-client:Cargo.toml",
-        "//crates/rb-core:Cargo.toml",
-        "//crates/rb-db:Cargo.toml",
-        "//crates/rb-jobs:Cargo.toml",
-        "//crates/rb-server:Cargo.toml",
-        "//crates/rb-telemetry:Cargo.toml",
-        "//crates/rb-testkit:Cargo.toml",
-        "//crates/rb-tls:Cargo.toml",
-        "//crates/rb-tokens:Cargo.toml",
-        "//crates/rb-tunnel:Cargo.toml",  # strip:tunnel
-        "//crates/rb-web:Cargo.toml",  # strip:web
+        "//apps/reseetz:Cargo.toml",
+        "//crates/reseetz-attest:Cargo.toml",
+        "//crates/reseetz-boundary-example:Cargo.toml",  # strip:boundary-example
+        "//crates/reseetz-classify:Cargo.toml",
+        "//crates/reseetz-client:Cargo.toml",
+        "//crates/reseetz-core:Cargo.toml",
+        "//crates/reseetz-db:Cargo.toml",
+        "//crates/reseetz-jobs:Cargo.toml",
+        "//crates/reseetz-server:Cargo.toml",
+        "//crates/reseetz-telemetry:Cargo.toml",
+        "//crates/reseetz-testkit:Cargo.toml",
+        "//crates/reseetz-tls:Cargo.toml",
+        "//crates/reseetz-tokens:Cargo.toml",
+        "//crates/reseetz-tunnel:Cargo.toml",  # strip:tunnel
+        "//crates/reseetz-web:Cargo.toml",  # strip:web
     ],
 )
 use_repo(crate, "crates")

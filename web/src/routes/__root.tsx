@@ -21,7 +21,7 @@ function Shell() {
 			<header className='border-b'>
 				<div className='mx-auto flex max-w-5xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3'>
 					<Link to='/' className='font-heading text-lg font-semibold tracking-tight'>
-						rust-build
+						reseetz
 					</Link>
 					<nav aria-label='Main' className='flex flex-wrap gap-1'>
 						{nav.map(({ to, label, icon: Icon }) => (

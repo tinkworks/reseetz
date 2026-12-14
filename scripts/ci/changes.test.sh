@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Table test for changes.sh: each row is one expected output line (key=value), then the changed
-# paths. The formal-check rows read the checkout: rb-core's quota.rs has loom tests.
-# rb-tunnel has Kani harnesses. strip:tunnel
+# paths. The formal-check rows read the checkout: reseetz-core's quota.rs has loom tests.
+# reseetz-tunnel has Kani harnesses. strip:tunnel
 set -euo pipefail
 here=$(dirname "$0")
 fail=0
@@ -26,7 +26,7 @@ check rust=false scripts/ci/vm.py scripts/ci/vm.test.sh ci/vm/provision.sh
 check rust=false scripts/prepush.sh .githooks/pre-push Makefile repo-rules.toml
 check rust=true scripts/ci/recover.sh
 check rust=true scripts/release/version.sh
-check rust=true scripts/ci/vm.py crates/rb-core/src/lib.rs
+check rust=true scripts/ci/vm.py crates/reseetz-core/src/lib.rs
 check rust=false .github/ISSUE_TEMPLATE/bug.yml .github/pull_request_template.md
 check rust=false fuzz/fuzz_targets/token_verify.rs .github/workflows/fuzz.yml # strip:fuzz
 check rust=true fuzz/Cargo.toml # strip:fuzz
@@ -40,40 +40,40 @@ check rust=true ci/tools.txt
 check rust=true docs/benchmarks.md
 check rust=true README.md
 check rust=true AGENTS.md
-check rust=true crates/rb-core/README.md
+check rust=true crates/reseetz-core/README.md
 check rust=true Cargo.lock
 check rust=true rust-toolchain.toml
 check rust=true .cargo/config.toml
 check rust=true .github/workflows/ci.yml
 check rust=true scripts/ci/changes.sh
 check rust=true desktop/src/main.rs # strip:desktop
-check rust=true docs/ci.md crates/rb-core/src/lib.rs
+check rust=true docs/ci.md crates/reseetz-core/src/lib.rs
 check rust=false
 check tla=true docs/verification/JobLease.cfg
 check tla=true scripts/verify.sh
-check tla=false docs/ci.md crates/rb-jobs/src/mem.rs
-check loom=true crates/rb-core/src/quota.rs
+check tla=false docs/ci.md crates/reseetz-jobs/src/mem.rs
+check loom=true crates/reseetz-core/src/quota.rs
 check loom=true Cargo.lock
-check loom=false crates/rb-core/src/retry.rs docs/verification/JobLease.tla
-check kani=rb-tunnel crates/rb-tunnel/src/target.rs crates/rb-tunnel/src/allow.rs crates/rb-core/src/quota.rs # strip:tunnel
-check kani= crates/rb-core/src/retry.rs crates/rb-tunnel/Cargo.toml docs/verification/JobLease.tla # strip:tunnel
-check kani=rb-tunnel ci/tools.txt # strip:tunnel
-check kani=rb-tunnel scripts/verify.sh # strip:tunnel
-check loom=false crates/rb-boundary-example/Cargo.toml # strip:boundary-example
-check loom=true crates/rb-core/Cargo.toml
+check loom=false crates/reseetz-core/src/retry.rs docs/verification/JobLease.tla
+check kani=reseetz-tunnel crates/reseetz-tunnel/src/target.rs crates/reseetz-tunnel/src/allow.rs crates/reseetz-core/src/quota.rs # strip:tunnel
+check kani= crates/reseetz-core/src/retry.rs crates/reseetz-tunnel/Cargo.toml docs/verification/JobLease.tla # strip:tunnel
+check kani=reseetz-tunnel ci/tools.txt # strip:tunnel
+check kani=reseetz-tunnel scripts/verify.sh # strip:tunnel
+check loom=false crates/reseetz-boundary-example/Cargo.toml # strip:boundary-example
+check loom=true crates/reseetz-core/Cargo.toml
 check kani=
-check release=false apps/rb/src/main.rs crates/rb-core/src/lib.rs
+check release=false apps/reseetz/src/main.rs crates/reseetz-core/src/lib.rs
 check release=false docs/ci.md README.md
 check release=true scripts/release/publish.sh
-check release=true apps/rb/src/main.rs scripts/release/set-version.sh
+check release=true apps/reseetz/src/main.rs scripts/release/set-version.sh
 check release=true .github/workflows/release.yml
 check release=false changelog.d/x.fixed.md
 check release=false CHANGELOG.md
 check release=true Cargo.toml
-check release=true crates/rb-core/Cargo.toml
+check release=true crates/reseetz-core/Cargo.toml
 check release=true Cargo.lock
-check release=true apps/rb/tests/e2e.rs
-check release=true crates/rb-testkit/src/lib.rs
+check release=true apps/reseetz/tests/e2e.rs
+check release=true crates/reseetz-testkit/src/lib.rs
 check release=true .github/workflows/ci.yml
 check release=true scripts/leak-check.sh
 check release=true scripts/ci/recover.sh

@@ -6,7 +6,7 @@
 #   scripts/worktree.sh --reuse OLD NAME  switch finished worktree <root>/OLD to branch NAME,
 #                                       keeping its warm target/ (it stays at the same path)
 #
-# <root> is $RB_WORKTREES, default: <this repo's parent>/<repo name>.worktrees.
+# <root> is $RESEETZ_WORKTREES, default: <this repo's parent>/<repo name>.worktrees.
 # $BASE defaults to origin/main (fetched first when it names origin).
 set -euo pipefail
 
@@ -17,7 +17,7 @@ usage() {
 
 repo=$(git rev-parse --path-format=absolute --git-common-dir)
 repo=$(cd "$repo/.." && pwd)
-root=${RB_WORKTREES:-$(dirname "$repo")/$(basename "$repo").worktrees}
+root=${RESEETZ_WORKTREES:-$(dirname "$repo")/$(basename "$repo").worktrees}
 base=${BASE:-origin/main}
 
 valid_name() {

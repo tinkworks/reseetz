@@ -3154,136 +3154,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rb-client"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-telemetry",
- "rb-tls",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "rb-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rb-db"
-version = "0.1.0"
-dependencies = [
- "rb-core",
- "rb-tls",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rb-desktop"
-version = "0.1.0"
-dependencies = [
- "rb-client",
- "rb-core",
- "rb-server",
- "rb-tls",
- "rune",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "rb-jobs"
-version = "0.1.0"
-dependencies = [
- "prometheus-client",
- "rb-core",
- "rb-db",
- "ring",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rb-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "futures-util",
- "http",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-db",
- "rb-jobs",
- "rb-telemetry",
- "rb-tls",
- "rb-tokens",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tower",
- "tower-http",
- "tracing",
-]
-
-[[package]]
-name = "rb-telemetry"
-version = "0.1.0"
-dependencies = [
- "http",
- "prometheus-client",
- "thiserror 2.0.21",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rb-tls"
-version = "0.1.0"
-dependencies = [
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "thiserror 2.0.21",
- "webpki-roots",
-]
-
-[[package]]
-name = "rb-tokens"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "rb-core",
- "ring",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "rcgen"
 version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3357,6 +3227,136 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "reseetz-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reseetz-core",
+ "reseetz-telemetry",
+ "reseetz-tls",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "reseetz-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "reseetz-db"
+version = "0.1.0"
+dependencies = [
+ "reseetz-core",
+ "reseetz-tls",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "reseetz-desktop"
+version = "0.1.0"
+dependencies = [
+ "reseetz-client",
+ "reseetz-core",
+ "reseetz-server",
+ "reseetz-tls",
+ "rune",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "reseetz-jobs"
+version = "0.1.0"
+dependencies = [
+ "prometheus-client",
+ "reseetz-core",
+ "reseetz-db",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "reseetz-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http",
+ "hyper",
+ "hyper-util",
+ "reseetz-core",
+ "reseetz-db",
+ "reseetz-jobs",
+ "reseetz-telemetry",
+ "reseetz-tls",
+ "reseetz-tokens",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tower-http",
+ "tracing",
+]
+
+[[package]]
+name = "reseetz-telemetry"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "prometheus-client",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "reseetz-tls"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "thiserror 2.0.21",
+ "webpki-roots",
+]
+
+[[package]]
+name = "reseetz-tokens"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "reseetz-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "resvg"

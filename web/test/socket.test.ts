@@ -9,7 +9,7 @@ function setup() {
 	const statuses: SocketStatus[] = [];
 	const messages: string[] = [];
 	const socket = new EchoSocket({
-		url: "ws://rb/ws",
+		url: "ws://reseetz/ws",
 		timer,
 		createSocket: FakeSocket.create,
 		onStatus: (s) => statuses.push(s),
@@ -24,7 +24,7 @@ describe("EchoSocket", () => {
 	test("connects, sends only when open, and reports messages", () => {
 		const { statuses, messages, socket } = setup();
 		socket.connect();
-		expect(FakeSocket.last().url).toBe("ws://rb/ws");
+		expect(FakeSocket.last().url).toBe("ws://reseetz/ws");
 		expect(socket.send("early")).toBe(false);
 		FakeSocket.last().open();
 		expect(socket.send("hi")).toBe(true);
@@ -72,7 +72,7 @@ describe("EchoSocket", () => {
 	});
 
 	test("same-origin URLs follow the page scheme", () => {
-		expect(sameOriginWsUrl({ protocol: "https:", host: "rb.example:8443" }, "/ws")).toBe("wss://rb.example:8443/ws");
+		expect(sameOriginWsUrl({ protocol: "https:", host: "reseetz.example:8443" }, "/ws")).toBe("wss://reseetz.example:8443/ws");
 		expect(sameOriginWsUrl({ protocol: "http:", host: "127.0.0.1:8080" }, "/ws")).toBe("ws://127.0.0.1:8080/ws");
 	});
 });

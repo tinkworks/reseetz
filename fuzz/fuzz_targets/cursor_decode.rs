@@ -2,7 +2,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rb_core::paginator::{decode, encode};
+use reseetz_core::paginator::{decode, encode};
 
 fuzz_target!(|input: &str| {
     if let Ok(value) = decode::<(u64, String)>(input) {

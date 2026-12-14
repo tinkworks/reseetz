@@ -66,7 +66,7 @@ export class FakeApiClient implements ApiClient {
 		if (!token.startsWith("token-for-")) {
 			return Promise.reject(new ApiError(401, "unauthorized", "bad signature"));
 		}
-		return Promise.resolve({ sub: token.slice("token-for-".length), iss: "rust-build" });
+		return Promise.resolve({ sub: token.slice("token-for-".length), iss: "reseetz" });
 	}
 
 	traffic(): Promise<TrafficStat[]> {

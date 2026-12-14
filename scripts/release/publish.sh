@@ -126,7 +126,7 @@ released() {
 }
 
 # Prints --allow-dirty when the git tree is clean. A file a crate lists in `include` but git
-# ignores (rb-web's dist/, the release's copy of web/dist) is generated, and cargo counts it as an
+# ignores (reseetz-web's dist/, the release's copy of web/dist) is generated, and cargo counts it as an
 # uncommitted change, so check the tree here instead: anything modified or untracked still stops
 # the run. Outside a git work tree, prints nothing and cargo decides.
 dirty_flag() {

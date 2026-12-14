@@ -41,7 +41,7 @@ profiles() {
 members() {
   command -v jq >/dev/null || { echo "workspace-cache: jq is required" >&2; exit 1; }
   # Package names (fingerprint and build dirs) and target names (deps files), hyphens as cargo
-  # writes them: `rb-core-<hash>` in .fingerprint, `librb_core-<hash>.rlib` in deps.
+  # writes them: `reseetz-core-<hash>` in .fingerprint, `librb_core-<hash>.rlib` in deps.
   local names re
   names=$(cargo metadata --no-deps --format-version 1 --offline \
     | jq -r '.packages[] | .name, (.name | gsub("-"; "_")), (.targets[].name | gsub("-"; "_"))' | sort -u) || exit 1

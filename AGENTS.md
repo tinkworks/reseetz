@@ -1,4 +1,4 @@
-# rust-build
+# reseetz
 
 Rust port of golang-build: API server, CLI clients, TLS tunnel, and a Rune desktop app.
 
@@ -17,42 +17,42 @@ Rust port of golang-build: API server, CLI clients, TLS tunnel, and a Rune deskt
   `changelog.d/README.md`); never edit `CHANGELOG.md` directly. The `Changelog` check fails a PR
   that changes shipped code without one, unless labeled `no-changelog`. `make release
   VERSION=X.Y.Z` folds them in and opens the release PR; merging it publishes.
-- Time goes through `rb_core::clock::Clock`, sleeps in retry through `Sleeper`: tests use fakes,
+- Time goes through `reseetz_core::clock::Clock`, sleeps in retry through `Sleeper`: tests use fakes,
   never real waits. Clippy checks it (`clippy.toml`).
 - Tests that need real threads, sockets or processes follow `docs/timing-tests.md`: wait on the
-  event (`rb_core::wait::until`) with wall time only as a generous cap, never assert absolute
+  event (`reseetz_core::wait::until`) with wall time only as a generous cap, never assert absolute
   wall time unless timing is the feature. A failure only under load: first ask whether the code
   assumes prompt scheduling. Retries stay off; `make stress` reproduces load flakes.
-- A new operation is a `METHODS` entry in `rb-server/src/methods.rs` first (name, help, `Safety`,
-  params, handler); `/api/methods`, `/api/call/{name}`, `rb call` and
-  `rb mcp` pick it up with no front code.
+- A new operation is a `METHODS` entry in `reseetz-server/src/methods.rs` first (name, help, `Safety`,
+  params, handler); `/api/methods`, `/api/call/{name}`, `reseetz call` and
+  `reseetz mcp` pick it up with no front code.
 - The e2e table walk calls every `METHODS` entry through every front. An entry with required
-  params adds an exceptions-only row to `apps/rb/tests/table-walk/fixtures.json`; a known failure
+  params adds an exceptions-only row to `apps/reseetz/tests/table-walk/fixtures.json`; a known failure
   goes in `baseline.json` with a reason.
-- Keep integration tests in `apps/rb/tests/e2e.rs` (one binary). Prefer unit tests in-module.
+- Keep integration tests in `apps/reseetz/tests/e2e.rs` (one binary). Prefer unit tests in-module.
 - Parsers, codecs and state machines get tear property or model tests (`props`/`model` modules,
   fake clock only); a bug they find gets a named regression test (docs/development.md).
   TLA+, loom, Kani: docs/verification.md.
 - Data-layer behavior is checked against the real server, not only the fake: write the test once
   as `*_on_test_backend`, opening its store through `test_database()` (the fake, or a throwaway
-  Postgres database when `RB_TEST_DATABASE_URL` is set); CI's `integration` job runs it on
+  Postgres database when `RESEETZ_TEST_DATABASE_URL` is set); CI's `integration` job runs it on
   every supported Postgres major. Passing on the fake but failing on Postgres is a bug; a check
   skipped for a gap in the fake cites the issue filed for it.
 - Doctests are disabled.
 - Tests leave nothing behind and read nothing from the host. Files go in an
-  `rb_testkit::Scratch` (removed on drop, on panic too; `Scratch::short` for Unix sockets), never
+  `reseetz_testkit::Scratch` (removed on drop, on panic too; `Scratch::short` for Unix sockets), never
   a hand-made temp dir (clippy disallows `std::env::temp_dir`) or a trailing `remove_dir_all`.
   A stand-in script ends in `exec`; a child that may start its own uses
-  `rb_testkit::spawn_group` (group killed on drop). CI runs tests under `scripts/leak-check.sh`,
-  which fails on a leftover `rb-test-*` dir or process.
+  `reseetz_testkit::spawn_group` (group killed on drop). CI runs tests under `scripts/leak-check.sh`,
+  which fails on a leftover `reseetz-test-*` dir or process.
 - Platform code: gate the glue, never the logic. Logic builds on every host so Linux CI tests
   it; only thin FFI/OS glue sits behind `cfg`, with a stub elsewhere that returns a typed
-  `Unavailable` error (pattern: `rb_tls::keyfile`). A platform-only crate gates itself with
+  `Unavailable` error (pattern: `reseetz_tls::keyfile`). A platform-only crate gates itself with
   `#![cfg(target_os = "…")]`; callers depend on it under `[target.'cfg(…)'.dependencies]`. Run
   `scripts/cross-clippy.sh <target>` when you touch `cfg`-gated code.
 - Sizes from outside (network, files, CLI) use checked math (`usize` is 32 bits on some
   targets): a module that parses them sets `#![deny(clippy::arithmetic_side_effects)]`
-  (`rb_tunnel::target`) and uses `checked_*`/`try_from`; the `i686` workflow tests on 32 bits.
+  (`reseetz_tunnel::target`) and uses `checked_*`/`try_from`; the `i686` workflow tests on 32 bits.
 - Line coverage has a floor (`COVERAGE_FLOOR`, `make coverage`): raise it, never lower it.
 - No `unsafe` outside the boundary crates ("Unsafe boundaries" below); the workspace forbids it.
 - Web: schedule through `Timer` (`web/src/lib/timer.ts`), never bare `setTimeout`; pages take the
@@ -72,7 +72,7 @@ changes touch different lines:
   variants, table rows). Don't grow a line that lists many items; give each its own line.
 - No length-typed arrays (`[T; N]`) for registries: adding an entry shouldn't edit the length.
 - A new entry goes in its own file where the tool allows it: changelog fragments in `changelog.d/`,
-  migrations in `crates/rb-db/migrations/`, a subcommand in `apps/rb/src/cmd/`.
+  migrations in `crates/reseetz-db/migrations/`, a subcommand in `apps/reseetz/src/cmd/`.
 - Tables that mirror code are checked against it: the README's command and route tables
   (e2e `readme_command_table_matches_the_cli`, `readme_route_table_matches_the_router`), the TS
   types (`make types`).
@@ -85,7 +85,7 @@ changes touch different lines:
   value where one exists, the date, the machine and the command that reproduces it. The README
   and other docs only quote rows from it, linking the row id.
 - Compare like with like: same host, same day, both cold or both warm, median of at least 3
-  runs. Name the tool (`hyperfine`, `rb loadgen`, a script). A number from a shared or CI machine
+  runs. Name the tool (`hyperfine`, `reseetz loadgen`, a script). A number from a shared or CI machine
   is labeled so.
 - A change that moves a published number updates its row in the same PR. A performance PR with no
   row adds one, or says why the win isn't user-visible.
@@ -116,11 +116,11 @@ scripts/check-unsafe.sh      # unsafe only in listed boundary crates, with SAFET
 scripts/ci/repo-rules.sh origin/main   # repo-rules.toml
 cd desktop && cargo test     # Rune headless view tests
 make web-test                # web: lint, types, unit tests + coverage gate, knip, build (bun)
-make web-e2e                 # web: Playwright + axe against rb serve --features web
+make web-e2e                 # web: Playwright + axe against reseetz serve --features web
 # Postgres/Valkey integration (`*_on_test_backend` use the fakes and the rest skip unless
-# RB_TEST_DATABASE_URL, RB_TEST_DATABASE_TLS_URL + RB_PG_CA, RB_TEST_VALKEY_URL are set; CI's
+# RESEETZ_TEST_DATABASE_URL, RESEETZ_TEST_DATABASE_TLS_URL + RESEETZ_PG_CA, RESEETZ_TEST_VALKEY_URL are set; CI's
 # `integration` job sets them, once per supported Postgres major):
-cargo nextest run -p rb --features postgres,valkey --test e2e -E 'test(/postgres|valkey|on_test_backend/)'
+cargo nextest run -p reseetz --features postgres,valkey --test e2e -E 'test(/postgres|valkey|on_test_backend/)'
 ```
 
 After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/prepush.sh`.
@@ -134,23 +134,23 @@ Keep them thin: logic stays in safe crates. To add one, follow `docs/unsafe-boun
 
 ## Map
 
-- `crates/rb-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
-- `crates/rb-tokens` — HS256 tokens.
-- `crates/rb-attest` — pre-push attestations: tree key, signed statement, signer allowlist, verify; the `rb-attest` binary (docs/attest.md).
-- `crates/rb-testkit` — test support (dev-dependency only): `Scratch` directories removed on drop.
-- `crates/rb-classify` — CI change classifier (the path rules of `ci/paths.txt`, shared with `changes.sh` and `prepush.sh`; a test keeps the matchers in step), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`), and of an strace log of a test run (`trace.rs`, `reads.yml` on main).
-- `crates/rb-tls` — rustls (ring) server/client configs, self-signed certs, key file permissions (`keyfile`: the `cfg`-gating example).
-- `crates/rb-server` — axum router (`api.rs`), capability table (`methods.rs`) and its MCP front (`mcp.rs`), serve loop (`serve.rs`), state/probes, traffic recorder, `UserStore`.
-- `crates/rb-db` — Postgres pool + TLS (`pg.rs`, feature `postgres`), golang-migrate-compatible migrations (`migrate.rs`, files in `crates/rb-db/migrations`), `ValkeyCache` (`valkey.rs`, feature `valkey`). Features on `apps/rb`: `postgres`, `valkey`, `full`.
-- `crates/rb-jobs` — background jobs: `Store` trait with `MemStore` (`mem.rs`) and `PgStore` (`pg.rs`, feature `postgres`), `Runner` (`runner.rs`), `/metrics` families (`metrics.rs`), the `Store` contract suite (`conformance.rs`, feature `conformance`; e2e runs it against Postgres).
-- `crates/rb-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `ws`, `loadgen`.
-- `crates/rb-tunnel` — TLS tunnel server/client: raw 1:1 and HTTP/2-multiplexed modes (`server.rs`, `client.rs`), target allowlist (`allow.rs`), stream path codec (`target.rs`), relay + idle timeout (`io.rs`).
-- `apps/rb` — CLI; one module per subcommand under `src/cmd/`.
+- `crates/reseetz-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
+- `crates/reseetz-tokens` — HS256 tokens.
+- `crates/reseetz-attest` — pre-push attestations: tree key, signed statement, signer allowlist, verify; the `reseetz-attest` binary (docs/attest.md).
+- `crates/reseetz-testkit` — test support (dev-dependency only): `Scratch` directories removed on drop.
+- `crates/reseetz-classify` — CI change classifier (the path rules of `ci/paths.txt`, shared with `changes.sh` and `prepush.sh`; a test keeps the matchers in step), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`), and of an strace log of a test run (`trace.rs`, `reads.yml` on main).
+- `crates/reseetz-tls` — rustls (ring) server/client configs, self-signed certs, key file permissions (`keyfile`: the `cfg`-gating example).
+- `crates/reseetz-server` — axum router (`api.rs`), capability table (`methods.rs`) and its MCP front (`mcp.rs`), serve loop (`serve.rs`), state/probes, traffic recorder, `UserStore`.
+- `crates/reseetz-db` — Postgres pool + TLS (`pg.rs`, feature `postgres`), golang-migrate-compatible migrations (`migrate.rs`, files in `crates/reseetz-db/migrations`), `ValkeyCache` (`valkey.rs`, feature `valkey`). Features on `apps/reseetz`: `postgres`, `valkey`, `full`.
+- `crates/reseetz-jobs` — background jobs: `Store` trait with `MemStore` (`mem.rs`) and `PgStore` (`pg.rs`, feature `postgres`), `Runner` (`runner.rs`), `/metrics` families (`metrics.rs`), the `Store` contract suite (`conformance.rs`, feature `conformance`; e2e runs it against Postgres).
+- `crates/reseetz-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `ws`, `loadgen`.
+- `crates/reseetz-tunnel` — TLS tunnel server/client: raw 1:1 and HTTP/2-multiplexed modes (`server.rs`, `client.rs`), target allowlist (`allow.rs`), stream path codec (`target.rs`), relay + idle timeout (`io.rs`).
+- `apps/reseetz` — CLI; one module per subcommand under `src/cmd/`.
 - `scripts/template/strip.py` — drops optional components (`--list`); their lines carry `strip:<component>` markers or are edits in `strip.py`, and the `strip` workflow fails on a leftover (docs/strip.md).
-- `crates/rb-web` — embeds `web/dist` (feature `web` on `apps/rb`); `rb_server::router_with_fallback` mounts it.
+- `crates/reseetz-web` — embeds `web/dist` (feature `web` on `apps/reseetz`); `reseetz_server::router_with_fallback` mounts it.
 - `web/` — TypeScript SPA (bun 1.4.5): `src/routes/` (TanStack file routes), `src/api/` (client behind
   an `ApiClient` interface; `gen/` is ts-rs output, never hand-edited), `src/components/ui/` (vendored
-  shadcn, `-b radix`), `test/` (bun:test + fakes), `e2e/` (Playwright + axe against `rb serve`).
+  shadcn, `-b radix`), `test/` (bun:test + fakes), `e2e/` (Playwright + axe against `reseetz serve`).
 - `scripts/prepush.sh` — the pre-push gate: CI's commands for what changed (hook: `make hooks`).
 - `fuzz/` — cargo-fuzz targets for the network parsers: own workspace, pinned nightly (docs/fuzzing.md).
 - `desktop/` — Rune app: `backend.rs` (network on a shared tokio runtime), `view.rs`, `main.rs` (state, actions, poll, tests).

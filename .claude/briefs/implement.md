@@ -1,5 +1,5 @@
 <!-- waaagh-brief implement v6. Installed by waaagh's cloud-dispatch.sh briefs install; change it only by PR. -->
-# Cloud or Hive lane: implement one issue in tinkworks/rust-build
+# Cloud or Hive lane: implement one issue in tinkworks/reseetz
 
 The prompt that sent you here names the issue (#N), your branch (`work/N-auto`) and, sometimes,
 fixtures URLs. Below, N and BRANCH mean those values. One issue per session: if it names more, do #N

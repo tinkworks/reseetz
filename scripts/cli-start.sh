@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Time `rb` process start-up against the process floor (`/bin/true`, `/usr/bin/true` on macOS), for docs/benchmarks.md.
+# Time `reseetz` process start-up against the process floor (`/bin/true`, `/usr/bin/true` on macOS), for docs/benchmarks.md.
 #
-# Usage: scripts/cli-start.sh [-r ROUNDS] [-n RUNS] [RB_BINARY]
+# Usage: scripts/cli-start.sh [-r ROUNDS] [-n RUNS] [RESEETZ_BINARY]
 #
-# Builds the release `rb` unless RB_BINARY is given. Runs hyperfine with `-N` (no shell, so the
+# Builds the release `reseetz` unless RESEETZ_BINARY is given. Runs hyperfine with `-N` (no shell, so the
 # shell's own start-up isn't counted), ROUNDS times, and prints each command's median over all
 # runs, its range, and the host load before and after. See docs/development.md#cli-cold-start.
 set -euo pipefail
@@ -14,17 +14,17 @@ while getopts "r:n:" opt; do
   case "$opt" in
     r) rounds=$OPTARG ;;
     n) runs=$OPTARG ;;
-    *) echo "usage: $0 [-r ROUNDS] [-n RUNS] [RB_BINARY]" >&2; exit 2 ;;
+    *) echo "usage: $0 [-r ROUNDS] [-n RUNS] [RESEETZ_BINARY]" >&2; exit 2 ;;
   esac
 done
 shift $((OPTIND - 1))
 
 command -v hyperfine >/dev/null || { echo "needs hyperfine (cargo binstall hyperfine)" >&2; exit 1; }
 if [ $# -ge 1 ]; then
-  rb=$1
+  reseetz=$1
 else
-  cargo build --release --locked -q -p rb
-  rb="${CARGO_TARGET_DIR:-target}/release/rb"
+  cargo build --release --locked -q -p reseetz
+  reseetz="${CARGO_TARGET_DIR:-target}/release/reseetz"
 fi
 
 floor=/bin/true

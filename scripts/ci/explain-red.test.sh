@@ -335,9 +335,9 @@ cmd() { "$here/explain-red.sh" command "$1" "$2" "$3"; }
 want() { [[ "$2" == "$3" ]] || no "$1: want [$3], got [$2]"; }
 want nextest "$(cmd test "Run filter=()" "$j/log")" \
   "cargo nextest run --locked --cargo-profile ci --profile ci --no-tests=pass -p demo -E '(binary_id(demo::e2e) & test(=wanted_test))'"
-printf '%s\n' "  FAIL [   0.2s] rb-core clock::tests::a" "  FAIL [   0.1s] (2/3) rb::e2e b" >"$tmp/two"
+printf '%s\n' "  FAIL [   0.2s] reseetz-core clock::tests::a" "  FAIL [   0.1s] (2/3) reseetz::e2e b" >"$tmp/two"
 want "two tests" "$(cmd test "" "$tmp/two")" \
-  "cargo nextest run --locked --cargo-profile ci --profile ci --no-tests=pass -p rb-core -p rb -E '(binary_id(rb-core) & test(=clock::tests::a)) | (binary_id(rb::e2e) & test(=b))'"
+  "cargo nextest run --locked --cargo-profile ci --profile ci --no-tests=pass -p reseetz-core -p reseetz -E '(binary_id(reseetz-core) & test(=clock::tests::a)) | (binary_id(reseetz::e2e) & test(=b))'"
 printf '%s\n' "2026-12-05T01:00:00Z == fmt: ok (1 s)" "2026-12-05T01:00:00Z == deny: failed, exit 1 (3 s)" \
   "== repo-rules: failed, exit 1 (0 s)" "== new-thing: failed, exit 1 (0 s)" >"$tmp/together"
 want together "$(cmd static Checks "$tmp/together")" "cargo deny --locked check && scripts/ci/repo-rules.sh"
@@ -355,9 +355,9 @@ got=$(replay "$real" test) || no "ci.yml's test can't be rerun: $got"
 grep -qE '^PBT_SEED=[0-9]+$' <<<"$got" || no "ci.yml's test: no PBT_SEED in [$got]"
 got=$(replay "$real" static) || no "ci.yml's static can't be rerun: $got"
 if got=$(replay "$real" integration); then no "ci.yml's integration rerun: [$got]"; fi
-sed 's/PBT_SEED: "42" # fixed/&\n          RB_TEST_DATABASE_URL: x/' "$repo/.github/workflows/ci.yml" >"$tmp/ci.yml"
+sed 's/PBT_SEED: "42" # fixed/&\n          RESEETZ_TEST_DATABASE_URL: x/' "$repo/.github/workflows/ci.yml" >"$tmp/ci.yml"
 if got=$(replay "$tmp/ci.yml" test); then no "an unknown env var rerun: [$got]"; fi
-want "unknown env" "$got" "it sets RB_TEST_DATABASE_URL, which explain-red doesn't know"
+want "unknown env" "$got" "it sets RESEETZ_TEST_DATABASE_URL, which explain-red doesn't know"
 sed 's/run: cargo nextest run --locked/run: cargo nextest run --features postgres/' "$repo/.github/workflows/ci.yml" >"$tmp/ci.yml"
 if got=$(replay "$tmp/ci.yml" test); then no "features rerun: [$got]"; fi
 want "the fake's test" "$(replay "$repo/.github/workflows/ci.yml" test)" "PBT_SEED=42"

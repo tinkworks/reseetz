@@ -614,76 +614,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
-name = "rb-core"
-version = "0.1.0"
-dependencies = [
- "base64",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "rb-fuzz"
-version = "0.0.0"
-dependencies = [
- "libfuzzer-sys",
- "rb-core",
- "rb-tokens",
- "rb-tunnel",
-]
-
-[[package]]
-name = "rb-telemetry"
-version = "0.1.0"
-dependencies = [
- "http",
- "prometheus-client",
- "thiserror",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rb-tls"
-version = "0.1.0"
-dependencies = [
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "thiserror",
- "webpki-roots",
-]
-
-[[package]]
-name = "rb-tokens"
-version = "0.1.0"
-dependencies = [
- "base64",
- "rb-core",
- "ring",
- "serde",
- "serde_json",
- "thiserror",
-]
-
-[[package]]
-name = "rb-tunnel"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-telemetry",
- "rb-tls",
- "tokio",
- "tokio-rustls",
- "tracing",
-]
-
-[[package]]
 name = "rcgen"
 version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -722,6 +652,76 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "reseetz-core"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "reseetz-fuzz"
+version = "0.0.0"
+dependencies = [
+ "libfuzzer-sys",
+ "reseetz-core",
+ "reseetz-tokens",
+ "reseetz-tunnel",
+]
+
+[[package]]
+name = "reseetz-telemetry"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "prometheus-client",
+ "thiserror",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "reseetz-tls"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "thiserror",
+ "webpki-roots",
+]
+
+[[package]]
+name = "reseetz-tokens"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "reseetz-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "reseetz-tunnel"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reseetz-core",
+ "reseetz-telemetry",
+ "reseetz-tls",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
 
 [[package]]
 name = "ring"

@@ -49,10 +49,10 @@ worktree:         ## new worktree NAME beside this checkout (REUSE=old reuses a 
 	scripts/worktree.sh $(if $(REUSE),--reuse $(REUSE)) $(NAME)
 
 serve:
-	cargo run -p rb -- serve
+	cargo run -p reseetz -- serve
 
 serve-tls:
-	cargo run -p rb -- serve --addr 127.0.0.1:8443 --self-signed
+	cargo run -p reseetz -- serve --addr 127.0.0.1:8443 --self-signed
 
 # strip:web begin
 .PHONY: web web-dev web-test serve-web web-e2e types
@@ -65,14 +65,14 @@ web-dev:          ## Vite dev server on :5173, proxying /api, /healthz, /readyz,
 web-test:         ## web lint, types, unit tests with coverage gate, dead code
 	cd web && bun run validate
 
-serve-web: web    ## rb serve with the embedded UI on http://127.0.0.1:8080
-	cargo run -p rb --features web -- serve
+serve-web: web    ## reseetz serve with the embedded UI on http://127.0.0.1:8080
+	cargo run -p reseetz --features web -- serve
 
-web-e2e: web      ## Playwright + axe against `rb serve --features web`
-	cargo build --profile ci -p rb --features web
-	cd web && RB_BIN=../target/ci/rb bun run e2e
+web-e2e: web      ## Playwright + axe against `reseetz serve --features web`
+	cargo build --profile ci -p reseetz --features web
+	cd web && RESEETZ_BIN=../target/ci/reseetz bun run e2e
 
-TYPES_GEN = TS_RS_LARGE_INT=number cargo test -q -p rb-server -p rb-core -p rb-tokens --features ts export_bindings
+TYPES_GEN = TS_RS_LARGE_INT=number cargo test -q -p reseetz-server -p reseetz-core -p reseetz-tokens --features ts export_bindings
 types:            ## regenerate web/src/api/gen from the Rust DTOs (ts-rs); CI fails on drift
 	rm -rf web/src/api/gen
 	TS_RS_EXPORT_DIR=$(CURDIR)/web/src/api/gen $(TYPES_GEN)
@@ -100,13 +100,13 @@ desktop-snap:     ## render the desktop app headless to panel.png
 
 # strip:desktop end
 dist:             ## smallest, fastest binary (thin LTO, 1 CGU)
-	cargo build --profile dist -p rb
+	cargo build --profile dist -p reseetz
 
 docker:           ## shipping image (thin LTO)
-	docker build -f ci/Dockerfile -t rust-build:latest .
+	docker build -f ci/Dockerfile -t reseetz:latest .
 
 docker-dev:       ## quick local image (release profile, incremental)
-	docker build -f ci/Dockerfile --build-arg PROFILE=release -t rust-build:dev .
+	docker build -f ci/Dockerfile --build-arg PROFILE=release -t reseetz:dev .
 
 tools:            ## dev tools as prebuilt binaries, at CI's versions (ci/tools.txt)
 	@command -v cargo-binstall >/dev/null || cargo install --locked $$(scripts/ci/tools.sh binstall cargo-binstall)

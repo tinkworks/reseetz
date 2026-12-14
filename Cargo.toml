@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/rb"]
+members = ["crates/*", "apps/reseetz"]
 exclude = [
     # strip:desktop begin
     # The Rune desktop app is its own workspace: it pulls a ~170 MB git dependency and a GPU stack.
@@ -18,7 +18,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/tinkworks/rust-build"
+repository = "https://github.com/tinkworks/reseetz"
 keywords = ["http", "tls", "tunnel", "server", "cli"]
 categories = ["network-programming", "web-programming::http-server", "command-line-utilities"]
 # Opt-in crates.io publishing: a crate that drops `publish.workspace = true` is published by the
@@ -26,25 +26,25 @@ categories = ["network-programming", "web-programming::http-server", "command-li
 publish = false
 
 # Every crate inherits deps from here, so each dependency is built with one feature set no matter
-# which `-p` subset you build: switching between `cargo test -p rb-core` and a full build doesn't
+# which `-p` subset you build: switching between `cargo test -p reseetz-core` and a full build doesn't
 # recompile shared deps. TLS uses `ring` everywhere: no aws-lc-sys (cmake + a large C build).
 # Internal crates carry an exact `=X.Y.Z` pin: crates.io resolves a published crate's internal deps
 # by it. scripts/release/set-version.sh (run by bump.sh) rewrites the pins with the version.
 [workspace.dependencies]
-rb-core = { path = "crates/rb-core", version = "=0.1.0" }
-rb-tokens = { path = "crates/rb-tokens", version = "=0.1.0" }
-rb-testkit = { path = "crates/rb-testkit", version = "=0.1.0" }
-rb-tls = { path = "crates/rb-tls", version = "=0.1.0" }
-rb-server = { path = "crates/rb-server", version = "=0.1.0" }
-rb-client = { path = "crates/rb-client", version = "=0.1.0" }
+reseetz-core = { path = "crates/reseetz-core", version = "=0.1.0" }
+reseetz-tokens = { path = "crates/reseetz-tokens", version = "=0.1.0" }
+reseetz-testkit = { path = "crates/reseetz-testkit", version = "=0.1.0" }
+reseetz-tls = { path = "crates/reseetz-tls", version = "=0.1.0" }
+reseetz-server = { path = "crates/reseetz-server", version = "=0.1.0" }
+reseetz-client = { path = "crates/reseetz-client", version = "=0.1.0" }
 # strip:tunnel begin
-rb-tunnel = { path = "crates/rb-tunnel", version = "=0.1.0" }
+reseetz-tunnel = { path = "crates/reseetz-tunnel", version = "=0.1.0" }
 # strip:tunnel end
-rb-telemetry = { path = "crates/rb-telemetry", version = "=0.1.0" }
-rb-db = { path = "crates/rb-db", version = "=0.1.0" }
-rb-jobs = { path = "crates/rb-jobs", version = "=0.1.0" }
+reseetz-telemetry = { path = "crates/reseetz-telemetry", version = "=0.1.0" }
+reseetz-db = { path = "crates/reseetz-db", version = "=0.1.0" }
+reseetz-jobs = { path = "crates/reseetz-jobs", version = "=0.1.0" }
 # strip:web begin
-rb-web = { path = "crates/rb-web", version = "=0.1.0" }
+reseetz-web = { path = "crates/reseetz-web", version = "=0.1.0" }
 # strip:web end
 
 anyhow = "1"
@@ -78,7 +78,7 @@ prometheus-client = "0.26"
 tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime", "with-serde_json-1"] }
 deadpool-postgres = { version = "0.15.0", default-features = false, features = ["rt_tokio_1"] }
 crc32fast = "1"
-# TLS via rustls with no provider feature: rb-db installs ring as the process default.
+# TLS via rustls with no provider feature: reseetz-db installs ring as the process default.
 redis = { version = "1.8.2", default-features = false, features = ["tokio-rustls-comp", "connection-manager"] }
 # OpenTelemetry: only compiled with the `otel` feature (OTLP over HTTP via hyper; no tonic, no reqwest).
 opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }

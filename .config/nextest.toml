@@ -14,7 +14,7 @@ leak-timeout = { period = "500ms", result = "fail" }
 # profile's threads, and more threads than cores ran the suite faster, even on a loaded host
 # (docs/benchmarks.md rows B10, B11), so a cap "to go easy on the machine" costs time.
 [test-groups]
-# Tests that run the built `rb` binary and its clients over every front (HTTP, MCP over stdio,
+# Tests that run the built `reseetz` binary and its clients over every front (HTTP, MCP over stdio,
 # the CLI): each spawns processes and a server, so one per CPU keeps a loaded runner from timing
 # them out.
 fronts = { max-threads = "num-cpus" }

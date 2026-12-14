@@ -86,7 +86,7 @@ for ch in changes:
         if is_global(f) or f==".github/workflows/ci.yml": sall=True
         elif f in rtmap:
             for t in rtmap[f]:
-                strict.add("rb" if t.startswith(("e2e::","rb::")) else t.split("::")[0].replace("_","-"))
+                strict.add("reseetz" if t.startswith(("e2e::","rb::")) else t.split("::")[0].replace("_","-"))
     if sall: strict=set(names)
     res.append(dict(change=ch,files=len(files),packages=len(names),direct=sorted(direct),outside=outside,
         naive=sorted(naive),conserv=sorted(conserv),runtime=sorted(rt),strict=sorted(strict),runtime_bins=sorted(rtbins)))

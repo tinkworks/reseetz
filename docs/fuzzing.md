@@ -3,14 +3,14 @@
 The parsers that read network input have coverage-guided fuzz targets (`cargo fuzz`, libFuzzer)
 in `fuzz/`. A panic in one is a denial of service, and a fuzzer finds the inputs that hand-written
 and property tests miss. The first run of `tunnel_path` found one: `%5Bz` decoded to the host
-`[z`, which encoded back as `z` (`rb_tunnel::target`, test `a_bracket_in_a_decoded_host_is_refused`).
+`[z`, which encoded back as `z` (`reseetz_tunnel::target`, test `a_bracket_in_a_decoded_host_is_refused`).
 
 | Target          | Code                                            | Checks beyond "no panic"                         |
 |-----------------|-------------------------------------------------|--------------------------------------------------|
-| `tunnel_path`   | `rb_tunnel::target::{parse_path, split_target}` | a parsed path re-encodes to the same target <!-- strip:tunnel --> |
-| `allow_rules`   | `rb_tunnel::Allowlist` parse and every check    | — <!-- strip:tunnel -->                          |
-| `token_verify`  | `rb_tokens::Hmac256::verify`                    | nothing verifies under a key that signed nothing |
-| `cursor_decode` | `rb_core::paginator::decode`                    | a decoded cursor re-encodes to the same value    |
+| `tunnel_path`   | `reseetz_tunnel::target::{parse_path, split_target}` | a parsed path re-encodes to the same target <!-- strip:tunnel --> |
+| `allow_rules`   | `reseetz_tunnel::Allowlist` parse and every check    | — <!-- strip:tunnel -->                          |
+| `token_verify`  | `reseetz_tokens::Hmac256::verify`                    | nothing verifies under a key that signed nothing |
+| `cursor_decode` | `reseetz_core::paginator::decode`                    | a decoded cursor re-encodes to the same value    |
 
 `fuzz/` is its own workspace with its own `Cargo.lock`, on the nightly pinned in
 `fuzz/rust-toolchain.toml`; the main workspace and its CI never build it.

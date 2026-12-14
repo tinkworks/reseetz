@@ -19,7 +19,7 @@ esac
 lowdisk=$(scripts/low-disk.sh env)
 eval "$lowdisk"
 scripts/low-disk.sh status
-if [[ $RB_LOW_DISK == 1 ]]; then scripts/low-disk.sh prune; fi
+if [[ $RESEETZ_LOW_DISK == 1 ]]; then scripts/low-disk.sh prune; fi
 
 echo "== fmt"
 cargo fmt --all --check

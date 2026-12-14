@@ -17,7 +17,7 @@ name: Release
 # One-time setup before the first release (see README "Releases"):
 #   - environment `release` (Settings → Environments), deployment rules: branch `main`, tags `v*`
 #   - secret HOMEBREW_TAP_TOKEN in that environment (fine-grained PAT, Contents: read/write on
-#     kaeawc/homebrew-tap). GHCR and attestations use GITHUB_TOKEN.
+#     tinkworks/homebrew-tap). GHCR and attestations use GITHUB_TOKEN.
 #   - optional repo variables: HOMEBREW_TAP=false (skip the tap)
 #     and RELEASE_DESKTOP=false (skip desktop) # strip:desktop
 #   - crates.io (only once a crate opts in, see README "Releases → crates.io"): environment
@@ -54,7 +54,7 @@ env:
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
   RUST_BACKTRACE: short
-  IMAGE: ghcr.io/tinkworks/rust-build
+  IMAGE: ghcr.io/tinkworks/reseetz
   # strip:web begin
   # Bump together with web/package.json "packageManager".
   BUN_VERSION: 1.4.5
@@ -138,7 +138,7 @@ jobs:
           echo "::error::CI did not finish on $SHA within 20 minutes"; exit 1
 
   # strip:web begin
-  # The web UI, built once and embedded by every rb build (--features full includes web).
+  # The web UI, built once and embedded by every reseetz build (--features full includes web).
   web:
     needs: verify
     if: needs.verify.outputs.mode != 'skip'
@@ -165,7 +165,7 @@ jobs:
 
   # strip:web end
   build-cli:
-    name: build rb (${{ matrix.target }})
+    name: build reseetz (${{ matrix.target }})
     needs:
       - verify
       - web # strip:web
@@ -211,7 +211,7 @@ jobs:
           # Static CRT: no VC++ redistributable needed on the user's machine.
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: cargo build --locked --profile dist -p rb --features full --target "$TARGET"
+        run: cargo build --locked --profile dist -p reseetz --features full --target "$TARGET"
       # install-action unpacks the Windows build with unzip, which windows-2025 images stopped
       # shipping (image 20261207); Chocolatey is on the image.
       - name: unzip for install-action
@@ -227,9 +227,9 @@ jobs:
       - name: SBOM (CycloneDX, this target's dependency graph)
         run: |
           set -euo pipefail
-          cargo cyclonedx --manifest-path apps/rb/Cargo.toml --format json --target "$TARGET" --features full --override-filename sbom -q
+          cargo cyclonedx --manifest-path apps/reseetz/Cargo.toml --format json --target "$TARGET" --features full --override-filename sbom -q
           mkdir -p dist
-          cp apps/rb/sbom.json "dist/rb-${LABEL}-${TARGET}.cdx.json"
+          cp apps/reseetz/sbom.json "dist/reseetz-${LABEL}-${TARGET}.cdx.json"
       - name: Package
         run: bash scripts/release/package-cli.sh "$LABEL" "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -305,7 +305,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/release
-            apps/rb
+            apps/reseetz
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: cli-*
@@ -325,7 +325,7 @@ jobs:
           sha256sum -- * | sort -k2 > "$RUNNER_TEMP/SHA256SUMS"
           mv "$RUNNER_TEMP/SHA256SUMS" SHA256SUMS
           cat SHA256SUMS
-      # `cargo binstall rb` reads apps/rb/Cargo.toml's templates: every target's URL and binary
+      # `cargo binstall reseetz` reads apps/reseetz/Cargo.toml's templates: every target's URL and binary
       # path must name an archive and a file this run built.
       - name: cargo binstall metadata matches the archives
         run: bash scripts/release/check-binstall.sh dist "$LABEL"
@@ -336,8 +336,8 @@ jobs:
           TAG: v${{ needs.verify.outputs.version }}
         run: |
           bash scripts/release/update-brew-formula.sh
-          ruby -c rust-build.rb
-          cat rust-build.rb >> "$GITHUB_STEP_SUMMARY"
+          ruby -c reseetz.rb
+          cat reseetz.rb >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-dist
@@ -346,7 +346,7 @@ jobs:
           retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
 
   smoke-cli:
-    name: smoke rb (${{ matrix.target }})
+    name: smoke reseetz (${{ matrix.target }})
     needs: [verify, checksums]
     if: ${{ !cancelled() && needs.checksums.result == 'success' }}
     runs-on: ${{ matrix.os }}
@@ -456,7 +456,7 @@ jobs:
           persist-credentials: false
       # docker-container driver: needed for attestations and push-by-digest.
       - name: Set up buildx
-        run: docker buildx create --name rb --driver docker-container --bootstrap --use
+        run: docker buildx create --name reseetz --driver docker-container --bootstrap --use
       - name: Log in to GHCR
         if: env.PUBLISH == 'true'
         env:
@@ -481,8 +481,8 @@ jobs:
             ref="${IMAGE}@${digest}"
             docker pull "$ref"
           else
-            docker buildx build "${args[@]}" --load --tag rb:smoke .
-            digest=""; ref="rb:smoke"
+            docker buildx build "${args[@]}" --load --tag reseetz:smoke .
+            digest=""; ref="reseetz:smoke"
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
@@ -491,8 +491,8 @@ jobs:
           REF: ${{ steps.build.outputs.ref }}
         run: |
           set -euo pipefail
-          got=$(docker run --rm --entrypoint /rb "$REF" --version)
-          [[ "$got" == "rb $VERSION" ]] || { echo "::error::image reports '$got'"; exit 1; }
+          got=$(docker run --rm --entrypoint /reseetz "$REF" --version)
+          [[ "$got" == "reseetz $VERSION" ]] || { echo "::error::image reports '$got'"; exit 1; }
           user=$(docker image inspect "$REF" --format '{{.Config.User}}')
           [[ -n "$user" && "$user" != "root" && "$user" != "0" ]] || { echo "::error::image runs as root"; exit 1; }
           cid=$(docker run -d -p 127.0.0.1:18080:8080 "$REF")
@@ -531,12 +531,12 @@ jobs:
         with:
           persist-credentials: false
       # strip:web begin
-      # rb-web packages the UI from its own dist/ (crates/rb-web/build.rs); gitignored, so the tree
+      # reseetz-web packages the UI from its own dist/ (crates/reseetz-web/build.rs); gitignored, so the tree
       # stays clean for publish.sh.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-dist
-          path: crates/rb-web/dist
+          path: crates/reseetz-web/dist
       # strip:web end
       - run: rustup show active-toolchain || rustup toolchain install
       - name: Publishable crates
@@ -599,11 +599,11 @@ jobs:
             if [[ "$is_draft" == "false" ]]; then echo "$TAG is already published"; exit 0; fi
             gh release upload "$TAG" dist/* --clobber
           else
-            args=(--draft --target "$SHA" --title "rust-build $TAG" --notes-file "$RUNNER_TEMP/notes.md")
+            args=(--draft --target "$SHA" --title "reseetz $TAG" --notes-file "$RUNNER_TEMP/notes.md")
             [[ "$PRERELEASE" == "true" ]] && args+=(--prerelease)
             gh release create "$TAG" "${args[@]}" dist/*
           fi
-          gh attestation verify "dist/rb-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" -R "$GH_REPO"
+          gh attestation verify "dist/reseetz-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" -R "$GH_REPO"
           latest=--latest
           [[ "$PRERELEASE" == "true" ]] && latest=--latest=false
           gh release edit "$TAG" --draft=false "$latest"
@@ -639,8 +639,8 @@ jobs:
           path: dist
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/rb-${{ needs.verify.outputs.version }}-${{ matrix.target }}.${{ matrix.ext }}
-          sbom-path: dist/rb-${{ needs.verify.outputs.version }}-${{ matrix.target }}.cdx.json
+          subject-path: dist/reseetz-${{ needs.verify.outputs.version }}-${{ matrix.target }}.${{ matrix.ext }}
+          sbom-path: dist/reseetz-${{ needs.verify.outputs.version }}-${{ matrix.target }}.cdx.json
 
   # Tags the per-arch digests as one index only after the GitHub release exists.
   ghcr:
@@ -678,7 +678,7 @@ jobs:
           for f in digests/*; do sources+=("$IMAGE@$(cat "$f")"); done
           docker buildx imagetools create "${tags[@]}" \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --annotation "index:org.opencontainers.image.description=rust-build server (rb serve): HTTP/1.1 + HTTP/2, TLS, WebSockets, web UI" \
+            --annotation "index:org.opencontainers.image.description=reseetz server (reseetz serve): HTTP/1.1 + HTTP/2, TLS, WebSockets, web UI" \
             --annotation "index:org.opencontainers.image.version=${VERSION}" \
             --annotation "index:org.opencontainers.image.revision=${SHA}" \
             --annotation "index:org.opencontainers.image.licenses=${SPDX_LICENSE}" \
@@ -708,7 +708,7 @@ jobs:
         with:
           name: release-dist
           path: dist
-      - name: Update kaeawc/homebrew-tap
+      - name: Update tinkworks/homebrew-tap
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ needs.verify.outputs.tag }}
@@ -739,12 +739,12 @@ jobs:
         with:
           persist-credentials: false
       # strip:web begin
-      # rb-web packages the UI from its own dist/ (crates/rb-web/build.rs); gitignored, so the tree
+      # reseetz-web packages the UI from its own dist/ (crates/reseetz-web/build.rs); gitignored, so the tree
       # stays clean for publish.sh.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-dist
-          path: crates/rb-web/dist
+          path: crates/reseetz-web/dist
       # strip:web end
       - run: rustup show active-toolchain || rustup toolchain install
       - id: tools
@@ -763,7 +763,7 @@ jobs:
           pending=$(bash scripts/release/publish.sh pending)
           if [[ -z "$pending" ]]; then echo "nothing to publish: every crate is on the index"; exit 0; fi
           echo "$pending"
-          ua="rust-build-release (github.com/${GITHUB_REPOSITORY})"
+          ua="reseetz-release (github.com/${GITHUB_REPOSITORY})"
           jwt=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=crates.io" | jq -r .value)
           echo "::add-mask::$jwt"

@@ -1,8 +1,8 @@
 name: Reads
 
 # The tests under strace, on main: every repository path a test opens, stats or runs, checked
-# against the reads `rb-classify audit` finds in the source and `ci/runtime-reads.txt` declares
-# (crates/rb-classify/src/trace.rs). It finds what the source scan can't see: a read through a
+# against the reads `reseetz-classify audit` finds in the source and `ci/runtime-reads.txt` declares
+# (crates/reseetz-classify/src/trace.rs). It finds what the source scan can't see: a read through a
 # variable that a pull request could skip by changing only that path, and paths nothing declares.
 # The report goes to the run summary, and a finding fails the run (#107). A main run's first
 # report was clean (224 tests, 257 paths, 0 findings), so a new finding is something a merge added.
@@ -69,12 +69,12 @@ jobs:
           tool: ${{ steps.tools.outputs.list }}
       - run: scripts/ci/apt-install.sh strace
       - run: cargo nextest run --locked --cargo-profile ci --profile ci --no-run --cargo-quiet
-      - run: cargo build --locked --profile ci -p rb-classify
+      - run: cargo build --locked --profile ci -p reseetz-classify
       # A test that fails under the trace's slowdown is a warning here: the report still covers
       # every test that ran, and `test` in ci.yml is where a failure counts.
       - name: trace
         run: |
-          syscalls=$(target/ci/rb-classify trace --syscalls)
+          syscalls=$(target/ci/reseetz-classify trace --syscalls)
           if ! strace -f -qq -y -e signal=none -s 400 -e "trace=$syscalls" -o "$RUNNER_TEMP/strace.txt" \
             cargo nextest run --locked --cargo-profile ci --profile ci --cargo-quiet --no-fail-fast; then
             echo "::warning::some tests failed under strace; the report covers the ones that ran"
@@ -86,7 +86,7 @@ jobs:
       - name: report
         run: |
           status=0
-          target/ci/rb-classify trace "$RUNNER_TEMP/strace.txt" > "$RUNNER_TEMP/report.txt" 2>&1 || status=$?
+          target/ci/reseetz-classify trace "$RUNNER_TEMP/strace.txt" > "$RUNNER_TEMP/report.txt" 2>&1 || status=$?
           cat "$RUNNER_TEMP/report.txt"
           { echo '### Run-time reads'; echo '```'; cat "$RUNNER_TEMP/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"

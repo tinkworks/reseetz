@@ -67,7 +67,7 @@ pub fn key(job: &str, external: &[(&str, &str)], entries: &[Entry], spec: &Spec)
         ctx.update(&(s.len() as u64).to_le_bytes());
         ctx.update(s);
     };
-    field(b"rb-ci-key v1");
+    field(b"reseetz-ci-key v1");
     field(job.as_bytes());
     let mut ext: Vec<_> = external.to_vec();
     ext.sort_unstable();

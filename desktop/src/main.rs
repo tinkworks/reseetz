@@ -1,7 +1,7 @@
-//! rust-build's desktop control panel, built with Rune.
+//! reseetz's desktop control panel, built with Rune.
 //!
 //! Watches a server's health and HTTP version, its per-route traffic, runs a 5 s load test and a
-//! WebSocket ping, and can run an embedded server in-process. `RB_URL=http://host:port` points it
+//! WebSocket ping, and can run an embedded server in-process. `RESEETZ_URL=http://host:port` points it
 //! at an existing server; without it, the app starts an embedded one.
 //!
 //! Handlers only queue [`Action`]s; `poll` performs them. That keeps every handler pure, so the
@@ -17,7 +17,7 @@ mod backend;
 mod view;
 
 use backend::{Embedded, Fetched, Health, TrafficRow};
-use rb_client::loadgen::{Run, Snapshot};
+use reseetz_client::loadgen::{Run, Snapshot};
 use rune::{AppSpec, Latest, Tx, Waker};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,7 +62,7 @@ impl State {
 }
 
 fn init() -> State {
-    let url = std::env::var("RB_URL").ok();
+    let url = std::env::var("RESEETZ_URL").ok();
     let mut actions = vec![Action::Refresh];
     if url.is_none() {
         actions.insert(0, Action::ToggleEmbedded);
@@ -145,7 +145,7 @@ fn setup(s: &mut State, waker: Waker) {
     // Refresh ticks: 4/s while a load test runs, 1/s otherwise. The window idles between them.
     let busy = s.busy.clone();
     std::thread::Builder::new()
-        .name("rb-desktop-tick".into())
+        .name("reseetz-desktop-tick".into())
         .spawn(move || {
             loop {
                 std::thread::sleep(if busy.load(Ordering::Relaxed) { Duration::from_millis(250) } else { Duration::from_secs(1) });
@@ -240,7 +240,7 @@ fn main() {
         setup: Some(setup),
         poll: Some(poll),
         min_size: Some((640.0, 420.0)),
-        ..AppSpec::new("rust-build", (760.0, 520.0), init, view::view)
+        ..AppSpec::new("reseetz", (760.0, 520.0), init, view::view)
     });
 }
 

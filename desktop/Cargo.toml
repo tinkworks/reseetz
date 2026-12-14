@@ -1,6 +1,6 @@
 [package]
-name = "rb-desktop"
-description = "Rune desktop control panel for rust-build: health, traffic, load tests, WebSocket ping, embedded server."
+name = "reseetz-desktop"
+description = "Rune desktop control panel for reseetz: health, traffic, load tests, WebSocket ping, embedded server."
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
@@ -12,10 +12,10 @@ publish = false
 [workspace]
 
 [dependencies]
-rb-client = { path = "../crates/rb-client" }
-rb-core = { path = "../crates/rb-core" }
-rb-server = { path = "../crates/rb-server" }
-rb-tls = { path = "../crates/rb-tls" }
+reseetz-client = { path = "../crates/reseetz-client" }
+reseetz-core = { path = "../crates/reseetz-core" }
+reseetz-server = { path = "../crates/reseetz-server" }
+reseetz-tls = { path = "../crates/reseetz-tls" }
 rune = { git = "https://github.com/anomalyco/rune", rev = "7a707454fbfb8d3fd200723c65778fb7b98fd31e" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

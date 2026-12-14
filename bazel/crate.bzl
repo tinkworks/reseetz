@@ -16,7 +16,7 @@ def crate_files():
     )
     native.filegroup(
         name = "repo_files",
-        # Named, like the root's: a remote test uploads them, and `rb env` writes secrets to `.env`.
+        # Named, like the root's: a remote test uploads them, and `reseetz env` writes secrets to `.env`.
         srcs = native.glob(
             [
                 "BUILD.bazel",
@@ -34,7 +34,7 @@ def crate_files():
         visibility = ["//visibility:public"],
     )
 
-def rb_library(name, deps = [], dev_deps = [], compile_data = [], crate_features = [], rustc_env = {}):
+def reseetz_library(name, deps = [], dev_deps = [], compile_data = [], crate_features = [], rustc_env = {}):
     """A library crate. `deps` and `dev_deps` are the workspace's own crates; the rest is in Cargo.toml."""
     crate_files()
     rust_library(

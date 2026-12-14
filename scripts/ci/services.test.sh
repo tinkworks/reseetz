@@ -71,7 +71,7 @@ release
 out=$(svc wait) || fail "wait: $out"
 [[ "$out" == "services.sh: healthy" ]] || fail "wait output: $out"
 for major in 15 17; do
-  grep -q -- "-p 54$major:5432 .* pg_isready -U rb -h localhost .* postgres:$major\$" "$tmp/args.ci-postgres-$major" ||
+  grep -q -- "-p 54$major:5432 .* pg_isready -U reseetz -h localhost .* postgres:$major\$" "$tmp/args.ci-postgres-$major" ||
     fail "postgres args: $(cat "$tmp/args.ci-postgres-$major")"
 done
 grep -q -- '-p 6379:6379 .* valkey/valkey:8$' "$tmp/args.ci-valkey" || fail "valkey args"

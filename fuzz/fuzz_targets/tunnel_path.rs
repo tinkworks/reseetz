@@ -3,7 +3,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use rb_tunnel::target::{parse_path, path, split_target};
+use reseetz_tunnel::target::{parse_path, path, split_target};
 
 fuzz_target!(|input: &str| {
     if let Some((host, port)) = parse_path(input) {

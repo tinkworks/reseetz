@@ -9,12 +9,12 @@
 #   scripts/low-disk.sh prune           delete target/*/incremental and other triples' output
 #   scripts/low-disk.sh cargo-config    the same settings as a cargo config block
 #
-# The mode is on when RB_LOW_DISK=1, off when RB_LOW_DISK=0, and otherwise on when the disk
-# holding target/ has less than RB_LOW_DISK_FREE_GB (default 20) free or the host has less than
-# RB_LOW_DISK_RAM_GB (default 8) of RAM. preflight needs RB_MIN_FREE_GB (default 3 in the mode,
+# The mode is on when RESEETZ_LOW_DISK=1, off when RESEETZ_LOW_DISK=0, and otherwise on when the disk
+# holding target/ has less than RESEETZ_LOW_DISK_FREE_GB (default 20) free or the host has less than
+# RESEETZ_LOW_DISK_RAM_GB (default 8) of RAM. preflight needs RESEETZ_MIN_FREE_GB (default 3 in the mode,
 # else 6) when no GB is given. RAM is the lower of the host's and the cgroup's memory limit (a
-# container). Tests set RB_LOW_DISK_FREE_KB, _MEM_KB and _NPROC in place of the host's numbers,
-# and RB_LOW_DISK_CGROUP_ROOT and _CGROUP_SELF for a fake cgroup tree.
+# container). Tests set RESEETZ_LOW_DISK_FREE_KB, _MEM_KB and _NPROC in place of the host's numbers,
+# and RESEETZ_LOW_DISK_CGROUP_ROOT and _CGROUP_SELF for a fake cgroup tree.
 set -euo pipefail
 shopt -s inherit_errexit
 cd "$(dirname "$0")/.."
@@ -35,7 +35,7 @@ number() {
 
 # KiB free on the filesystem that holds target/ (its parent while it doesn't exist yet).
 free_kb() {
-    if [[ -n ${RB_LOW_DISK_FREE_KB:-} ]]; then number RB_LOW_DISK_FREE_KB "$RB_LOW_DISK_FREE_KB"; return; fi
+    if [[ -n ${RESEETZ_LOW_DISK_FREE_KB:-} ]]; then number RESEETZ_LOW_DISK_FREE_KB "$RESEETZ_LOW_DISK_FREE_KB"; return; fi
     local dir=$target
     [[ -d $dir ]] || dir=$(dirname "$dir")
     df -Pk "$dir" | awk 'NR == 2 { print $4 }'
@@ -44,7 +44,7 @@ free_kb() {
 # KiB of memory this process's cgroup may use (v2 memory.max, v1 memory.limit_in_bytes), or
 # nothing when no limit is set or readable. A container sees the host's RAM in /proc/meminfo.
 cgroup_kb() {
-    local root=${RB_LOW_DISK_CGROUP_ROOT:-/sys/fs/cgroup} self=${RB_LOW_DISK_CGROUP_SELF:-/proc/self/cgroup}
+    local root=${RESEETZ_LOW_DISK_CGROUP_ROOT:-/sys/fs/cgroup} self=${RESEETZ_LOW_DISK_CGROUP_SELF:-/proc/self/cgroup}
     local ctl path f v min=""
     [[ -r $self ]] || return 0
     while IFS=: read -r _ ctl path; do
@@ -65,7 +65,7 @@ cgroup_kb() {
 
 # KiB of RAM: /proc/meminfo on Linux (or the cgroup's limit when lower), sysctl on macOS.
 mem_kb() {
-    if [[ -n ${RB_LOW_DISK_MEM_KB:-} ]]; then number RB_LOW_DISK_MEM_KB "$RB_LOW_DISK_MEM_KB"; return; fi
+    if [[ -n ${RESEETZ_LOW_DISK_MEM_KB:-} ]]; then number RESEETZ_LOW_DISK_MEM_KB "$RESEETZ_LOW_DISK_MEM_KB"; return; fi
     local mem limit
     if [[ -r /proc/meminfo ]]; then
         mem=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
@@ -78,21 +78,21 @@ mem_kb() {
 }
 
 cpus() {
-    if [[ -n ${RB_LOW_DISK_NPROC:-} ]]; then number RB_LOW_DISK_NPROC "$RB_LOW_DISK_NPROC"; return; fi
+    if [[ -n ${RESEETZ_LOW_DISK_NPROC:-} ]]; then number RESEETZ_LOW_DISK_NPROC "$RESEETZ_LOW_DISK_NPROC"; return; fi
     getconf _NPROCESSORS_ONLN
 }
 
 # "on <reason>" or "off <reason>".
 mode() {
-    case ${RB_LOW_DISK:-} in
-    1) echo "on RB_LOW_DISK=1"; return ;;
-    0) echo "off RB_LOW_DISK=0"; return ;;
+    case ${RESEETZ_LOW_DISK:-} in
+    1) echo "on RESEETZ_LOW_DISK=1"; return ;;
+    0) echo "off RESEETZ_LOW_DISK=0"; return ;;
     "") ;;
-    *) echo "low-disk: RB_LOW_DISK must be 0 or 1, got: $RB_LOW_DISK" >&2; exit 2 ;;
+    *) echo "low-disk: RESEETZ_LOW_DISK must be 0 or 1, got: $RESEETZ_LOW_DISK" >&2; exit 2 ;;
     esac
     local min_free min_ram free mem
-    min_free=$(number RB_LOW_DISK_FREE_GB "${RB_LOW_DISK_FREE_GB:-20}")
-    min_ram=$(number RB_LOW_DISK_RAM_GB "${RB_LOW_DISK_RAM_GB:-8}")
+    min_free=$(number RESEETZ_LOW_DISK_FREE_GB "${RESEETZ_LOW_DISK_FREE_GB:-20}")
+    min_ram=$(number RESEETZ_LOW_DISK_RAM_GB "${RESEETZ_LOW_DISK_RAM_GB:-8}")
     free=$(free_kb)
     mem=$(mem_kb)
     if ((free < min_free * gib)); then
@@ -122,7 +122,7 @@ jobs() {
     echo "$n"
 }
 
-# Once, at the top: a bad RB_LOW_DISK or threshold stops here, under set -e.
+# Once, at the top: a bad RESEETZ_LOW_DISK or threshold stops here, under set -e.
 case ${1:-} in
 status | enabled | env | cargo-config | preflight) m=$(mode) ;;
 esac
@@ -141,12 +141,12 @@ enabled) on ;;
 env)
     if on; then
         j=$(jobs)
-        echo "export RB_LOW_DISK=1"
+        echo "export RESEETZ_LOW_DISK=1"
         echo "export CARGO_INCREMENTAL=0"
         echo "export CARGO_PROFILE_DEV_DEBUG=0"
         echo "export CARGO_BUILD_JOBS=$j"
     else
-        echo "export RB_LOW_DISK=0"
+        echo "export RESEETZ_LOW_DISK=0"
     fi
     ;;
 cargo-config)
@@ -164,9 +164,9 @@ preflight)
     if [[ $# -eq 2 ]]; then
         need=$(number GB "$2")
     elif on; then
-        need=$(number RB_MIN_FREE_GB "${RB_MIN_FREE_GB:-3}")
+        need=$(number RESEETZ_MIN_FREE_GB "${RESEETZ_MIN_FREE_GB:-3}")
     else
-        need=$(number RB_MIN_FREE_GB "${RB_MIN_FREE_GB:-6}")
+        need=$(number RESEETZ_MIN_FREE_GB "${RESEETZ_MIN_FREE_GB:-6}")
     fi
     free=$(free_kb)
     if ((free < need * gib)); then

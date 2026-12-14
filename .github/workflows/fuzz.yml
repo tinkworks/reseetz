@@ -17,10 +17,10 @@ on:
     paths:
       - fuzz/**
       - .github/workflows/fuzz.yml
-      - crates/rb-tunnel/src/target.rs # strip:tunnel
-      - crates/rb-tunnel/src/allow.rs # strip:tunnel
-      - crates/rb-tokens/src/**
-      - crates/rb-core/src/paginator.rs
+      - crates/reseetz-tunnel/src/target.rs # strip:tunnel
+      - crates/reseetz-tunnel/src/allow.rs # strip:tunnel
+      - crates/reseetz-tokens/src/**
+      - crates/reseetz-core/src/paginator.rs
 
 concurrency:
   group: fuzz-${{ github.ref }}

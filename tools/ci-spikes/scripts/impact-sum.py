@@ -15,7 +15,7 @@ for r in imp:
     readers = set()
     for f in changed:
         readers.update(rt.get(f, []))
-    pkg_of = lambda t: "rb" if t.startswith(("e2e::", "rb::")) else t.split("::")[0].replace("_", "-")
+    pkg_of = lambda t: "reseetz" if t.startswith(("e2e::", "rb::")) else t.split("::")[0].replace("_", "-")
     missed_naive = sorted(t for t in readers if pkg_of(t) not in r["naive"])
     rows.append((r["change"][:7] + ".." + r["change"].split("..")[1][:7], len(changed), frac(r["naive"]), frac(r["conserv"]), frac(r["runtime"]), len(missed_naive), frac(r["strict"]), r["outside"][:3]))
 print(f"{'change':17} files  naive  conserv runtime  naive-misses  outside-crate files")

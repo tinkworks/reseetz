@@ -5,7 +5,7 @@
 #   --all    every step, whatever changed (what `make ci` runs)
 #   --plan   print the steps it would run, run nothing
 #   --attest check HEAD in a clean worktree of the commit, sign the result into refs/attest/<sha>
-#            (key: $RB_ATTEST_KEY; docs/attest.md); --publish REMOTE also pushes that ref on a pass
+#            (key: $RESEETZ_ATTEST_KEY; docs/attest.md); --publish REMOTE also pushes that ref on a pass
 # Changed files: everything since the merge-base with $PREPUSH_BASE (default origin/main), plus
 # uncommitted and untracked files. Prose no test reads runs nothing. Each step prints a whole
 # "start" line before it runs (a hung step is named) and its wall time after; a failure prints the
@@ -272,7 +272,7 @@ ran_steps() {
 
 # The signer: prints the attestation for commit $1, checks $2, result $3. Run in the worktree.
 attest_sign() {
-  cargo run --locked -q -p rb-attest --profile ci -- sign --key-file "$ATTEST_KEY" --commit "$1" --checks "$2" --result "$3"
+  cargo run --locked -q -p reseetz-attest --profile ci -- sign --key-file "$ATTEST_KEY" --commit "$1" --checks "$2" --result "$3"
 }
 
 # Stores attestation text $2 for commit $1 as refs/attest/<commit>: a parentless commit whose tree
@@ -281,8 +281,8 @@ store_attestation() {
   local sha="$1" blob tree commit
   blob="$(printf '%s\n' "$2" | git hash-object -w --stdin)"
   tree="$(printf '100644 blob %s\tattestation\n' "$blob" | git mktree)"
-  commit="$(GIT_AUTHOR_NAME=rb-attest GIT_AUTHOR_EMAIL=rb-attest@localhost GIT_COMMITTER_NAME=rb-attest \
-    GIT_COMMITTER_EMAIL=rb-attest@localhost git commit-tree --no-gpg-sign "$tree" -m "rb-attest $sha")"
+  commit="$(GIT_AUTHOR_NAME=reseetz-attest GIT_AUTHOR_EMAIL=reseetz-attest@localhost GIT_COMMITTER_NAME=reseetz-attest \
+    GIT_COMMITTER_EMAIL=reseetz-attest@localhost git commit-tree --no-gpg-sign "$tree" -m "reseetz-attest $sha")"
   git update-ref "refs/attest/$sha" "$commit"
 }
 
@@ -291,13 +291,13 @@ store_attestation() {
 # then sign (tree key, the steps that ran, tools hash, result). Returns the gate's status.
 attest_head() {
   local mode="$1" remote="$2" sha wt plan rc=0 checks result att
-  ATTEST_KEY="${RB_ATTEST_KEY:-$HOME/.config/rb-attest/key.pk8}"
+  ATTEST_KEY="${RESEETZ_ATTEST_KEY:-$HOME/.config/reseetz-attest/key.pk8}"
   if [[ ! -f "$ATTEST_KEY" ]]; then
-    echo "prepush: --attest needs a signing key at $ATTEST_KEY (RB_ATTEST_KEY): see docs/attest.md" >&2
+    echo "prepush: --attest needs a signing key at $ATTEST_KEY (RESEETZ_ATTEST_KEY): see docs/attest.md" >&2
     return 2
   fi
   sha="$(git rev-parse HEAD)"
-  wt="$(git rev-parse --path-format=absolute --git-common-dir)/rb-attest/worktree"
+  wt="$(git rev-parse --path-format=absolute --git-common-dir)/reseetz-attest/worktree"
   if [[ -e "$wt/.git" ]]; then
     git -C "$wt" checkout -q --force --detach "$sha"
     git -C "$wt" clean -q -f -d -x -e /target

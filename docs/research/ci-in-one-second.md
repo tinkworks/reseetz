@@ -56,7 +56,7 @@ The baseline rows (C1–C9) were measured before #97 merged.
 
 A PR's `ci.yml` run takes 50.5 s at the median, with a p90 of 88 s
 ([C1](../benchmarks.md#ci-wall-time)). `web.yml` is the slowest PR workflow at 75 s
-([C2](../benchmarks.md#ci-wall-time)). The `build` job (a release build of `rb`) is the
+([C2](../benchmarks.md#ci-wall-time)). The `build` job (a release build of `reseetz`) is the
 critical path in 23 of 40 runs. Its compile alone takes 23.9 s
 ([C7](../benchmarks.md#ci-wall-time)).
 
@@ -86,7 +86,7 @@ The same 8.6 s toolchain install appears in `lint`, `build`, `coverage`, `fmt` a
 | --- | --- | --- |
 | Empty `target/` | 34.6 s | [L1](../benchmarks.md#ci-work-locally) |
 | Dependencies built, workspace crates not (what CI restores) | 10.5 s | [L2](../benchmarks.md#ci-work-locally) |
-| One-line edit in `rb-core` · `rb-tokens` (`ci` profile) | 9.37 · 7.63 s | [L6](../benchmarks.md#ci-work-locally) |
+| One-line edit in `reseetz-core` · `reseetz-tokens` (`ci` profile) | 9.37 · 7.63 s | [L6](../benchmarks.md#ci-work-locally) |
 | Nothing changed | 3.07 s | [L3](../benchmarks.md#ci-work-locally) |
 | Test execution only | 2.15 s | [L4](../benchmarks.md#ci-work-locally) |
 | Always-warm, incremental dev profile, one-line edit | 3.9–4.6 s | [L13](../benchmarks.md#ci-work-locally) |
@@ -95,9 +95,9 @@ By crate ([L7](../benchmarks.md#ci-work-locally), [L8](../benchmarks.md#ci-work-
 
 - **Cold:** the build is bounded by `rustls` (15.4 s, built at opt-level 2 in dev) and `ring`'s
   build script. No workspace crate starts before 12.0 s.
-- **CI-warm:** the whole build takes 7.3 s. The last 4 s are the `rb` app's three large targets
-  (the bin, its unit tests and `e2e`), each 3.8–4.0 s, compiled in parallel. `rb-core`'s test
-  target takes 0.74 s. The serial bottleneck is the app crate, not `rb-core` (relevant to #67).
+- **CI-warm:** the whole build takes 7.3 s. The last 4 s are the `reseetz` app's three large targets
+  (the bin, its unit tests and `e2e`), each 3.8–4.0 s, compiled in parallel. `reseetz-core`'s test
+  target takes 0.74 s. The serial bottleneck is the app crate, not `reseetz-core` (relevant to #67).
 
 ### Where the seconds go once the waste is gone
 
@@ -111,7 +111,7 @@ anyone has observed ([C3](../benchmarks.md#ci-wall-time)). After that:
 2. **The slowest test:** 1.18 s ([L5](../benchmarks.md#ci-work-locally)), the release-script e2e
    test that builds scratch git repositories and shells out to bash, git and python. No amount of
    sharding gets the test phase under it.
-3. **The `rb` app crate:** about 4 s of the CI-warm build, and it rebuilds after almost any change
+3. **The `reseetz` app crate:** about 4 s of the CI-warm build, and it rebuilds after almost any change
    ([L7](../benchmarks.md#ci-work-locally)). Every crate is one of its dependencies.
 
 ## 2. What one second allows
@@ -191,7 +191,7 @@ Everything else can come from A or B on a PR, as long as main runs it.
 | Per-crate clippy, rustdoc, cargo-hack caching | fold into (2) | Warm clippy takes 2.5 s ([L12](../benchmarks.md#ci-work-locally)). A per-crate key is the same mechanism. |
 | mold or wild (#66) | **don't** | rustc 1.99 already links with rust-lld. mold matches it: 1.49 vs 1.50 s of linking per build, and its wall time is within noise ([L9](../benchmarks.md#ci-work-locally), [L10](../benchmarks.md#ci-work-locally)). Only bfd is slow (6.7 s). |
 | codegen-units tuning (#31) | **no effect in CI** | The `ci` profile sets `incremental = false`, and rustc already defaults to 16 units for non-incremental builds. #31 is about dev builds. |
-| Splitting `rb-core` (#67) | **not the bottleneck** | Its test target takes 0.74 s. The `rb` app's three 4 s targets close the build ([L7](../benchmarks.md#ci-work-locally)). |
+| Splitting `reseetz-core` (#67) | **not the bottleneck** | Its test target takes 0.74 s. The `reseetz` app's three 4 s targets close the build ([L7](../benchmarks.md#ci-work-locally)). |
 | cranelift for test builds | untested | Needs nightly, against the pinned stable toolchain. [Not yet measured](../benchmarks.md#not-yet-measured). |
 | Sharding with nextest archives | **don't** | Tests take 1.1 s in CI (C5). A second runner costs at least 5 s (C3). |
 | Bazel, Buck2 remote execution | borrow ideas | Hermetic per-action keys and sandboxed actions are the principled form of tools 2 and 4. Adopting the build system is out of scope for a cargo template. |
@@ -208,14 +208,14 @@ cited rows.
 | Rank | Tool | Expected savings | Cost | Risk | Depends on |
 | --- | --- | --- | --- | --- | --- |
 | 0 | **PR-path trims** (#103) in the existing workflows. Install the pinned toolchain from a cache or image. Restore workspace crates (sccache or per-crate cache). Take the release `build`, `coverage` and the Playwright install off required PR checks; main still runs them. | `ci.yml` PR critical path from 41.5 s (`build`, C7) to about 16 s, the `test` job without toolchain install and recompile (derived: C4 − 8.6 − 7.4 s from C5); a toolchain or sccache restore costs something back, not yet measured | Small: workflow edits | Low. Main still runs everything (needs #97). | #97 |
-| 1 | **`rb-ci attest`** (#104): the pre-push gate signs `(tree key, checks, tools hash, result)`. A verifier checks it. | Every attested PR: one REST call plus a 1.3 ms verify. Through the responder (3): the one-second target, unmeasured (K4 gives its floor). As an Actions job: at least 5 s (C3). | Small. Spike: 117 lines (`src/attest.rs`, `src/bin/attest.rs`) on `ring`, already a dependency. | Self-attestation, see the trust model. A dirty tree. | #78 (the gate), a signer allowlist, #97 |
-| 2 | **`rb-ci key` + verdict store** (#105): per-job input keys from git blob ids, with verdicts stored by key (a git ref namespace, or an Actions cache entry per key) | Unchanged input sets answer instantly: re-runs, rebases, reverts, and jobs whose inputs a PR didn't touch. 4 of 40 changes needed no tests at all under the strict classifier (K6 data). | Medium | An incomplete key, mitigated by tool 4 | Tool 4 for sound input sets |
-| 3 | **`rb-ci respond`** (#106): a GitHub App webhook receiver that computes the key, looks up 1 or 2, and posts the required check | From the Actions floor (≥ 5 s, C3) toward the one-second target: two REST calls of ≈ 0.3 s each (K4) plus webhook delivery, unmeasured. Webhook delivery is [not yet measured](../benchmarks.md#not-yet-measured). | Medium: needs an always-on endpoint and an App | Availability. If it is down, a fallback Actions job posts the same check in 5–9 s. Require the check from that App only, so a plain status can't satisfy it. | 1 or 2; an owner decision on hosting |
+| 1 | **`reseetz-ci attest`** (#104): the pre-push gate signs `(tree key, checks, tools hash, result)`. A verifier checks it. | Every attested PR: one REST call plus a 1.3 ms verify. Through the responder (3): the one-second target, unmeasured (K4 gives its floor). As an Actions job: at least 5 s (C3). | Small. Spike: 117 lines (`src/attest.rs`, `src/bin/attest.rs`) on `ring`, already a dependency. | Self-attestation, see the trust model. A dirty tree. | #78 (the gate), a signer allowlist, #97 |
+| 2 | **`reseetz-ci key` + verdict store** (#105): per-job input keys from git blob ids, with verdicts stored by key (a git ref namespace, or an Actions cache entry per key) | Unchanged input sets answer instantly: re-runs, rebases, reverts, and jobs whose inputs a PR didn't touch. 4 of 40 changes needed no tests at all under the strict classifier (K6 data). | Medium | An incomplete key, mitigated by tool 4 | Tool 4 for sound input sets |
+| 3 | **`reseetz-ci respond`** (#106): a GitHub App webhook receiver that computes the key, looks up 1 or 2, and posts the required check | From the Actions floor (≥ 5 s, C3) toward the one-second target: two REST calls of ≈ 0.3 s each (K4) plus webhook delivery, unmeasured. Webhook delivery is [not yet measured](../benchmarks.md#not-yet-measured). | Medium: needs an always-on endpoint and an App | Availability. If it is down, a fallback Actions job posts the same check in 5–9 s. Require the check from that App only, so a plain status can't satisfy it. | 1 or 2; an owner decision on hosting |
 | 4 | **Input-set classifier in Rust** (#107), replacing `changes.sh`. Compile inputs come from cargo's dep-info (`.d`) files plus the crate graph. Run-time reads are declared, and main audits them (strace as in K5, or a read-only sandbox) and fails on an undeclared read. | Makes 2 sound and widens its hits. As test selection alone, small (K6). | Medium-high | Dynamic traces miss reads on branches the run didn't take. The audit on main turns those into red mains rather than silent greens. | — |
 | 5 | **Always-warm runner** (#108): a self-hosted machine with a hot `target/`, the pinned toolchain and tools, that runs the PR's jobs and records verdicts as a trusted writer | A changed PR's `test` work from 32 s (C4) to about 4 s (L13) | A machine and its operation (#39, #40) | Stale incremental state and baked paths; self-hosted runner security | An owner decision |
 | 6 | **Faster release-script tests** (part of #103): the 1.18 s test (L5) and its siblings shell out to git, bash and python | Lowers the floor under test execution (2.15 s, L4), which no executor can beat while one test takes 1.18 s | Small | None | — |
 
-Not worth building now: mold/wild, codegen-unit tuning for CI, test sharding, a `rb-core` split,
+Not worth building now: mold/wild, codegen-unit tuning for CI, test sharding, a `reseetz-core` split,
 and per-test coverage maps (reasons above).
 
 ## 4. Spike results
@@ -245,7 +245,7 @@ hyperfine -N --runs 20 --warmup 3 tools/ci-spikes/target/release/ci-key \
 ```
 
 **Attestations** (`src/attest.rs`, `src/bin/attest.rs`). Ed25519 via ring, over a text statement
-`rb-attest v1 / key / checks / tools / result`. A fresh process verifies one in 1.27 ms
+`reseetz-attest v1 / key / checks / tools / result`. A fresh process verifies one in 1.27 ms
 ([K3](../benchmarks.md#fast-check-spikes)). A changed tree, result or signer is rejected (unit
 test). Not measured: `ssh-keygen -Y verify`, which would let git's SSH signing keys double as
 signer keys. It isn't installed on `cloud-4b`.
@@ -279,7 +279,7 @@ the 3 open PRs ([K6, K7](../benchmarks.md#fast-check-spikes)):
 | Crate graph + traced run-time reads + global config | 82% | 4 of 40 | only as complete as the trace (hence the audit in tool 4) |
 
 PRs here are wide. Most touch `AGENTS.md`, `CHANGELOG.md`, `README.md` or `ci.yml` along with
-`apps/rb`, whose 40 tests (the slowest ones) follow any change to a crate it depends on. Test
+`apps/reseetz`, whose 40 tests (the slowest ones) follow any change to a crate it depends on. Test
 selection is not where the time is.
 
 Limits: the replay uses today's test counts for older commits. The trace covers one run's code

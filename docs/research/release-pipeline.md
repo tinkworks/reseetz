@@ -1,4 +1,4 @@
-# Release pipeline for rust-build
+# Release pipeline for reseetz
 
 Research and proposal, 2026-11-21. Nothing here is implemented yet. The draft workflow and
 scripts below are meant to be copied into `.github/workflows/release.yml` and
@@ -11,16 +11,16 @@ scripts below are meant to be copied into `.github/workflows/release.yml` and
   same pipeline as a dry run that publishes nothing and keeps the artifacts, so desktop nightlies
   come for free and the pipeline is tested every day, not only on release day.
 - **Version source:** `[workspace.package] version` in `Cargo.toml`. The tag must equal
-  `v` + that version, and `desktop/Cargo.toml` must carry the same version. `rb --version` is
+  `v` + that version, and `desktop/Cargo.toml` must carry the same version. `reseetz --version` is
   checked against it in every smoke test.
 - **Build:** native GitHub-hosted runners only. No `cross`, no zig and no QEMU: linux x86_64 and
   aarch64 (gnu and musl), macOS aarch64 (native) and x86_64 (cross-compiled on arm64), Windows
   x86_64 MSVC. Release builds use `--locked --profile dist` and restore no caches.
-- **Outputs:** `rb-<ver>-<target>.tar.gz|zip`, a CycloneDX SBOM per archive, desktop app archives
+- **Outputs:** `reseetz-<ver>-<target>.tar.gz|zip`, a CycloneDX SBOM per archive, desktop app archives
   for 3 OSes, one sorted `SHA256SUMS`, GitHub artifact attestations (SLSA provenance for every
-  file, SBOM attestation per archive), a multi-arch GHCR image `ghcr.io/tinkworks/rust-build` with
+  file, SBOM attestation per archive), a multi-arch GHCR image `ghcr.io/tinkworks/reseetz` with
   BuildKit provenance and SBOM plus a GitHub attestation, and a Homebrew formula in
-  `kaeawc/homebrew-tap` for stable tags.
+  `tinkworks/homebrew-tap` for stable tags.
 - **Smoke tests:** every archive is checksum-verified, extracted on a clean runner of its own
   OS/arch (musl inside Alpine, x86_64 macOS on an Intel runner), and exercised with
   `--version`, `serve`, `get` (h1 and h2 over TLS), `loadgen` and `cert`. The image runs `/healthz`
@@ -42,15 +42,15 @@ cross-compiling.
 | Repo / workflow | Trigger | Version source | Notes / changelog | Build matrix | Artifact naming | Checksums / signing | Attestation / SBOM | Registry / Homebrew | Smoke test | Hardening |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **spectra** `release.yml` (+ `scripts/dist.sh`, `release-manifest.sh`, `notarize-archives.sh`, `release-check.sh`) | `push: tags: v*`, plus `workflow_dispatch(version)`, which builds an unsigned dry run and never signs or publishes | the tag (regex `^v\d+\.\d+\.\d+(-pre)?$`), injected via `-ldflags -X main.version` | `gh release create --generate-notes --verify-tag`; `--prerelease` if the tag has `-`; no CHANGELOG | one `macos-latest` job cross-compiles darwin arm64/amd64 and linux amd64/arm64 (Go) | `spectra_${VERSION}_${os}_${arch}.tar.gz` (VERSION keeps the `v`), with `bin/`, `docs/`, `licenses/` inside | `checksums.txt` (shasum -a 256); an Ed25519-signed JSON release manifest from a `sign` job in the protected **`release` environment**; optional `codesign` if `CODESIGN_ID` is set; notarization script is manual | none | Homebrew formula *template* (`packaging/homebrew/spectra.rb`, source build), not in the tap yet | `release-manifest.sh` extracts the native archive, runs `spectra capabilities --json` and asserts the embedded version equals the tag | SHA-pinned actions; signing job uses `persist-credentials: false`, `cache: false` ("no shared cache is restored"); `concurrency: release-${ref}`, no cancel; local `release-check.sh` readiness checklist |
-| **krit** `release.yml` | `push: tags: v*` | the tag (goreleaser `{{.Version}}`, `v` stripped) | `--generate-notes`; hand-kept **Keep a Changelog** `CHANGELOG.md` (`## [Unreleased]`, `## [0.2.0] - date`) | per-OS matrix (ubuntu/macos/windows-latest), goreleaser `--skip=publish` per OS; linux arm64 and musl via **zig cc** wrappers; darwin amd64 cross from arm64 | `krit_<ver>_<os>_<arch>.tar.gz`, `.zip` on Windows, `krit_<ver>_linux_musl_amd64` | combined, sorted **`checksums.txt`** built in a funnel job, plus a **GPG detached signature** (`crazy-max/ghaction-import-gpg`) | **`actions/attest-build-provenance`** on archives and jars; **syft** SBOM per archive (`anchore/sbom-action/download-syft`) | Homebrew **cask** pushed to `kaeawc/homebrew-tap` (`scripts/release/update-brew-tap.sh`, `HOMEBREW_TAP_TOKEN`), Scoop, winget, all **stable tags only** | none in the workflow | release.yml SHA-pinned (other workflows mixed); per-job artifacts with `retention-days: 1` |
+| **krit** `release.yml` | `push: tags: v*` | the tag (goreleaser `{{.Version}}`, `v` stripped) | `--generate-notes`; hand-kept **Keep a Changelog** `CHANGELOG.md` (`## [Unreleased]`, `## [0.2.0] - date`) | per-OS matrix (ubuntu/macos/windows-latest), goreleaser `--skip=publish` per OS; linux arm64 and musl via **zig cc** wrappers; darwin amd64 cross from arm64 | `krit_<ver>_<os>_<arch>.tar.gz`, `.zip` on Windows, `krit_<ver>_linux_musl_amd64` | combined, sorted **`checksums.txt`** built in a funnel job, plus a **GPG detached signature** (`crazy-max/ghaction-import-gpg`) | **`actions/attest-build-provenance`** on archives and jars; **syft** SBOM per archive (`anchore/sbom-action/download-syft`) | Homebrew **cask** pushed to `tinkworks/homebrew-tap` (`scripts/release/update-brew-tap.sh`, `HOMEBREW_TAP_TOKEN`), Scoop, winget, all **stable tags only** | none in the workflow | release.yml SHA-pinned (other workflows mixed); per-job artifacts with `retention-days: 1` |
 | **krit** `nightly.yml` | cron `0 6 * * *` plus dispatch(`force`) | computes `v<major>.<minor+1>.0-nightly.YYYYMMDD[.N]` and pushes the tag with a PAT so release.yml fires | n/a | n/a | n/a | n/a | n/a | prerelease only | skips when there are no commits since the last nightly | needs a PAT (`GITHUB_TOKEN` tag pushes don't trigger workflows) |
 | **krit** `publish-maven-central.yml`, `publish-intellij-plugin.yml` | tag push plus dispatch for recovery; the plugin uses its **own tag namespace** `intellij-plugin-v*` | tag, or dispatch input | n/a | n/a | n/a | n/a | n/a | stable-only gate (`!contains(ref_name, '-')`); dispatch defaults to the safe `user_managed` mode | n/a | concurrency per ref; fail-closed version resolution |
 | **pyhotlint** `release.yml` | `push: tags: v*.*.*` | the tag | `softprops/action-gh-release` with `generate_release_notes` | native matrix: `macos-13` (amd64, a retired runner image), `macos-latest`, `ubuntu-latest`; no linux arm64 | `pyhotlint-<tag>-<os>-<arch>.tar.gz` | per-archive `.sha256` | none | none | none | unpinned `@v6`/`@v4` tags; a third-party release action |
 | **auto-mobile** `prepare-release.yml` → `release.yml` | `workflow_dispatch(version)`. It bumps every versioned file (`scripts/versioning/bump-versions.sh`, with a managed-paths allow-list), writes `CHANGELOG.md` **from closed issues** (`scripts/changelog/update_changelog_from_issues.sh`), commits to a staging ref `release-prepare/<run_id>`, builds every artifact through reusable workflows, verifies SHA-256s, promotes to `main` and tags, then dispatches `release.yml` with `prepare_run_id`. A plain tag push is only validated and cannot publish | the dispatch input; tags **without `v`** (`0.0.95`) | generated CHANGELOG plus `build-release-notes.ts` | many reusable build workflows (APK, IPA, jars, macOS helpers, desktop jpackage dmg/msi/deb) | per-artifact | SHA-256s recorded in a release registry and re-verified before publish; APK signature check; macOS notarization via notarytool with an API key | `npm publish --provenance`; a provenance JSON artifact that links the tag to the prepare run | Docker Hub via `docker/*` actions (amd64, continue-on-error); a Homebrew **formula** as its own terminal job (`update-brew-formula.sh`; `REQUIRE_TOKEN=1` turns a missing token into a loud failure); Conveyor desktop behind `vars.DESKTOP_PUBLISHER` | the release publishes **the exact prepared artifacts, never a rebuild** | `cache-mode: none` (no Actions caches in release builds); concurrency per tag; idempotent reruns (`gh release view` → upload `--clobber`) |
 | **auto-mobile** `live-idle-release.yml` | cron, nightly, plus dispatch | n/a: an advisory nightly check of device-session "release" windows, not a software release | n/a | one emulator | n/a | n/a | n/a | n/a | it *is* the smoke test; uploads evidence | runs only if `github.repository == 'kaeawc/auto-mobile'` (fork guard); on failure it **opens or updates one tracking issue** |
 | **android-build** `publish.yml` | `workflow_run` after "Commit" succeeds on `main` | content hashes (Artifact Swap) | n/a | one job | n/a | n/a | n/a | GitHub Packages (Maven); advances an `artifact-swap-green-main` branch forward only | n/a | **publishes only the exact `head_sha` that CI validated**; serialized concurrency; unpinned actions |
-| **kaeawc/homebrew-tap** (GitHub; local `~/kaeawc/homebrew` is an empty directory) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | `Formula/auto-mobile.rb` (npm tarball, `livecheck`), `Casks/krit.rb` (prebuilt darwin and linux, arm and intel). Release scripts clone with a PAT and push straight to `main` with the message `<name> <tag>`, no-op if unchanged. `formula-audit.yml` runs `brew style` / `audit --strict --online` / `install` / `test` on `Formula/**` but **hard-codes `auto-mobile`** | `brew test` in the tap | n/a |
-| **rust-build today** | CI on push/PR; `desktop.yml` on path changes | `workspace.package.version = "0.1.0"`; `desktop/Cargo.toml` has its own literal `0.1.0` | none; no tags yet | CI `build` job: `cargo build --release -p rb` on ubuntu only, uploaded as `rb-linux-x86_64`; desktop builds on macOS only | n/a | n/a | n/a | n/a | n/a | everything SHA-pinned; `persist-credentials: false`; read-only token; **tags are immutable**; Actions allow-list is GitHub-owned plus `Swatinem/rust-cache` and `taiki-e/install-action`; Dependabot updates the pins |
+| **tinkworks/homebrew-tap** (GitHub; local `~/kaeawc/homebrew` is an empty directory) | n/a | n/a | n/a | n/a | n/a | n/a | n/a | `Formula/auto-mobile.rb` (npm tarball, `livecheck`), `Casks/krit.rb` (prebuilt darwin and linux, arm and intel). Release scripts clone with a PAT and push straight to `main` with the message `<name> <tag>`, no-op if unchanged. `formula-audit.yml` runs `brew style` / `audit --strict --online` / `install` / `test` on `Formula/**` but **hard-codes `auto-mobile`** | `brew test` in the tap | n/a |
+| **reseetz today** | CI on push/PR; `desktop.yml` on path changes | `workspace.package.version = "0.1.0"`; `desktop/Cargo.toml` has its own literal `0.1.0` | none; no tags yet | CI `build` job: `cargo build --release -p reseetz` on ubuntu only, uploaded as `reseetz-linux-x86_64`; desktop builds on macOS only | n/a | n/a | n/a | n/a | n/a | everything SHA-pinned; `persist-credentials: false`; read-only token; **tags are immutable**; Actions allow-list is GitHub-owned plus `Swatinem/rust-cache` and `taiki-e/install-action`; Dependabot updates the pins |
 
 ### Conventions to keep
 
@@ -67,7 +67,7 @@ cross-compiling.
    `--skip=publish`es it).
 6. **`actions/attest-build-provenance`** on the release files (krit), and **SBOMs per archive**
    (krit via syft).
-7. **Homebrew through `kaeawc/homebrew-tap`**, rendered from the checksum file, pushed with
+7. **Homebrew through `tinkworks/homebrew-tap`**, rendered from the checksum file, pushed with
    `HOMEBREW_TAP_TOKEN`, stable tags only, in a **separate terminal job** so a tap failure
    doesn't block the release (auto-mobile), with `REQUIRE_TOKEN=1` (auto-mobile).
 8. **Secrets live in a protected `release` environment**, signing jobs restore no caches and
@@ -83,19 +83,19 @@ cross-compiling.
 ### Conventions to avoid for this repo
 
 - auto-mobile's prepare-release (staging refs, promote-and-tag, cross-workflow dispatch) solves
-  problems rust-build doesn't have: many versioned files, many artifact kinds, PR-protected
+  problems reseetz doesn't have: many versioned files, many artifact kinds, PR-protected
   `main`. Here the owner pushes to `main` directly and has two version strings.
 - krit's nightly tags (`v0.3.0-nightly.YYYYMMDD`) need a PAT to trigger the release and fill the
-  Releases page. rust-build's tags are immutable, so a rolling `nightly` tag isn't possible
+  Releases page. reseetz's tags are immutable, so a rolling `nightly` tag isn't possible
   either. Nightlies should be Actions artifacts instead (§2.8).
 - GPG (krit) and the custom Ed25519 manifest (spectra) both need long-lived keys and a
   third-party action or custom tool. GitHub artifact attestations (keyless Sigstore, verified with
   `gh attestation verify`) cover the same need with no key to manage and no new action.
-- `--generate-notes` (all of them) lists *merged PRs*. rust-build commits straight to `main`, so
+- `--generate-notes` (all of them) lists *merged PRs*. reseetz commits straight to `main`, so
   generated notes would be almost empty apart from Dependabot. Build the notes from `git log`
   between tags instead (§2.9).
 - Unpinned actions and `softprops/action-gh-release` (pyhotlint), and `docker/*` actions
-  (auto-mobile). rust-build's settings would reject them.
+  (auto-mobile). reseetz's settings would reject them.
 
 ---
 
@@ -196,17 +196,17 @@ Archive layout follows the ripgrep and cargo-binstall convention, and the owner'
 "one top-level directory" convention from spectra and pyhotlint:
 
 ```
-rb-0.2.0-aarch64-apple-darwin.tar.gz
-└── rb-0.2.0-aarch64-apple-darwin/
-    ├── rb            (rb.exe on Windows)
+reseetz-0.2.0-aarch64-apple-darwin.tar.gz
+└── reseetz-0.2.0-aarch64-apple-darwin/
+    ├── reseetz            (reseetz.exe on Windows)
     ├── README.md
     └── LICENSE
-rb-0.2.0-aarch64-apple-darwin.cdx.json   (CycloneDX SBOM for that target)
+reseetz-0.2.0-aarch64-apple-darwin.cdx.json   (CycloneDX SBOM for that target)
 ```
 
 The `<name>-<version>-<target>` pattern is one that cargo-binstall's default URL templates try,
-so `cargo binstall --git https://github.com/tinkworks/rust-build rb` can find the archives. This is
-untested, because `publish = false` keeps rb off crates.io.
+so `cargo binstall --git https://github.com/tinkworks/reseetz reseetz` can find the archives. This is
+untested, because `publish = false` keeps reseetz off crates.io.
 
 ### 2.5 Checksums and attestations
 
@@ -217,12 +217,12 @@ untested, because `publish = false` keeps rb off crates.io.
 - **Build provenance**: `actions/attest` with `subject-checksums: dist/SHA256SUMS` makes one SLSA
   provenance attestation covering every file. It runs in the `release` job *before* the release
   is published, then checks itself with `gh attestation verify`. Users run
-  `gh attestation verify rb-0.2.0-x86_64-unknown-linux-gnu.tar.gz -R tinkworks/rust-build`.
+  `gh attestation verify reseetz-0.2.0-x86_64-unknown-linux-gnu.tar.gz -R tinkworks/reseetz`.
 - **SBOM**: `cargo cyclonedx --target <triple>` (installed with `taiki-e/install-action`, which has
   a `cargo-cyclonedx` manifest) runs in each build job, so the SBOM lists exactly that target's
   dependency graph. The SBOMs ship as release assets and get an `actions/attest` SBOM
   attestation per archive (`sbom-path`), in a small matrix job after the release. The repo's
-  GitHub dependency-graph SBOM (`gh api repos/tinkworks/rust-build/dependency-graph/sbom`) works as
+  GitHub dependency-graph SBOM (`gh api repos/tinkworks/reseetz/dependency-graph/sbom`) works as
   a fallback that needs no install, but it covers the whole repo, including dev-deps and
   desktop.
 - `actions/attest-build-provenance` and `actions/attest-sbom` are now thin wrappers, and
@@ -235,7 +235,7 @@ untested, because `publish = false` keeps rb off crates.io.
 
 ### 2.6 GHCR image
 
-- Image: `ghcr.io/tinkworks/rust-build`. Tags: `X.Y.Z` always; `X.Y` and `latest` for stable tags
+- Image: `ghcr.io/tinkworks/reseetz`. Tags: `X.Y.Z` always; `X.Y` and `latest` for stable tags
   only.
 - **Native per-arch builds** on `ubuntu-24.04` (amd64) and `ubuntu-24.04-arm` (arm64) from the
   unchanged `ci/Dockerfile` (`rust:1.99.1-slim-bookworm` → `distroless/cc-debian12:nonroot`).
@@ -251,7 +251,7 @@ untested, because `publish = false` keeps rb off crates.io.
   `index:org.opencontainers.image.*` annotations. GHCR reads `source` to link the package to the
   repo and shows `description`. It then attests the index digest with
   `actions/attest` (`push-to-registry: true`) and verifies with
-  `gh attestation verify oci://ghcr.io/tinkworks/rust-build:X.Y.Z -R tinkworks/rust-build`.
+  `gh attestation verify oci://ghcr.io/tinkworks/reseetz:X.Y.Z -R tinkworks/reseetz`.
 - The image binary is built from source by the Dockerfile rather than copied from the release
   archive. That keeps the glibc match between builder and runtime (bookworm → debian12) and
   needs no Dockerfile change. Both come from the same tagged tree with `--locked`.
@@ -260,23 +260,23 @@ untested, because `publish = false` keeps rb off crates.io.
 
 ### 2.7 Homebrew
 
-- **Formula** `Formula/rust-build.rb` in `kaeawc/homebrew-tap`, installing `bin/rb` from the
+- **Formula** `Formula/reseetz.rb` in `tinkworks/homebrew-tap`, installing `bin/reseetz` from the
   prebuilt archives: on_macos arm/intel, and on_linux arm/intel using the **gnu** builds. It
-  includes `livecheck :github_latest` and `test do assert_match "rb #{version}", ...`. A formula
+  includes `livecheck :github_latest` and `test do assert_match "reseetz #{version}", ...`. A formula
   rather than krit's cask, because it's a CLI, the tap's `formula-audit.yml` already runs
   `brew audit`/`install`/`test` on `Formula/**`, and casks are for apps. The desktop app could
-  be `Casks/rust-build-desktop.rb` later, but only once it's notarized.
+  be `Casks/reseetz-desktop.rb` later, but only once it's notarized.
 - Rendered by `scripts/release/update-brew-formula.sh` (§6.5) from `SHA256SUMS`. It clones the
   tap with `HOMEBREW_TAP_TOKEN` (a fine-grained PAT with Contents: write on `homebrew-tap`, stored
-  in the `release` environment), commits `rust-build vX.Y.Z` and pushes. It does nothing if
+  in the `release` environment), commits `reseetz vX.Y.Z` and pushes. It does nothing if
   unchanged, and `REQUIRE_TOKEN=1` fails loudly when the token is missing. This is krit's script
   with auto-mobile's guard.
 - Stable tags only. It can be turned off with the repo variable `HOMEBREW_TAP=false`.
 - Tap follow-up (in the tap repo): `formula-audit.yml` hard-codes `auto-mobile`. Make it iterate
-  over the changed `Formula/*.rb`, or add `rust-build`. That workflow also uses
+  over the changed `Formula/*.rb`, or add `reseetz`. That workflow also uses
   `Homebrew/actions/setup-homebrew@master` unpinned, which the tap's settings allow but
-  rust-build's wouldn't.
-- Users install with `brew install kaeawc/tap/rust-build`, which puts `rb` on PATH.
+  reseetz's wouldn't.
+- Users install with `brew install tinkworks/tap/reseetz`, which puts `reseetz` on PATH.
 
 ### 2.8 Desktop app: release and nightly
 
@@ -284,9 +284,9 @@ untested, because `publish = false` keeps rb off crates.io.
 | --- | --- | --- |
 | Targets | `aarch64-apple-darwin` (`macos-15`), `x86_64-unknown-linux-gnu` (`ubuntu-22.04`), `x86_64-pc-windows-msvc` (`windows-2025`) | same |
 | Build | `cd desktop && cargo build --locked --release --target <t>`, with `CARGO_NET_GIT_FETCH_WITH_CLI=true` and no cache | same |
-| macOS | `rust-build.app` (minimal `Info.plist`, bundle id `com.kaeawc.rust-build.desktop`) **ad-hoc signed**, zipped with `ditto` → `rb-desktop-<label>-aarch64-apple-darwin.zip` | same |
-| Linux | `rb-desktop-<label>-x86_64-unknown-linux-gnu.tar.gz`. The README notes the runtime deps: `libxkbcommon-x11-0`, `libwayland-client0`, a Vulkan driver | same |
-| Windows | `rb-desktop-<label>-x86_64-pc-windows-msvc.zip` | same |
+| macOS | `reseetz.app` (minimal `Info.plist`, bundle id `com.tinkworks.reseetz.desktop`) **ad-hoc signed**, zipped with `ditto` → `reseetz-desktop-<label>-aarch64-apple-darwin.zip` | same |
+| Linux | `reseetz-desktop-<label>-x86_64-unknown-linux-gnu.tar.gz`. The README notes the runtime deps: `libxkbcommon-x11-0`, `libwayland-client0`, a Vulkan driver | same |
+| Windows | `reseetz-desktop-<label>-x86_64-pc-windows-msvc.zip` | same |
 | Where | GitHub release assets, in `SHA256SUMS`, with provenance attestation | Actions artifacts `desktop-<target>`, 14-day retention |
 | Gate | blocks the release, all or nothing. The repo variable `RELEASE_DESKTOP=false` drops the desktop jobs, and the release still runs | failure opens a tracking issue |
 
@@ -294,10 +294,10 @@ Desktop shares the CLI version and tag for now. If it ever needs its own cadence
 separate tag namespace (`desktop-vX.Y.Z`) with a separate workflow.
 
 **Signing, phase 2** (not in the draft YAML): an unsigned or ad-hoc signed `.app` gets
-quarantined by Gatekeeper, so users need `xattr -dr com.apple.quarantine rust-build.app`. To
+quarantined by Gatekeeper, so users need `xattr -dr com.apple.quarantine reseetz.app`. To
 fix that, add a `sign-macos` job in the `release` environment between `build-*` and `checksums`.
 It would import a Developer ID `.p12` into a temporary keychain, run
-`codesign --options runtime --timestamp` on `rb` (both darwin archives) and the `.app`, notarize
+`codesign --options runtime --timestamp` on `reseetz` (both darwin archives) and the `.app`, notarize
 with `xcrun notarytool submit --key <ASC API key> --wait`, `stapler staple` the `.app`, then
 repackage and re-upload with `overwrite: true`. This is spectra's `CODESIGN_ID` and
 `notarize-archives.sh`, or auto-mobile's notarytool flow. Gate it with
@@ -326,10 +326,10 @@ Small desktop fixes before the first release:
 
 | Artifact | Runner | Checks |
 | --- | --- | --- |
-| each CLI archive | its own OS and arch, on a clean runner that downloads only `release-dist` | its `SHA256SUMS` line verifies; it extracts; `rb --version` prints `rb <Cargo version>`; `rb serve` on a random port; `rb get /healthz` and `rb get -i /api/info`; `rb loadgen -c 4 -d 2s`; `rb serve --self-signed` plus `rb get -k -i` shows `HTTP/2.0` (ALPN); `rb cert --out` writes `cert.pem` |
+| each CLI archive | its own OS and arch, on a clean runner that downloads only `release-dist` | its `SHA256SUMS` line verifies; it extracts; `reseetz --version` prints `reseetz <Cargo version>`; `reseetz serve` on a random port; `reseetz get /healthz` and `reseetz get -i /api/info`; `reseetz loadgen -c 4 -d 2s`; `reseetz serve --self-signed` plus `reseetz get -k -i` shows `HTTP/2.0` (ALPN); `reseetz cert --out` writes `cert.pem` |
 | musl archives | same, **inside `alpine`** | the same script under Alpine's busybox userland, which proves the binary is static |
 | `x86_64-apple-darwin` | `macos-15-intel` | real Intel, not Rosetta |
-| image (per arch) | the arch's own runner, pulled by digest | `--entrypoint /rb … --version`; `docker run -p` then `curl /healthz` and `/readyz`; `Config.User` is non-root |
+| image (per arch) | the arch's own runner, pulled by digest | `--entrypoint /reseetz … --version`; `docker run -p` then `curl /healthz` and `/readyz`; `Config.User` is non-root |
 | desktop (per OS) | its OS; Linux under `xvfb-run` with lavapipe | its checksum line verifies; it extracts; it launches with `RUNE_READY_DIR` and must write its ready receipt (`{"pid":…,"ready_ms":…}`) within 60 s. Windows starts with `continue-on-error` until it has been seen to pass on hosted runners |
 
 ### 2.11 Hardening
@@ -362,8 +362,8 @@ needed.**
 
 | Action | Pin | Status |
 | --- | --- | --- |
-| `actions/checkout` | `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1) | already used in rust-build |
-| `actions/upload-artifact` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2) | already used in rust-build |
+| `actions/checkout` | `3d3c42e5aac5ba805825da76410c181273ba90b1` (v7.0.1) | already used in reseetz |
+| `actions/upload-artifact` | `cf430e030ddbb5b0abf93d22962f4752f3646cd9` (v7.0.2) | already used in reseetz |
 | `actions/download-artifact` | `9000827ccba6bdab643e8b6fd33ac0654aef8333` (v8.0.2) | new to this repo; GitHub-owned. Same pin as spectra; latest release, SHA checked against the tag |
 | `actions/attest` | `1e69f48acb82d1966a394da916b4c1698aa569d6` (v4.2.2) | new to this repo; GitHub-owned. Latest release, SHA checked. Replaces `attest-build-provenance` (krit pins `4d101475d8b20a2381f78447822ac1eab6504dd8`, v4.2.2, now a wrapper) and `attest-sbom` (deprecated; v4.1.0 is `c604332985a26aa8cf1bdc465b92731239ec6b9e`) |
 | `taiki-e/install-action` | `25f51f6b1bf4e18876107cece836f4f77ac17c8c` (v2.90.7) | already allowed and used; installs `cargo-cyclonedx` (manifest present at this SHA) |
@@ -398,7 +398,7 @@ Before the first tag:
    - **Windows `rust-lld` plus `+crt-static`.** Fallback:
      `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=link.exe` for the release only.
    - **`cargo cyclonedx` output path and name** with `--override-filename`. The draft expects
-     `apps/rb/sbom.json`; adjust after the first run.
+     `apps/reseetz/sbom.json`; adjust after the first run.
    - **Runner labels.** `ubuntu-22.04-arm` and `macos-15-intel` need to exist and be
      public-repo-free. `macos-15-intel` is the last Intel image; when it goes away, smoke
      x86_64-darwin under Rosetta on `macos-15`, or drop it. Docker also needs to be present on
@@ -420,7 +420,7 @@ Open questions:
   build use a faster allocator would mean a new dependency, so it would go through
   `[workspace.dependencies]` and `deny`.
 - Should the Docker image ship the attested release binary instead of rebuilding it? That would
-  need a second Dockerfile stage that copies `rb` from the build context, and the gnu build's
+  need a second Dockerfile stage that copies `reseetz` from the build context, and the gnu build's
   glibc would have to stay at or below Debian 12's (2.36). The 22.04 build (2.35) meets that.
 - Required reviewer on the `release` environment: a small cost, and a last check that the
   immutable tag points at the right commit before anything goes public.
@@ -457,7 +457,7 @@ env:
   CARGO_NET_RETRY: 10
   RUSTUP_MAX_RETRIES: 10
   RUST_BACKTRACE: short
-  IMAGE: ghcr.io/tinkworks/rust-build
+  IMAGE: ghcr.io/tinkworks/reseetz
 
 # No Actions caches anywhere in this workflow: release builds start from scratch with --locked.
 
@@ -570,7 +570,7 @@ jobs:
           echo "::error::CI did not finish on $SHA within 20 minutes"; exit 1
 
   build-cli:
-    name: build rb (${{ matrix.target }})
+    name: build reseetz (${{ matrix.target }})
     needs: verify
     if: needs.verify.outputs.build == 'true'
     runs-on: ${{ matrix.os }}
@@ -609,7 +609,7 @@ jobs:
           # Static CRT: no VC++ redistributable needed on the user's machine.
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: cargo build --locked --profile dist -p rb --target "$TARGET"
+        run: cargo build --locked --profile dist -p reseetz --target "$TARGET"
       - uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
         with:
           tool: cargo-cyclonedx
@@ -619,7 +619,7 @@ jobs:
           cargo cyclonedx --format json --target "$TARGET" --override-filename sbom -q
           mkdir -p dist
           # TODO(first run): confirm cargo-cyclonedx 0.5's output path/extension.
-          cp apps/rb/sbom.json "dist/rb-${LABEL}-${TARGET}.cdx.json"
+          cp apps/reseetz/sbom.json "dist/reseetz-${LABEL}-${TARGET}.cdx.json"
       - name: Package
         run: bash scripts/release/package-cli.sh "$LABEL" "$TARGET"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -706,7 +706,7 @@ jobs:
           retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
 
   smoke-cli:
-    name: smoke rb (${{ matrix.target }})
+    name: smoke reseetz (${{ matrix.target }})
     needs: [verify, checksums]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
@@ -812,7 +812,7 @@ jobs:
           persist-credentials: false
       # docker-container driver: needed for attestations and push-by-digest.
       - name: Set up buildx
-        run: docker buildx create --name rb --driver docker-container --bootstrap --use
+        run: docker buildx create --name reseetz --driver docker-container --bootstrap --use
       - name: Log in to GHCR
         if: env.PUBLISH == 'true'
         env:
@@ -837,8 +837,8 @@ jobs:
             ref="${IMAGE}@${digest}"
             docker pull "$ref"
           else
-            docker buildx build "${args[@]}" --load --tag rb:smoke .
-            digest=""; ref="rb:smoke"
+            docker buildx build "${args[@]}" --load --tag reseetz:smoke .
+            digest=""; ref="reseetz:smoke"
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
@@ -847,8 +847,8 @@ jobs:
           REF: ${{ steps.build.outputs.ref }}
         run: |
           set -euo pipefail
-          got=$(docker run --rm --entrypoint /rb "$REF" --version)
-          [[ "$got" == "rb $VERSION" ]] || { echo "::error::image reports '$got'"; exit 1; }
+          got=$(docker run --rm --entrypoint /reseetz "$REF" --version)
+          [[ "$got" == "reseetz $VERSION" ]] || { echo "::error::image reports '$got'"; exit 1; }
           user=$(docker image inspect "$REF" --format '{{.Config.User}}')
           [[ -n "$user" && "$user" != "root" && "$user" != "0" ]] || { echo "::error::image runs as root"; exit 1; }
           cid=$(docker run -d -p 127.0.0.1:18080:8080 "$REF")
@@ -908,11 +908,11 @@ jobs:
             if [[ "$is_draft" == "false" ]]; then echo "$TAG is already published"; exit 0; fi
             gh release upload "$TAG" dist/* --clobber
           else
-            args=(--draft --verify-tag --title "rust-build $TAG" --notes-file "$RUNNER_TEMP/notes.md")
+            args=(--draft --verify-tag --title "reseetz $TAG" --notes-file "$RUNNER_TEMP/notes.md")
             [[ "$PRERELEASE" == "true" ]] && args+=(--prerelease)
             gh release create "$TAG" "${args[@]}" dist/*
           fi
-          gh attestation verify "dist/rb-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" -R "$GH_REPO"
+          gh attestation verify "dist/reseetz-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" -R "$GH_REPO"
           latest=--latest
           [[ "$PRERELEASE" == "true" ]] && latest=--latest=false
           gh release edit "$TAG" --draft=false "$latest"
@@ -946,8 +946,8 @@ jobs:
           path: dist
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/rb-${{ needs.verify.outputs.version }}-${{ matrix.target }}.${{ matrix.ext }}
-          sbom-path: dist/rb-${{ needs.verify.outputs.version }}-${{ matrix.target }}.cdx.json
+          subject-path: dist/reseetz-${{ needs.verify.outputs.version }}-${{ matrix.target }}.${{ matrix.ext }}
+          sbom-path: dist/reseetz-${{ needs.verify.outputs.version }}-${{ matrix.target }}.cdx.json
 
   # Tags the per-arch digests as one index only after the GitHub release exists.
   ghcr:
@@ -984,7 +984,7 @@ jobs:
           for f in digests/*; do sources+=("$IMAGE@$(cat "$f")"); done
           docker buildx imagetools create "${tags[@]}" \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --annotation "index:org.opencontainers.image.description=rust-build server (rb serve): HTTP/1.1 + HTTP/2, TLS, WebSockets" \
+            --annotation "index:org.opencontainers.image.description=reseetz server (reseetz serve): HTTP/1.1 + HTTP/2, TLS, WebSockets" \
             --annotation "index:org.opencontainers.image.version=${VERSION}" \
             --annotation "index:org.opencontainers.image.revision=${SHA}" \
             --annotation "index:org.opencontainers.image.licenses=MIT" \
@@ -1014,7 +1014,7 @@ jobs:
         with:
           name: release-dist
           path: dist
-      - name: Update kaeawc/homebrew-tap
+      - name: Update tinkworks/homebrew-tap
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ needs.verify.outputs.tag }}
@@ -1082,7 +1082,7 @@ cargo c && cargo lint && cargo t
 (cd desktop && cargo check --locked)
 
 git commit -qam "Release v$new"
-git tag -a "v$new" -m "rust-build v$new"
+git tag -a "v$new" -m "reseetz v$new"
 if [[ "$push" == "--push" ]]; then
   git push --atomic origin main "v$new"
 else
@@ -1094,11 +1094,11 @@ fi
 
 ```bash
 #!/usr/bin/env bash
-# package-cli.sh <label> <target>: target/<target>/dist/rb → dist/rb-<label>-<target>.{tar.gz,zip}
+# package-cli.sh <label> <target>: target/<target>/dist/reseetz → dist/reseetz-<label>-<target>.{tar.gz,zip}
 set -euo pipefail
 label="$1" target="$2"
-name="rb-${label}-${target}"
-exe=rb; [[ "$target" == *windows* ]] && exe=rb.exe
+name="reseetz-${label}-${target}"
+exe=reseetz; [[ "$target" == *windows* ]] && exe=reseetz.exe
 stage="dist/stage/$name"
 rm -rf dist/stage && mkdir -p "$stage"
 cp "target/$target/dist/$exe" README.md LICENSE "$stage/"
@@ -1116,24 +1116,24 @@ cd .. && rm -rf stage
 # package-desktop.sh <label> <version> <target>: Rune app → macOS .app zip / Linux tar.gz / Windows zip
 set -euo pipefail
 label="$1" version="$2" target="$3"
-name="rb-desktop-${label}-${target}"
-bin="desktop/target/$target/release/rb-desktop"
+name="reseetz-desktop-${label}-${target}"
+bin="desktop/target/$target/release/reseetz-desktop"
 stage="dist/stage/$name"
 rm -rf dist/stage && mkdir -p "$stage"
 cp README.md LICENSE "$stage/"
 case "$target" in
   *apple-darwin)
-    app="$stage/rust-build.app"
+    app="$stage/reseetz.app"
     mkdir -p "$app/Contents/MacOS"
-    cp "$bin" "$app/Contents/MacOS/rb-desktop"
+    cp "$bin" "$app/Contents/MacOS/reseetz-desktop"
     short="${version%%-*}"
     cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-  <key>CFBundleExecutable</key><string>rb-desktop</string>
-  <key>CFBundleIdentifier</key><string>com.kaeawc.rust-build.desktop</string>
-  <key>CFBundleName</key><string>rust-build</string>
+  <key>CFBundleExecutable</key><string>reseetz-desktop</string>
+  <key>CFBundleIdentifier</key><string>com.tinkworks.reseetz.desktop</string>
+  <key>CFBundleName</key><string>reseetz</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${short}</string>
   <key>CFBundleVersion</key><string>${short}</string>
@@ -1160,14 +1160,14 @@ rm -rf dist/stage
 
 ```bash
 #!/usr/bin/env bash
-# smoke-cli.sh <dist> <label> <version> <target>: verify, extract and exercise one rb archive.
+# smoke-cli.sh <dist> <label> <version> <target>: verify, extract and exercise one reseetz archive.
 # Runs under bash on Linux, macOS, Windows (Git Bash) and Alpine.
 set -euo pipefail
 dist="$1" label="$2" version="$3" target="$4"
-name="rb-${label}-${target}"
+name="reseetz-${label}-${target}"
 case "$target" in
-  *windows*) archive="$name.zip" exe=rb.exe ;;
-  *) archive="$name.tar.gz" exe=rb ;;
+  *windows*) archive="$name.zip" exe=reseetz.exe ;;
+  *) archive="$name.tar.gz" exe=reseetz ;;
 esac
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 (cd "$dist" && grep "  ${archive}\$" SHA256SUMS | sum -c -)
@@ -1177,10 +1177,10 @@ case "$archive" in
   *.zip) 7z x -bso0 -o"$work" "$dist/$archive" ;;
   *) tar -xzf "$dist/$archive" -C "$work" ;;
 esac
-rb="$work/$name/$exe"
+reseetz="$work/$name/$exe"
 
 got="$("$rb" --version | tr -d '\r')"
-[[ "$got" == "rb $version" ]] || { echo "rb --version printed '$got', expected 'rb $version'" >&2; exit 1; }
+[[ "$got" == "reseetz $version" ]] || { echo "reseetz --version printed '$got', expected 'reseetz $version'" >&2; exit 1; }
 
 port=$((20000 + RANDOM % 20000)); tls=$((port + 1))
 pids=()
@@ -1210,20 +1210,20 @@ echo "smoke OK: $archive"
 # receipt ($RUNE_READY_DIR/<bundle id or exe name>.<pid>, written after the first on_ready).
 set -euo pipefail
 dist="$1" label="$2" target="$3"
-name="rb-desktop-${label}-${target}"
+name="reseetz-desktop-${label}-${target}"
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 work="$(mktemp -d)"
 launch=()
 case "$target" in
   *apple-darwin)
     archive="$name.zip"; ditto -x -k "$dist/$archive" "$work"
-    exe="$work/$name/rust-build.app/Contents/MacOS/rb-desktop" ;;
+    exe="$work/$name/reseetz.app/Contents/MacOS/reseetz-desktop" ;;
   *windows*)
     archive="$name.zip"; 7z x -bso0 -o"$work" "$dist/$archive"
-    exe="$work/$name/rb-desktop.exe" ;;
+    exe="$work/$name/reseetz-desktop.exe" ;;
   *)
     archive="$name.tar.gz"; tar -xzf "$dist/$archive" -C "$work"
-    exe="$work/$name/rb-desktop"
+    exe="$work/$name/reseetz-desktop"
     launch=(xvfb-run -a)
     VK_ICD_FILENAMES="$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)"; export VK_ICD_FILENAMES ;;
 esac
@@ -1249,7 +1249,7 @@ echo "no ready receipt within 60 s" >&2; exit 1
 #!/usr/bin/env bash
 # notes.sh <tag>: release notes = CHANGELOG section (if any) + commits since the previous tag + install/verify.
 set -euo pipefail
-tag="$1" version="${1#v}" repo="${GITHUB_REPOSITORY:-tinkworks/rust-build}"
+tag="$1" version="${1#v}" repo="${GITHUB_REPOSITORY:-tinkworks/reseetz}"
 prev="$(git describe --tags --abbrev=0 --match 'v*' "${tag}^" 2>/dev/null || true)"
 url="https://github.com/${repo}/releases/download/${tag}"
 if [[ -f CHANGELOG.md ]]; then
@@ -1263,21 +1263,21 @@ cat <<EOF
 ## Install
 
 \`\`\`sh
-brew install kaeawc/tap/rust-build                     # macOS / Linux (stable releases)
+brew install tinkworks/tap/reseetz                     # macOS / Linux (stable releases)
 docker pull ghcr.io/${repo}:${version}
-curl -LO ${url}/rb-${version}-x86_64-unknown-linux-gnu.tar.gz   # or -musl, -aarch64-*, -apple-darwin, .zip on Windows
+curl -LO ${url}/reseetz-${version}-x86_64-unknown-linux-gnu.tar.gz   # or -musl, -aarch64-*, -apple-darwin, .zip on Windows
 \`\`\`
 
 ## Verify
 
 \`\`\`sh
 curl -LO ${url}/SHA256SUMS && sha256sum -c --ignore-missing SHA256SUMS
-gh attestation verify rb-${version}-x86_64-unknown-linux-gnu.tar.gz -R ${repo}
+gh attestation verify reseetz-${version}-x86_64-unknown-linux-gnu.tar.gz -R ${repo}
 gh attestation verify oci://ghcr.io/${repo}:${version} -R ${repo}
 \`\`\`
 
-The desktop app (\`rb-desktop-*\`) is ad-hoc signed on macOS: after unzipping, run
-\`xattr -dr com.apple.quarantine rust-build.app\`. On Linux it needs \`libxkbcommon-x11-0\`,
+The desktop app (\`reseetz-desktop-*\`) is ad-hoc signed on macOS: after unzipping, run
+\`xattr -dr com.apple.quarantine reseetz.app\`. On Linux it needs \`libxkbcommon-x11-0\`,
 \`libwayland-client0\` and a Vulkan driver. musl builds are static but use musl's slower allocator;
 prefer the gnu builds for \`loadgen\` and \`serve\` under load.
 EOF
@@ -1287,7 +1287,7 @@ EOF
 
 ```bash
 #!/usr/bin/env bash
-# Render Formula/rust-build.rb from dist/SHA256SUMS and push it to kaeawc/homebrew-tap.
+# Render Formula/reseetz.rb from dist/SHA256SUMS and push it to tinkworks/homebrew-tap.
 # Env: TAG (vX.Y.Z), REPO (owner/name), GH_TOKEN (PAT, Contents:write on homebrew-tap),
 #      REQUIRE_TOKEN=1 to fail instead of skipping when GH_TOKEN is empty, RENDER_ONLY=1 for tests.
 set -euo pipefail
@@ -1299,8 +1299,8 @@ fi
 version="${TAG#v}"
 url="https://github.com/${REPO}/releases/download/${TAG}"
 sha_for() {
-  local s; s=$(awk -v f="rb-${version}-$1.tar.gz" '$2 == f {print $1}' dist/SHA256SUMS)
-  [[ -n "$s" ]] || { echo "no checksum for rb-${version}-$1.tar.gz" >&2; exit 1; }
+  local s; s=$(awk -v f="reseetz-${version}-$1.tar.gz" '$2 == f {print $1}' dist/SHA256SUMS)
+  [[ -n "$s" ]] || { echo "no checksum for reseetz-${version}-$1.tar.gz" >&2; exit 1; }
   printf '%s' "$s"
 }
 mac_arm=$(sha_for aarch64-apple-darwin)
@@ -1311,29 +1311,29 @@ lin_x86=$(sha_for x86_64-unknown-linux-gnu)
 render() {
 cat <<EOF
 class RustBuild < Formula
-  desc "HTTP/1.1+2 server, client, load generator and TLS tunnel (rb)"
+  desc "HTTP/1.1+2 server, client, load generator and TLS tunnel (reseetz)"
   homepage "https://github.com/${REPO}"
   version "${version}"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "${url}/rb-${version}-aarch64-apple-darwin.tar.gz"
+      url "${url}/reseetz-${version}-aarch64-apple-darwin.tar.gz"
       sha256 "${mac_arm}"
     end
     on_intel do
-      url "${url}/rb-${version}-x86_64-apple-darwin.tar.gz"
+      url "${url}/reseetz-${version}-x86_64-apple-darwin.tar.gz"
       sha256 "${mac_x86}"
     end
   end
 
   on_linux do
     on_arm do
-      url "${url}/rb-${version}-aarch64-unknown-linux-gnu.tar.gz"
+      url "${url}/reseetz-${version}-aarch64-unknown-linux-gnu.tar.gz"
       sha256 "${lin_arm}"
     end
     on_intel do
-      url "${url}/rb-${version}-x86_64-unknown-linux-gnu.tar.gz"
+      url "${url}/reseetz-${version}-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "${lin_x86}"
     end
   end
@@ -1344,27 +1344,27 @@ class RustBuild < Formula
   end
 
   def install
-    bin.install "rb"
+    bin.install "reseetz"
     doc.install "README.md"
   end
 
   test do
-    assert_match "rb #{version}", shell_output("#{bin}/rb --version")
+    assert_match "reseetz #{version}", shell_output("#{bin}/reseetz --version")
   end
 end
 EOF
 }
 
-if [[ "${RENDER_ONLY:-0}" == 1 ]]; then render > rust-build.rb; exit 0; fi
+if [[ "${RENDER_ONLY:-0}" == 1 ]]; then render > reseetz.rb; exit 0; fi
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
-git clone -q "https://x-access-token:${GH_TOKEN}@github.com/kaeawc/homebrew-tap.git" "$work"
-mkdir -p "$work/Formula"; render > "$work/Formula/rust-build.rb"
+git clone -q "https://x-access-token:${GH_TOKEN}@github.com/tinkworks/homebrew-tap.git" "$work"
+mkdir -p "$work/Formula"; render > "$work/Formula/reseetz.rb"
 cd "$work"
 git config user.name "github-actions[bot]"
 git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-git add Formula/rust-build.rb
+git add Formula/reseetz.rb
 if git diff --cached --quiet; then echo "formula unchanged"; exit 0; fi
-git commit -qm "rust-build ${TAG}"
+git commit -qm "reseetz ${TAG}"
 git push -q origin HEAD
 ```
 
@@ -1375,7 +1375,7 @@ git push -q origin HEAD
 | Option | Verdict |
 | --- | --- |
 | auto-mobile-style **prepare-release** dispatch (bump on a staging ref, build candidates, promote and tag) | Too heavy for two version strings and direct pushes. `bump.sh` plus the tag gate (on `main`, CI green on the SHA, versions match) gives the same "only publish what was verified" guarantee. |
-| **Release PR** (release-plz / release-please) | Assumes PR flow and crates.io publishing; rust-build has `publish = false` and pushes directly. |
+| **Release PR** (release-plz / release-please) | Assumes PR flow and crates.io publishing; reseetz has `publish = false` and pushes directly. |
 | **cargo-dist** | Owns its generated workflow and installs itself via `curl \| sh`. It doesn't cover the desktop workspace or the distroless image, and it differs from the owner's hand-rolled `scripts/release` style. |
 | **goreleaser** (krit) | Go-centric. Its Rust support exists but adds a tool for what about 40 lines of shell do here. |
 | **cross** / **cargo-zigbuild** | Not needed with native arm64 runners. zigbuild is the fallback if a glibc older than 2.35 becomes a requirement. |

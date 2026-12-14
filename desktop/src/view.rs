@@ -38,7 +38,7 @@ fn header(s: &State, t: Theme) -> El {
         .w_full()
         .center_y()
         .gap(12.0)
-        .child(text("rust-build").font(type_::TITLE).color(t.text))
+        .child(text("reseetz").font(type_::TITLE).color(t.text))
         .child(text(s.url.clone()).font(type_::MONO_CAPTION).color(t.text_secondary).grow(1.0).truncate())
         .child(button("refresh-button", "Refresh", Action::Refresh, false, t))
         .child(button("embedded-button", embedded, Action::ToggleEmbedded, s.embedded_running(), t))

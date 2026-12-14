@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # check-binstall.sh <dist> <label>: for every shipped target, render the `cargo binstall` templates
-# in apps/rb/Cargo.toml ([package.metadata.binstall] plus its per-target overrides) with
+# in apps/reseetz/Cargo.toml ([package.metadata.binstall] plus its per-target overrides) with
 # version=<label>, and check that dist/ holds the archive pkg-url names and that the archive holds
 # the binary at bin-dir. Catches a package-cli.sh rename that would send binstall to a 404.
 # MANIFEST and TARGETS (space-separated) override the defaults, for tests.
 set -euo pipefail
 dist="$1" label="$2"
-manifest="${MANIFEST:-apps/rb/Cargo.toml}"
+manifest="${MANIFEST:-apps/reseetz/Cargo.toml}"
 targets="${TARGETS:-x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc}"
 
 # meta <section> <key>: the string value of key in [section], empty when unset.
@@ -25,7 +25,7 @@ url_t="$(meta "$base" pkg-url)" dir_t="$(meta "$base" bin-dir)"
 render() {
   local s="$1"
   s="${s//\{ version \}/$label}" s="${s//\{ target \}/$target}"
-  s="${s//\{ bin \}/rb}" s="${s//\{ binary-ext \}/$ext}"
+  s="${s//\{ bin \}/reseetz}" s="${s//\{ binary-ext \}/$ext}"
   printf '%s' "$s"
 }
 

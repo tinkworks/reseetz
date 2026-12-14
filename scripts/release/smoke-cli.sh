@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# smoke-cli.sh <dist> <label> <version> <target>: verify, extract and exercise one rb archive.
-# Runs under bash on Linux, macOS, Windows (Git Bash) and Alpine. rb ships no sidecar files: an
+# smoke-cli.sh <dist> <label> <version> <target>: verify, extract and exercise one reseetz archive.
+# Runs under bash on Linux, macOS, Windows (Git Bash) and Alpine. reseetz ships no sidecar files: an
 # archive that gains one must add it to package-cli.sh and exercise it here.
 set -euo pipefail
 dist="$1" label="$2" version="$3" target="$4"
-name="rb-${label}-${target}"
+name="reseetz-${label}-${target}"
 case "$target" in
-  *windows*) archive="$name.zip" exe=rb.exe ;;
-  *) archive="$name.tar.gz" exe=rb ;;
+  *windows*) archive="$name.zip" exe=reseetz.exe ;;
+  *) archive="$name.tar.gz" exe=reseetz ;;
 esac
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 (cd "$dist" && grep "  ${archive}\$" SHA256SUMS | sum -c -)
@@ -17,12 +17,12 @@ case "$archive" in
   *.zip) 7z x -bso0 -o"$work" "$dist/$archive" ;;
   *) tar -xzf "$dist/$archive" -C "$work" ;;
 esac
-rb="$work/$name/$exe"
+reseetz="$work/$name/$exe"
 # Run from the unpacked archive, as a user would: nothing resolves against the source checkout.
 cd "$work"
 
 got="$("$rb" --version | tr -d '\r')"
-[[ "$got" == "rb $version" ]] || { echo "rb --version printed '$got', expected 'rb $version'" >&2; exit 1; }
+[[ "$got" == "reseetz $version" ]] || { echo "reseetz --version printed '$got', expected 'reseetz $version'" >&2; exit 1; }
 
 port=$((20000 + RANDOM % 20000)); tls=$((port + 1))
 pids=()

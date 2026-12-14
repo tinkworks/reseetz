@@ -2,8 +2,8 @@
 //! thread never awaits: calls here run on Rune's `Latest` workers (which block on this runtime)
 //! or spawn onto it.
 
-use rb_client::loadgen::{self, HttpTarget, Run};
-use rb_client::{ClientOptions, HttpClient};
+use reseetz_client::loadgen::{self, HttpTarget, Run};
+use reseetz_client::{ClientOptions, HttpClient};
 use serde::Deserialize;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -14,7 +14,7 @@ pub fn rt() -> &'static Runtime {
     RT.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("rb-desktop-io")
+            .thread_name("reseetz-desktop-io")
             .enable_all()
             .build()
             .unwrap_or_else(|e| panic!("tokio runtime: {e}"))
@@ -22,8 +22,8 @@ pub fn rt() -> &'static Runtime {
 }
 
 fn client_options() -> ClientOptions {
-    let trust = if std::env::var_os("RB_INSECURE").is_some() { rb_tls::Trust::Insecure } else { rb_tls::Trust::WebPki };
-    ClientOptions { tls: rb_tls::ClientOptions { trust, ..Default::default() }, timeout: Duration::from_secs(5), ..Default::default() }
+    let trust = if std::env::var_os("RESEETZ_INSECURE").is_some() { reseetz_tls::Trust::Insecure } else { reseetz_tls::Trust::WebPki };
+    ClientOptions { tls: reseetz_tls::ClientOptions { trust, ..Default::default() }, timeout: Duration::from_secs(5), ..Default::default() }
 }
 
 fn client() -> Result<&'static HttpClient, String> {
@@ -99,8 +99,8 @@ pub fn fetch(base: &str) -> Fetched {
 pub fn ws_ping(base: &str) -> Result<Duration, String> {
     let url = base.trim_end_matches('/').replacen("http", "ws", 1) + "/ws";
     rt().block_on(async move {
-        let mut ws = rb_client::ws::connect(&url, client_options().tls).await.map_err(|e| e.to_string())?;
-        let (_, rtt) = rb_client::ws::round_trip(&mut ws, "ping").await.map_err(|e| e.to_string())?;
+        let mut ws = reseetz_client::ws::connect(&url, client_options().tls).await.map_err(|e| e.to_string())?;
+        let (_, rtt) = reseetz_client::ws::round_trip(&mut ws, "ping").await.map_err(|e| e.to_string())?;
         let _ = ws.close(None).await;
         Ok(rtt)
     })
@@ -117,7 +117,7 @@ pub fn start_load(base: &str) -> Result<Arc<Run>, String> {
     ))
 }
 
-/// An in-process rb server on an ephemeral port; stops when dropped.
+/// An in-process reseetz server on an ephemeral port; stops when dropped.
 pub struct Embedded {
     pub url: String,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
@@ -134,10 +134,10 @@ impl Drop for Embedded {
 pub fn start_embedded() -> Result<Embedded, String> {
     let listener = rt().block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
-    let state = rb_server::AppState::new(rb_server::Config::default());
-    let app = rb_server::router(state);
+    let state = reseetz_server::AppState::new(reseetz_server::Config::default());
+    let app = reseetz_server::router(state);
     let (stop, rx) = tokio::sync::oneshot::channel::<()>();
-    rt().spawn(rb_server::serve(listener, app, rb_server::ServeOptions::default(), async {
+    rt().spawn(reseetz_server::serve(listener, app, reseetz_server::ServeOptions::default(), async {
         let _ = rx.await;
     }));
     Ok(Embedded { url: format!("http://{addr}"), stop: Some(stop) })

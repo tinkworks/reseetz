@@ -41,8 +41,8 @@ start() {
   # Backgrounded with every stream redirected, so the step ends now and the runs carry on.
   for major in "$@"; do
     launch "ci-postgres-$major" -p "54$major:5432" \
-      -e POSTGRES_USER=rb -e POSTGRES_PASSWORD=rb -e POSTGRES_DB=rb \
-      --health-cmd "pg_isready -U rb -h localhost" --health-interval 2s --health-timeout 5s --health-retries 30 \
+      -e POSTGRES_USER=reseetz -e POSTGRES_PASSWORD=reseetz -e POSTGRES_DB=reseetz \
+      --health-cmd "pg_isready -U reseetz -h localhost" --health-interval 2s --health-timeout 5s --health-retries 30 \
       "postgres:$major" </dev/null >/dev/null 2>&1 &
   done
   launch ci-valkey -p 6379:6379 \
@@ -116,7 +116,7 @@ tls() {
   for name in "${names[@]}"; do
     docker cp "$certs/." "$name:/var/lib/postgresql/tls"
     docker exec -u root "$name" sh -c 'chown -R postgres:postgres /var/lib/postgresql/tls && chmod 600 /var/lib/postgresql/tls/key.pem'
-    docker exec -u postgres "$name" psql -U rb -d rb \
+    docker exec -u postgres "$name" psql -U reseetz -d reseetz \
       -c "ALTER SYSTEM SET ssl_cert_file = '/var/lib/postgresql/tls/cert.pem'" \
       -c "ALTER SYSTEM SET ssl_key_file = '/var/lib/postgresql/tls/key.pem'" \
       -c "ALTER SYSTEM SET ssl = on" \
@@ -129,7 +129,7 @@ tls() {
 tls_on() {
   local name=$1
   for _ in $(seq 20); do
-    [[ "$(docker exec -u postgres "$name" psql -U rb -d rb -Atc 'SHOW ssl')" == on ]] && return
+    [[ "$(docker exec -u postgres "$name" psql -U reseetz -d reseetz -Atc 'SHOW ssl')" == on ]] && return
     sleep 0.5
   done
   echo "services.sh: $name did not turn ssl on" >&2

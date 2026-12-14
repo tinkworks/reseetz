@@ -71,7 +71,7 @@ test("create a user through the dialog: focus is trapped and returned, CSP holds
 // The open question from docs/research/web-frontend.md: does Radix's scroll lock need
 // `style-src 'unsafe-inline'`? Serve the page with a strict style-src and open a dialog. If this
 // starts failing (no violation), Radix stopped injecting styles: drop 'unsafe-inline' from
-// rb_web::CSP.
+// reseetz_web::CSP.
 test("Radix scroll lock needs style-src 'unsafe-inline' (strict CSP is violated)", async ({ page }) => {
 	await page.route("**/users", async (route) => {
 		const res = await route.fetch();

@@ -1,0 +1,15 @@
+load("//bazel:crate.bzl", "reseetz_library")
+
+exports_files(["Cargo.toml"])
+
+reseetz_library(
+    name = "reseetz-server",
+    deps = [
+        "//crates/reseetz-core",
+        "//crates/reseetz-db",
+        "//crates/reseetz-jobs",
+        "//crates/reseetz-telemetry",
+        "//crates/reseetz-tls",
+        "//crates/reseetz-tokens",
+    ],
+)

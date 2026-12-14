@@ -12,8 +12,8 @@
 #   --no-warm  skip `cargo fetch`, `cargo check --all-targets` and `cargo nextest run --no-run`
 #   --desktop  also install the desktop app's system libraries (Rune on Linux) strip:desktop
 #
-# On a small VM (scripts/low-disk.sh: RB_LOW_DISK=1, or under 20 GB free or 8 GB of RAM) it
-# switches on low-disk mode: it exports RB_LOW_DISK=1 from ~/.profile and ~/.bashrc, writes the
+# On a small VM (scripts/low-disk.sh: RESEETZ_LOW_DISK=1, or under 20 GB free or 8 GB of RAM) it
+# switches on low-disk mode: it exports RESEETZ_LOW_DISK=1 from ~/.profile and ~/.bashrc, writes the
 # mode's settings to $CARGO_HOME/config.toml so every later cargo command builds without
 # incremental output or debuginfo, and prunes target/ before warming the caches.
 #
@@ -156,14 +156,14 @@ low_disk() {
   lowdisk=$(scripts/low-disk.sh env) || return 1
   eval "$lowdisk"
   for f in "$HOME/.profile" "$HOME/.bashrc"; do
-    grep -qx 'export RB_LOW_DISK=1' "$f" 2>/dev/null || echo 'export RB_LOW_DISK=1' >>"$f" || return 1
+    grep -qx 'export RESEETZ_LOW_DISK=1' "$f" 2>/dev/null || echo 'export RESEETZ_LOW_DISK=1' >>"$f" || return 1
   done
   local marker="# Written by scripts/cloud-env-setup.sh: low-disk mode (scripts/low-disk.sh)."
   if [[ ! -e $config || $(head -1 "$config") == "$marker" ]]; then
     { echo "$marker"; scripts/low-disk.sh cargo-config; } >"$config" || return 1
     echo "low-disk settings in $config"
   else
-    # Not ours: don't merge into someone's config. RB_LOW_DISK=1 still applies to scripts/check.sh.
+    # Not ours: don't merge into someone's config. RESEETZ_LOW_DISK=1 still applies to scripts/check.sh.
     echo "$config exists; add these to it yourself:" >&2
     scripts/low-disk.sh cargo-config >&2
   fi

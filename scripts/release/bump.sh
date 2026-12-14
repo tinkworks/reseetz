@@ -26,7 +26,7 @@ cargo c && cargo lint && cargo t
 (cd desktop && cargo check --locked) # strip:desktop
 
 git commit -qam "Release v$new"
-git tag -a "v$new" -m "rust-build v$new"
+git tag -a "v$new" -m "reseetz v$new"
 if [[ "$push" == "--push" ]]; then
   git push --atomic origin main "v$new"
 else

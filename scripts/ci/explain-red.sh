@@ -366,7 +366,7 @@ check_at() {
 culprit="" how=""
 # "<sha> <path>:<line>" for each place in the repository the failure points at: the commit that
 # last changed that line, at the red commit. Paths are trimmed from the left until one is tracked
-# (a runner's absolute path, apps/rb/../../apps/rb/tests/e2e.rs).
+# (a runner's absolute path, apps/reseetz/../../apps/reseetz/tests/e2e.rs).
 grep -oE '[A-Za-z0-9_./-]+\.[A-Za-z]+:[0-9]+' "$work/key.log" | LC_ALL=C sort -u | head -n 50 |
   while IFS=: read -r p l; do
     while [[ -n "$p" ]] && ! git cat-file -e "$red:$p" 2>/dev/null; do

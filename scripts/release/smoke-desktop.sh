@@ -3,20 +3,20 @@
 # receipt ($RUNE_READY_DIR/<bundle id or exe name>.<pid>, written after the first on_ready).
 set -euo pipefail
 dist="$1" label="$2" target="$3"
-name="rb-desktop-${label}-${target}"
+name="reseetz-desktop-${label}-${target}"
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
 work="$(mktemp -d)"
 launch=()
 case "$target" in
   *apple-darwin)
     archive="$name.zip"; ditto -x -k "$dist/$archive" "$work"
-    exe="$work/$name/rust-build.app/Contents/MacOS/rb-desktop" ;;
+    exe="$work/$name/reseetz.app/Contents/MacOS/reseetz-desktop" ;;
   *windows*)
     archive="$name.zip"; 7z x -bso0 -o"$work" "$dist/$archive"
-    exe="$work/$name/rb-desktop.exe" ;;
+    exe="$work/$name/reseetz-desktop.exe" ;;
   *)
     archive="$name.tar.gz"; tar -xzf "$dist/$archive" -C "$work"
-    exe="$work/$name/rb-desktop"
+    exe="$work/$name/reseetz-desktop"
     launch=(xvfb-run -a)
     icds=(/usr/share/vulkan/icd.d/lvp_icd*.json) # lavapipe: software Vulkan
     VK_ICD_FILENAMES="${icds[0]}"; export VK_ICD_FILENAMES ;;

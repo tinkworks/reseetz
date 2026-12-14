@@ -6,7 +6,7 @@ How CI is laid out, what a red main means and how to forward-fix it.
 
 - **Pull requests** get fast feedback. A PR's newer push cancels its older run. Each Rust job
   decides as its first step whether the PR touched anything Rust can see
-  (`scripts/ci/changes.sh`, from the path rules in `ci/paths.txt`, which `rb-classify` and
+  (`scripts/ci/changes.sh`, from the path rules in `ci/paths.txt`, which `reseetz-classify` and
   `scripts/prepush.sh` read too); a docs- or web-only PR skips the steps, and the job still reports
   success, so required checks stay green. So does a PR of only workflows and scripts that no Rust
   job runs and no test reads; `static` still lints those and runs the scripts' tests. The decision is a step, not a separate `changes` job: a
@@ -18,13 +18,13 @@ How CI is laid out, what a red main means and how to forward-fix it.
   `test` runs them with (`scripts/leak-check.sh`, `scripts/ci/recover.sh`, `ci/tools.txt`) (benchmarks L18).
   The release tests copy the scripts into a throwaway workspace, so the changelog is not an input.
   A test takes one of those names only if it runs a release script (an e2e test checks it).
-  `crates/rb-classify` holds the same rules in
+  `crates/reseetz-classify` holds the same rules in
   Rust (a test fails when the two disagree on any tracked path) and audits the files code reads
   from the checkout: a test that reads a path whose change would skip the Rust jobs fails
-  (`rb-classify audit`), and so does a script that `lint`, `cross` or `test` runs
+  (`reseetz-classify audit`), and so does a script that `lint`, `cross` or `test` runs
   (`rust_jobs_scripts_are_rust`). Reads it can't see in the source, through a variable, are declared in
   `ci/runtime-reads.txt`. On main, the `Reads` workflow runs the tests under strace and fails on
-  each path a test read that the scan and the declarations miss (`rb-classify trace`).
+  each path a test read that the scan and the declarations miss (`reseetz-classify trace`).
 - **Left to main**: a pull request gets `static`, `lint`, `cross` and `test`
   (Linux, default features). These run after the merge instead, and what they catch is fixed forward:
   - `features`: every feature combination
@@ -170,9 +170,9 @@ like `Hosts`, is fixed forward. Locally:
 
 ```bash
 cargo nextest run --cargo-profile ci --no-run
-strace -f -qq -y -e signal=none -s 400 -e "trace=$(cargo run -q -p rb-classify -- trace --syscalls)" \
+strace -f -qq -y -e signal=none -s 400 -e "trace=$(cargo run -q -p reseetz-classify -- trace --syscalls)" \
   -o target/strace.txt cargo nextest run --cargo-profile ci
-cargo run -q -p rb-classify -- trace target/strace.txt --report
+cargo run -q -p reseetz-classify -- trace target/strace.txt --report
 ```
 
 The `Strip` workflow strips throwaway copies of the template to fewer components
@@ -290,7 +290,7 @@ restored by ci-setup or `actions/cache/restore` and saved by an explicit `action
   rebuilds exactly what they feed. Dating everything old would let a PR's changed file look
   older than main's artifact, and cargo would reuse it silently. A changed manifest, lockfile,
   `.cargo/` or toolchain file skips the entry (a full workspace build, as before). The gain
-  depends on the PR: an edit in `apps/rb` rebuilds one crate, one in `rb-core` all of them
+  depends on the PR: an edit in `apps/reseetz` rebuilds one crate, one in `reseetz-core` all of them
   (benchmarks L15). One entry per main push and job. After such a push, `ci.yml`'s
   `cache-prune` job deletes the entries they supersede (`scripts/ci/cache-prune.sh`, which groups
   keys without the SHA as the daily `Audit` sweep does and keeps the newest), so they don't wait a

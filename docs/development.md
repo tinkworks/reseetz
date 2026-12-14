@@ -17,7 +17,7 @@ Measured in a fresh worktree, each step adding to the last ([Sizes](benchmarks.m
 | --- | --- | --- | --- |
 | `cargo c` | 256 MB | 81 MB | [S2](benchmarks.md#sizes) |
 | `cargo t` (test binaries built) | 1.19 GB | 470 MB | [S3](benchmarks.md#sizes) |
-| `cargo build --release -p rb` | 1.71 GB | 609 MB | [S4](benchmarks.md#sizes) |
+| `cargo build --release -p reseetz` | 1.71 GB | 609 MB | [S4](benchmarks.md#sizes) |
 
 The desktop workspace builds into its own `desktop/target/`: 626 MB after
 `cd desktop && cargo check --all-targets` ([S5](benchmarks.md#sizes)). A worktree that has run
@@ -32,7 +32,7 @@ profile; full debuginfo would grow every worktree.
 
 1. **One worktree per branch, one `target/` per worktree.** Create them with
    `make worktree NAME=<branch>`. It branches from `origin/main` (set `BASE` to change that), puts
-   the worktree under `../rust-build.worktrees/` (set `RB_WORKTREES` to change that), and prints
+   the worktree under `../reseetz.worktrees/` (set `RESEETZ_WORKTREES` to change that), and prints
    the hints below that apply to your machine.
 2. **Share registry dependencies with sccache.** `make tools`, then
    `export RUSTC_WRAPPER=sccache`. A new worktree then gets most dependencies from the cache
@@ -45,7 +45,7 @@ profile; full debuginfo would grow every worktree.
    cold. The worktree keeps its old directory name; it is not moved (see "Baked paths" below).
 4. **Run few whole-workspace gates at once.** Each `make ci` or `cargo t` uses every core. Several
    at once overload the host and make test timeouts fire. Serialize them, for example with
-   `flock /tmp/rb-gates.lock make ci`, or set `CARGO_BUILD_JOBS` lower in each worktree.
+   `flock /tmp/reseetz-gates.lock make ci`, or set `CARGO_BUILD_JOBS` lower in each worktree.
 5. **Prune what grows.** `incremental/` is the largest part that a later build can do without:
    `rm -rf target/*/incremental` in a worktree you are not actively editing. On long-lived
    worktrees, `cargo sweep --time 7` (`cargo binstall cargo-sweep`) removes artifacts unused for a
@@ -162,20 +162,20 @@ Code whose correctness is a rule over every input, or over every sequence of act
 tests, in a `props` (properties) or `model` (action sequences) module:
 
 - **Properties**: parsers and codecs round-trip and never panic on garbage
-  (`rb-tunnel` `target`, `rb-core` `paginator`), a rule agrees with a naive reference
-  (`rb-tunnel` `allow`), a computation is total over its whole input range (`retry`), a token
-  verifies and rejects any one-byte change (`rb-tokens`).
+  (`reseetz-tunnel` `target`, `reseetz-core` `paginator`), a rule agrees with a naive reference
+  (`reseetz-tunnel` `allow`), a computation is total over its whole input range (`retry`), a token
+  verifies and rejects any one-byte change (`reseetz-tokens`).
 - **Model tests**: a generated sequence of actions and fake-clock jumps against the real type,
   checking after every step only the facts the type exposes, never a shadow re-implementation
   (`circuitbreaker`, `ratelimit`). Bias the action generator toward edges: bursts, cancels
   mid-flight, exact boundaries, huge clock jumps, values past configured maxima. Use `.cover()` so
   a test fails if the generator never reaches the case it exists for.
 
-Time comes only from `rb_core::clock::Fake`; no real sleeps. A failure prints the shrunk
+Time comes only from `reseetz_core::clock::Fake`; no real sleeps. A failure prints the shrunk
 counterexample and a replay line:
 
 ```bash
-PBT_REPLAY=tpbt2_... cargo test -p rb-core circuitbreaker::tests::model
+PBT_REPLAY=tpbt2_... cargo test -p reseetz-core circuitbreaker::tests::model
 ```
 
 PR CI runs them at a fixed seed (`PBT_SEED` in `ci.yml`). The nightly `Properties` workflow and
@@ -211,12 +211,12 @@ scripts/profile-op.sh -u 500000 -t 5 users-deep     # -t: the 5 frames behind ea
 
 For each operation the script:
 
-1. Builds the release `rb`. perf names frames from its symbols; the release profile strips line
+1. Builds the release `reseetz`. perf names frames from its symbols; the release profile strips line
    tables (`strip = "debuginfo"`), so a frame is a function, not a line.
-2. Starts one `rb serve` and seeds it with `-u` users. This is the large-state fixture.
+2. Starts one `reseetz serve` and seeds it with `-u` users. This is the large-state fixture.
 3. Makes 1 warm-up call and `-n` timed calls (default 200) over one keep-alive connection from a
    Python client, and prints the median, the p90 and the load average. The client's own time is in
-   these numbers, and the same for every operation. For the server alone, use `rb loadgen` (rows R1–R3).
+   these numbers, and the same for every operation. For the server alone, use `reseetz loadgen` (rows R1–R3).
 4. Runs the operation back to back while `perf record` samples the server for `-s` seconds
    (default 2), with DWARF call stacks.
 5. Gives each sample the category of the nearest frame, from the leaf up, that has one.
@@ -290,18 +290,18 @@ Put the result in [benchmarks.md](benchmarks.md).
 
 - **Cold:** `rustls` (opt-level 2 in dev) and `ring`'s build script bound the build. No workspace
   crate starts before 12 s ([L8](benchmarks.md#ci-work-locally)).
-- **Warm:** with dependencies cached, as in CI, the build closes with the `rb` app's three large
+- **Warm:** with dependencies cached, as in CI, the build closes with the `reseetz` app's three large
   targets: the bin, its unit tests and `e2e`, about 4 s each, in parallel
-  ([L7](benchmarks.md#ci-work-locally)). `rb-core` takes under a second.
+  ([L7](benchmarks.md#ci-work-locally)). `reseetz-core` takes under a second.
 
-So today the bottleneck is the app crate, not `rb-core`.
+So today the bottleneck is the app crate, not `reseetz-core`.
 
-### Keeping `rb-core` splittable
+### Keeping `reseetz-core` splittable
 
-`rb-core` stays cheap to split only while its top-level modules form a DAG. If `a` names
+`reseetz-core` stays cheap to split only while its top-level modules form a DAG. If `a` names
 `crate::b` and `b` names `crate::a`, neither can move to its own crate until the cycle is broken,
 and a cycle held together by a few shared types grows quickly. The unit test
-`module_graph::top_level_modules_have_no_cycles` in `crates/rb-core/src/lib.rs` fails when one
+`module_graph::top_level_modules_have_no_cycles` in `crates/reseetz-core/src/lib.rs` fails when one
 forms. It reads any `crate::name` or `super::name` text (and each item of a `crate::{...}` group),
 comments included, so a stale path in a comment counts too. It misses a module used only through a
 re-export in `lib.rs`. To break a cycle, move the shared types it needs into a small leaf module
@@ -322,24 +322,24 @@ share of a short command. Measure before cutting it.
 ### Measuring
 
 1. Compare `--version` against the process floor: `scripts/cli-start.sh` times `/bin/true`,
-   `rb --version`, a short command and `rb call` as fresh processes (hyperfine `-N`, so no shell
+   `reseetz --version`, a short command and `reseetz call` as fresh processes (hyperfine `-N`, so no shell
    start-up is counted), and prints each median with its distance from the floor.
-2. Time clap on its own. Without `perf`, paste this at the top of `main` in `apps/rb/src/main.rs`
+2. Time clap on its own. Without `perf`, paste this at the top of `main` in `apps/reseetz/src/main.rs`
    for one release build, and don't commit it:
 
    ```rust
-   if let Ok(n) = std::env::var("RB_CLAP_BENCH") {
+   if let Ok(n) = std::env::var("RESEETZ_CLAP_BENCH") {
        let n: u32 = n.parse()?;
        let t = std::time::Instant::now();
        for _ in 0..n {
-           std::hint::black_box(Cli::try_parse_from(["rb", "token", "issue", "--sub", "bench"]).ok());
+           std::hint::black_box(Cli::try_parse_from(["reseetz", "token", "issue", "--sub", "bench"]).ok());
        }
        println!("{:?}", t.elapsed() / n);
        return Ok(());
    }
    ```
 
-   `RB_CLAP_BENCH=1` gives the first parse in a fresh process, which is what each call pays (page
+   `RESEETZ_CLAP_BENCH=1` gives the first parse in a fresh process, which is what each call pays (page
    faults included). A large `n` gives the steady-state cost, which is much lower and not what a
    one-shot process sees.
 
@@ -348,9 +348,9 @@ share of a short command. Measure before cutting it.
 If clap's first parse is more than about a fifth of a hot command, consider a hand-written fast
 path for that command. Otherwise don't.
 
-Today it isn't: clap's first parse is 0.25 ms of `rb token issue`'s 2.06 ms, about 12%
+Today it isn't: clap's first parse is 0.25 ms of `reseetz token issue`'s 2.06 ms, about 12%
 ([P4, P2](benchmarks.md#cli-start-up)). The process floor alone is 1.13 ms
-([P1](benchmarks.md#cli-start-up)). `rb`'s agent front, `rb mcp`, is one long-lived process, so it
+([P1](benchmarks.md#cli-start-up)). `reseetz`'s agent front, `reseetz mcp`, is one long-lived process, so it
 pays start-up once rather than per call.
 
 If a fast path is ever added, keep it from drifting from the clap definition:
@@ -412,9 +412,9 @@ free disk before a build starts. After every gate, `target/` holds 629 MB in the
 fresh clone with no manual cleanup, peaking at 1.77 GB of memory and using 1.03 GB of disk
 ([S7](benchmarks.md#sizes)).
 
-Switch it on with `RB_LOW_DISK=1`. Without the variable, `scripts/low-disk.sh` switches it on by
-itself when the disk holding `target/` has less than 20 GB free (`RB_LOW_DISK_FREE_GB`) or the
-host has less than 8 GB of RAM (`RB_LOW_DISK_RAM_GB`); `RB_LOW_DISK=0` keeps it off. In a
+Switch it on with `RESEETZ_LOW_DISK=1`. Without the variable, `scripts/low-disk.sh` switches it on by
+itself when the disk holding `target/` has less than 20 GB free (`RESEETZ_LOW_DISK_FREE_GB`) or the
+host has less than 8 GB of RAM (`RESEETZ_LOW_DISK_RAM_GB`); `RESEETZ_LOW_DISK=0` keeps it off. In a
 container, RAM is its cgroup's memory limit when that is lower than the host's. In the mode:
 
 - `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0`: no `incremental/` and no debuginfo;
@@ -424,7 +424,7 @@ container, RAM is its cgroup's memory limit when that is lower than the host's. 
   `scripts/cross-clippy.sh` leaves) are deleted; other directories, such as `cargo llvm-cov`'s
   `target/llvm-cov-target`, are kept;
 - a preflight fails with "N GB free, need M" before a build instead of an ENOSPC mid-link. It
-  needs 3 GB in the mode and 6 GB otherwise; set `RB_MIN_FREE_GB` to change that.
+  needs 3 GB in the mode and 6 GB otherwise; set `RESEETZ_MIN_FREE_GB` to change that.
 
 ```bash
 scripts/check.sh                       # fmt check, clippy, deny, tests, in the mode when it applies
@@ -436,7 +436,7 @@ scripts/low-disk.sh prune              # just the pruning
 ```
 
 `scripts/cloud-env-setup.sh` switches the mode on for the VM it sets up when it applies: it
-exports `RB_LOW_DISK=1` from `~/.profile` and `~/.bashrc`, and writes the settings to
+exports `RESEETZ_LOW_DISK=1` from `~/.profile` and `~/.bashrc`, and writes the settings to
 `$CARGO_HOME/config.toml`, so a plain `cargo t` in a later session gets them too (it leaves a
 config file it didn't write alone and prints the lines to add). Incremental builds are what make
 an edit-rebuild loop fast, so on a machine with room, leave the mode off.

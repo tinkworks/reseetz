@@ -1,7 +1,7 @@
 # Timing tests that survive a loaded host
 
-Most tests here never wait: time goes through `rb_core::clock::Clock` and sleeps through
-`rb_core::retry::Sleeper`, so tests drive a fake. This page is for the tests that can't: real
+Most tests here never wait: time goes through `reseetz_core::clock::Clock` and sleeps through
+`reseetz_core::retry::Sleeper`, so tests drive a fake. This page is for the tests that can't: real
 threads, sockets, processes and file descriptors. They run on CI runners shared with other jobs
 and on laptops running many worktrees, where a thread can be descheduled for seconds. They have to
 pass there too, and fail only when the code is wrong.
@@ -16,7 +16,7 @@ pass there too, and fail only when the code is wrong.
 - No assertion on absolute wall time unless timing is the feature under test.
 - Wait on the event or the resource: a counter reached, bytes received, a line logged, CPU time
   used, a connection closed. Wall time is only the cap on that wait, and it is a timeout, not an
-  expectation. Use `rb_core::wait::until` (async) or `until_blocking` (threads). Their deadline is
+  expectation. Use `reseetz_core::wait::until` (async) or `until_blocking` (threads). Their deadline is
   measured by the clock, never by counting polls, and running out fails with the name of what was
   awaited. Waiting then returning silently, so a later assertion fails without saying why, is
   not allowed.
@@ -46,7 +46,7 @@ checks nothing.
 `if cfg!(test) { .. } else { .. }` constant is compiled at production values when another crate's
 tests link it, and a thread-local override reaches only the test's own thread, not workers it
 spawns. Make a wait, poll interval or cap a field of the options the caller builds (default:
-the production value), carried on the handle dependents hold, as `rb_jobs::RunnerConfig` does with
+the production value), carried on the handle dependents hold, as `reseetz_jobs::RunnerConfig` does with
 `poll_interval` and `shutdown_grace`. After shortening one, check the test's time as well as its
 result. A test that asserts *absence* (nothing written, nothing sent) needs a positive control
 before any of its waits is shortened, or it can pass without proving anything.
@@ -75,7 +75,7 @@ Mark a known-slow test with a per-test `slow-timeout` override in `.config/nexte
 ## Worked example
 
 `example_a_real_thread_is_awaited_by_its_event_not_by_wall_time` in
-[`crates/rb-core/src/wait.rs`](../crates/rb-core/src/wait.rs) runs a real producer thread with no
+[`crates/reseetz-core/src/wait.rs`](../crates/reseetz-core/src/wait.rs) runs a real producer thread with no
 fake clock:
 
 - The producer starts only after the consumer's first check has seen the empty state, so the
@@ -84,14 +84,14 @@ fake clock:
   `Budget::TEST`.
 - The producer is joined only after the event, so a hang fails by name in the wait.
 
-The tunnel tests (`rb_tunnel` unit tests and `settle` in `apps/rb/tests/e2e.rs`) wait for
+The tunnel tests (`reseetz_tunnel` unit tests and `settle` in `apps/reseetz/tests/e2e.rs`) wait for
 connections to close the same way.
 
 ## The stress lane
 
 ```bash
 make stress                 # whole workspace
-make stress ARGS="-p rb-core"
+make stress ARGS="-p reseetz-core"
 ```
 
 `scripts/stress.sh` runs the test suite twice under a CPU and fork burner (`stress-ng` when it is

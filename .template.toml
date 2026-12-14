@@ -1,0 +1,8 @@
+# Where this project came from, for scripts/template/update.sh (docs/template.md,
+# "Updating from the template"). update.sh turns `tree` into the template commit it
+# matches; `update.sh --mark` moves `commit` forward as you take the template's changes.
+template = "kaeawc/rust-build"
+name = "reseetz"
+bin = "reseetz"
+repo = "tinkworks/reseetz"
+tree = "2c327267491afb10d8a4bd83b000002b54aa9cbc"

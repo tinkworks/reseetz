@@ -69,7 +69,7 @@ async function toError(res: Response): Promise<ApiError> {
 	return new ApiError(res.status, "http_error", `${res.status} ${res.statusText}`.trim());
 }
 
-/** The real client: same-origin fetch against `rb serve` (or Vite's dev proxy). */
+/** The real client: same-origin fetch against `reseetz serve` (or Vite's dev proxy). */
 export class FetchApiClient implements ApiClient {
 	private readonly fetchFn: Fetch;
 	private readonly base: string;

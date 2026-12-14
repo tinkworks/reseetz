@@ -11,6 +11,6 @@
 ^(axum|axum_core|tower|tower_http|tower_layer|tower_service|matchit)::	routing and middleware
 ^(tracing|tracing_core|tracing_subscriber)::	tracing
 ^(tokio|mio|futures_util|futures_core|futures_channel)::	async runtime
-^rb_core::(kv|cache)::	cache
-^rb_server::store::	store
-^(rb_[a-z_]+|rb)::	own code
+^reseetz_core::(kv|cache)::	cache
+^reseetz_server::store::	store
+^(rb_[a-z_]+|reseetz)::	own code

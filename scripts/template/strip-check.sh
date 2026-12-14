@@ -34,7 +34,7 @@ fi
 tools=${REPO_RULES_DIR:-$PWD/target/tools}
 rules() { REPO_RULES_DIR=$tools "$1/scripts/ci/repo-rules.sh" "${@:2}"; }
 rules . HEAD # here first: downloads the binary the copies share
-work=$(mktemp -d "${TMPDIR:-/tmp}/rb-strip.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/reseetz-strip.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 git_q() { git -c user.name=strip-check -c user.email=strip-check@example.invalid -c commit.gpgsign=false "$@"; }

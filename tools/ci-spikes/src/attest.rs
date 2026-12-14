@@ -20,7 +20,7 @@ impl Statement {
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
         format!(
-            "rb-attest v1\nkey {}\nchecks {}\ntools {}\nresult {}\n",
+            "reseetz-attest v1\nkey {}\nchecks {}\ntools {}\nresult {}\n",
             self.key_hex,
             self.checks,
             self.tools_hex,

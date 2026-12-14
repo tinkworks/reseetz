@@ -1,4 +1,4 @@
-// Writes .br and .gz siblings next to every compressible file in dist/, for crates/rb-web to
+// Writes .br and .gz siblings next to every compressible file in dist/, for crates/reseetz-web to
 // serve by Accept-Encoding. A variant is kept only if it is smaller than the original.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

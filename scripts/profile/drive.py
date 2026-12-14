@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drives one operation against a running `rb serve` over one keep-alive HTTP/1.1 connection.
+"""Drives one operation against a running `reseetz serve` over one keep-alive HTTP/1.1 connection.
 
     drive.py seed  ADDR USERS          create USERS users (the large-state fixture)
     drive.py time  ADDR OP USERS N     1 warm-up call, then N timed calls: prints JSON
@@ -20,7 +20,7 @@ import time
 
 
 def cursor(user_id):
-    # rb_core::paginator::encode: URL-safe base64, no padding, of {"v":1,"d":<id>}. `seed` checks
+    # reseetz_core::paginator::encode: URL-safe base64, no padding, of {"v":1,"d":<id>}. `seed` checks
     # this against a cursor the server issued, so a format change fails loudly here.
     raw = json.dumps({"v": 1, "d": user_id}, separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
@@ -61,7 +61,7 @@ def seed(addr, users):
     conn = Conn(addr)
     have = len(json.loads(conn.call("GET", "/api/users?pageSize=100"))["items"])
     if have >= 100:
-        sys.exit("seed: the server already has users; start a fresh `rb serve`")
+        sys.exit("seed: the server already has users; start a fresh `reseetz serve`")
     for i in range(users - have):
         conn.call("POST", "/api/users", json.dumps({"name": f"user-{i:07d}"}))
     page = json.loads(conn.call("GET", "/api/users?pageSize=1"))

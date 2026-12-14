@@ -12,7 +12,7 @@ set -euo pipefail
 # Code a user runs. Tests, docs, CI and scripts don't need an entry.
 shipped() {
   case "$1" in
-    */tests/* | */benches/* | crates/rb-testkit/*) return 1 ;;
+    */tests/* | */benches/* | crates/reseetz-testkit/*) return 1 ;;
     web/test/* | web/e2e/*) return 1 ;; # strip:web
     crates/* | apps/*) return 0 ;;
     desktop/src/*) return 0 ;; # strip:desktop

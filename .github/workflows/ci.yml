@@ -170,11 +170,11 @@ jobs:
         if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/rb-workspace
+          path: ~/.cache/reseetz-workspace
           key: workspace-lint-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: workspace-lint-${{ runner.os }}-${{ runner.arch }}-
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        run: scripts/ci/workspace-cache.sh unpack "$HOME/.cache/rb-workspace"
+        run: scripts/ci/workspace-cache.sh unpack "$HOME/.cache/reseetz-workspace"
       # recover.sh: a broken-cache failure gets its narrow fix and one retry, not a cold rebuild
       # (docs/ci.md, "A broken target dir"); any other failure fails as it is.
       - if: steps.changes.outputs.rust == 'true'
@@ -189,11 +189,11 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       # Saved from main's pushes only, after the build passed (docs/ci.md "Caches").
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
-        run: scripts/ci/workspace-cache.sh pack "$HOME/.cache/rb-workspace"
+        run: scripts/ci/workspace-cache.sh pack "$HOME/.cache/reseetz-workspace"
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/rb-workspace
+          path: ~/.cache/reseetz-workspace
           key: ${{ steps.workspace.outputs.cache-primary-key }}
       # Saved from main's pushes only, after the build passed (docs/ci.md "Caches").
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
@@ -253,11 +253,11 @@ jobs:
         if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/rb-workspace
+          path: ~/.cache/reseetz-workspace
           key: workspace-cross-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: workspace-cross-${{ runner.os }}-${{ runner.arch }}-
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        run: scripts/ci/workspace-cache.sh unpack "$HOME/.cache/rb-workspace"
+        run: scripts/ci/workspace-cache.sh unpack "$HOME/.cache/reseetz-workspace"
       # macOS- and Windows-only code (`cfg(unix)`/`cfg(not(unix))` arms, `target_os` gates) is
       # type-checked and linted here, on Linux: clippy stops before codegen, so no SDK or linker.
       - if: steps.changes.outputs.rust == 'true'
@@ -271,11 +271,11 @@ jobs:
         run: scripts/verify.sh --require loom
       # Saved from main's pushes only, after the build passed (docs/ci.md "Caches").
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
-        run: scripts/ci/workspace-cache.sh pack "$HOME/.cache/rb-workspace"
+        run: scripts/ci/workspace-cache.sh pack "$HOME/.cache/reseetz-workspace"
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/rb-workspace
+          path: ~/.cache/reseetz-workspace
           key: ${{ steps.workspace.outputs.cache-primary-key }}
       # Saved from main's pushes only, after the build passed (docs/ci.md "Caches").
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
@@ -446,11 +446,11 @@ jobs:
         if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/rb-workspace
+          path: ~/.cache/reseetz-workspace
           key: workspace-test-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: workspace-test-${{ runner.os }}-${{ runner.arch }}-
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        run: scripts/ci/workspace-cache.sh unpack "$HOME/.cache/rb-workspace"
+        run: scripts/ci/workspace-cache.sh unpack "$HOME/.cache/reseetz-workspace"
       - id: tools
         if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
         shell: bash
@@ -462,12 +462,12 @@ jobs:
           tool: ${{ steps.tools.outputs.list }}
       # Property and model tests (tear-pbt) run at a fixed seed here, so a PR's result is
       # reproducible; the nightly Properties workflow searches with random seeds.
-      # Under scripts/leak-check.sh: the run fails if it leaves an `rb-test-*` directory
-      # (rb_testkit::Scratch removes each on drop, panics included) or a process in its session
+      # Under scripts/leak-check.sh: the run fails if it leaves an `reseetz-test-*` directory
+      # (reseetz_testkit::Scratch removes each on drop, panics included) or a process in its session
       # (one a test orphaned, which nextest's leak-timeout can't see once it lets go of the output).
       # The e2e release-script tests, the slowest, run on a pull request only when something they
       # read changed (`release` in scripts/ci/changes.sh); main runs them all. A new one takes a
-      # name this filter matches (apps/rb/tests/e2e.rs says which).
+      # name this filter matches (apps/reseetz/tests/e2e.rs says which).
       - if: steps.changes.outputs.rust == 'true'
         run: |
           filter=()
@@ -481,11 +481,11 @@ jobs:
           RELEASE: ${{ steps.changes.outputs.release }}
       # Saved from main's pushes only, after the build passed (docs/ci.md "Caches").
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
-        run: scripts/ci/workspace-cache.sh pack "$HOME/.cache/rb-workspace"
+        run: scripts/ci/workspace-cache.sh pack "$HOME/.cache/reseetz-workspace"
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.cache/rb-workspace
+          path: ~/.cache/reseetz-workspace
           key: ${{ steps.workspace.outputs.cache-primary-key }}
       # A test that passed only on retry: a warning on the PR and a line in the summary.
       - if: always() && steps.changes.outputs.rust == 'true'
@@ -511,7 +511,7 @@ jobs:
   # The Postgres and Valkey backends against real servers, on every Postgres major still in
   # community support: the `*_on_test_backend` tests (which `test` runs on the fakes) on a
   # throwaway database each, PgStore's contract suite, TLS to Postgres (self-signed cert from
-  # `rb cert`, trusted through RB_PG_CA) and ValkeyCache. One job for every major: the tests take
+  # `reseetz cert`, trusted through RESEETZ_PG_CA) and ValkeyCache. One job for every major: the tests take
   # about a second, and the setup and build before them about 30. Add a major to POSTGRES_MAJORS when it
   # ships, drop one at its end of life.
   integration:
@@ -520,8 +520,8 @@ jobs:
     timeout-minutes: 20
     env:
       POSTGRES_MAJORS: "15 16 17 18"
-      RB_PG_CA: ${{ github.workspace }}/pgtls/cert.pem
-      RB_TEST_VALKEY_URL: redis://localhost:6379/0
+      RESEETZ_PG_CA: ${{ github.workspace }}/pgtls/cert.pem
+      RESEETZ_TEST_VALKEY_URL: redis://localhost:6379/0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -555,16 +555,16 @@ jobs:
         uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
         with:
           tool: ${{ steps.tools.outputs.list }}
-      # Builds the `rb` binary too, for the certificate below.
+      # Builds the `reseetz` binary too, for the certificate below.
       - if: steps.changes.outputs.rust == 'true'
-        run: cargo nextest run --no-run --locked --cargo-profile ci --profile ci -p rb --features postgres,valkey --test e2e
+        run: cargo nextest run --no-run --locked --cargo-profile ci --profile ci -p reseetz --features postgres,valkey --test e2e
       - if: steps.changes.outputs.rust == 'true'
         run: scripts/ci/services.sh wait
       # Postgres starts without TLS: install a cert for `localhost` and turn ssl on (reload only).
       - name: Enable TLS on Postgres
         if: steps.changes.outputs.rust == 'true'
         run: |
-          target/ci/rb cert --hosts localhost --out pgtls
+          target/ci/reseetz cert --hosts localhost --out pgtls
           scripts/ci/services.sh tls pgtls
       # Every major runs, also after one failed.
       - name: Tests on each Postgres major
@@ -573,9 +573,9 @@ jobs:
           failed=()
           for major in $POSTGRES_MAJORS; do
             echo "== Postgres $major"
-            db="postgres://rb:rb@localhost:54$major/rb"
-            RB_TEST_DATABASE_URL="$db?sslmode=disable" RB_TEST_DATABASE_TLS_URL="$db?sslmode=require" \
-              cargo nextest run --locked --cargo-profile ci --profile ci -p rb --features postgres,valkey \
+            db="postgres://reseetz:reseetz@localhost:54$major/reseetz"
+            RESEETZ_TEST_DATABASE_URL="$db?sslmode=disable" RESEETZ_TEST_DATABASE_TLS_URL="$db?sslmode=require" \
+              cargo nextest run --locked --cargo-profile ci --profile ci -p reseetz --features postgres,valkey \
               --test e2e -E 'test(/postgres|valkey|on_test_backend/)' || failed+=("$major")
           done
           if ((${#failed[@]} > 0)); then
@@ -594,7 +594,7 @@ jobs:
       # One pool of 8 profile files per test binary, merged at process exit, instead of one
       # `.profraw` per test process (nextest runs each test in its own): the report step merges a
       # handful of files. cargo-llvm-cov sets LLVM_PROFILE_FILE itself; this names the files.
-      LLVM_PROFILE_FILE_NAME: "rb-%8m.profraw"
+      LLVM_PROFILE_FILE_NAME: "reseetz-%8m.profraw"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -658,12 +658,12 @@ jobs:
           shared-key: release
           save-if: ${{ github.event_name == 'push' }}
       - if: steps.changes.outputs.rust == 'true'
-        run: cargo build --locked --release -p rb
+        run: cargo build --locked --release -p reseetz
       - if: steps.changes.outputs.rust == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rb-linux-x86_64
-          path: target/release/rb
+          name: reseetz-linux-x86_64
+          path: target/release/reseetz
 
   # After a main push saved its workspace entries (lint, cross, test): the copies they supersede go now,
   # not at the daily Audit, so one entry per job and push doesn't fill the 10 GB cache in a busy

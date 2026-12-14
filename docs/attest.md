@@ -8,11 +8,11 @@ is skipped because of it, and main's CI still runs every job after the merge.
 ## What is signed
 
 `scripts/prepush.sh --attest` checks out HEAD in a clean worktree under the git directory
-(`.git/rb-attest/worktree`). There it runs the same change-aware plan as the plain gate, then signs
+(`.git/reseetz-attest/worktree`). There it runs the same change-aware plan as the plain gate, then signs
 this statement with an Ed25519 key:
 
 ```text
-rb-attest v1
+reseetz-attest v1
 key <SHA-256 over every (path, mode, blob id) of the commit's tree>
 checks fmt,unsafe,shear,clippy,clippy-all-features,doc,test
 tools <SHA-256 over the blob ids of ci/tools.txt and rust-toolchain.toml>
@@ -27,12 +27,12 @@ To read one: `git show refs/attest/<sha>:attestation`.
 ## Set up signing
 
 ```bash
-cargo run -p rb-attest -- keygen ~/.config/rb-attest/key.pk8   # prints "<public key> <your name>"
-git config rb.attest true      # the pre-push hook (make hooks) now attests and publishes
+cargo run -p reseetz-attest -- keygen ~/.config/reseetz-attest/key.pk8   # prints "<public key> <your name>"
+git config reseetz.attest true      # the pre-push hook (make hooks) now attests and publishes
 ```
 
 The key file is created with mode 0600, and an existing file is never replaced. Use
-`RB_ATTEST_KEY` to point the gate at a different file. Without the hook, run
+`RESEETZ_ATTEST_KEY` to point the gate at a different file. Without the hook, run
 `scripts/prepush.sh --attest --publish origin`. The ref is pushed only when the checks pass.
 
 Your public key counts only once it is listed in [`ci/attest-signers.txt`](../ci/attest-signers.txt),
@@ -46,10 +46,10 @@ repository. Forks never get the attested path. The job:
 
 1. Says **not eligible** and stops for a release PR (`release/*`), or for a PR that changes
    workflows or CI policy: `.github/`, `ci/` (tool pins and the allowlist), `deny.toml`, the
-   verifier (`crates/rb-attest`, `scripts/ci/`), how it is built (the root `Cargo.toml`,
+   verifier (`crates/reseetz-attest`, `scripts/ci/`), how it is built (the root `Cargo.toml`,
    `Cargo.lock`, `.cargo/`, `rust-toolchain.toml`) or the gate's plan (`scripts/prepush.sh`).
 2. Says **not attested** and stops when there is no `refs/attest/<head sha>`.
-3. Otherwise it runs `rb-attest verify`. It reads the allowlist from the PR's **base**, so a PR can't
+3. Otherwise it runs `reseetz-attest verify`. It reads the allowlist from the PR's **base**, so a PR can't
    add its own key. It recomputes the key and tools hash from the head's tree. It requires the
    checks to cover `scripts/prepush.sh --plan` for this PR's change. The job is red, saying which
    check failed, when any of these hold:

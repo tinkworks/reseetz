@@ -3,7 +3,7 @@
 # persist between builds, so a source-only change recompiles just the workspace crates.
 
 # strip:web begin
-# The web UI (web/dist), embedded into rb by `--features web` (part of `full`).
+# The web UI (web/dist), embedded into reseetz by `--features web` (part of `full`).
 FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS web
 WORKDIR /web
 COPY web/package.json web/bun.lock ./
@@ -25,10 +25,10 @@ COPY --from=web /web/dist web/dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
-    cargo build --locked --profile "$PROFILE" -p rb --features "$FEATURES" && cp "target/$PROFILE/rb" /rb
+    cargo build --locked --profile "$PROFILE" -p reseetz --features "$FEATURES" && cp "target/$PROFILE/reseetz" /reseetz
 
 FROM gcr.io/distroless/cc-debian12:nonroot
-COPY --from=build /rb /rb
+COPY --from=build /reseetz /reseetz
 EXPOSE 8080
-ENV RB_ADDR=0.0.0.0:8080
-ENTRYPOINT ["/rb", "serve"]
+ENV RESEETZ_ADDR=0.0.0.0:8080
+ENTRYPOINT ["/reseetz", "serve"]

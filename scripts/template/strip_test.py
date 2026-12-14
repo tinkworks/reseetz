@@ -78,7 +78,7 @@ class Components(unittest.TestCase):
 
 class Tree(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory(prefix="rb-test-strip-")
+        self.dir = tempfile.TemporaryDirectory(prefix="reseetz-test-strip-")
         self.root = self.dir.name
         self.write("a/x.rs", "fn main() {}\n")
         self.write("shared/a.txt", "only a\n")

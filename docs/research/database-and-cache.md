@@ -1,4 +1,4 @@
-# Postgres, Valkey and migrations for rust-build
+# Postgres, Valkey and migrations for reseetz
 
 Research date: 2026-11-21. Toolchain: Rust 1.99.1, edition 2024, tokio 1.54, axum 0.8.9. Status:
 recommendation only. Nothing is implemented and no crate has been changed.
@@ -8,7 +8,7 @@ recommendation only. Nothing is implemented and no crate has been changed.
 | golang-build | What it does | Rust equivalent needed |
 | --- | --- | --- |
 | `internal/db` (pgx/v5 + sqlc v2) | `DBTX` interface. sqlc-generated `GetUsers :many` and `CreateUser :one` from `sql/queries/users.sql`. | pool, two typed queries, a `UserStore` impl |
-| `internal/db/migrate.go`, `cmd/migrate` (golang-migrate v4, `pgx5://`) | `Migrator` interface with `Status/UpAll/UpOne/DownOne`, plus a `FakeMigrator`. Reads `sql/migrations/00000N_name.{up,down}.sql` (4 pairs). | `rb migrate up\|down\|status` with a fake |
+| `internal/db/migrate.go`, `cmd/migrate` (golang-migrate v4, `pgx5://`) | `Migrator` interface with `Status/UpAll/UpOne/DownOne`, plus a `FakeMigrator`. Reads `sql/migrations/00000N_name.{up,down}.sql` (4 pairs). | `reseetz migrate up\|down\|status` with a fake |
 | `internal/cache` (valkey-go) | `Cache{Get, Set(ttl), Close}` | async cache trait and a Valkey impl |
 
 Note from the Go code: migrations must use a **direct**, not pooled, connection. Neon's pooler
@@ -19,7 +19,7 @@ returns NULL for `CURRENT_SCHEMA()`. Keep this rule.
 - Each candidate went into a copy of the workspace: today's `Cargo.toml` and `Cargo.lock`, plus one
   probe crate.
 - `cargo tree -e normal,build` was run for `aarch64-apple-darwin` and `x86_64-unknown-linux-gnu`.
-  "New crates" means crates not already in rust-build's graph. "New dups" means crates that would
+  "New crates" means crates not already in reseetz's graph. "New dups" means crates that would
   break `multiple-versions = "deny"`.
 - Build cost is a cold `cargo build -j4 -p probe` (dev profile, `CARGO_INCREMENTAL=0`, no sccache)
   on an M3 Max. CPU is user + sys time.
@@ -53,7 +53,7 @@ One finding applies to every Postgres driver, so it comes first:
 | New proc-macros | none (async-trait only) | + der_derive | displaydoc, yoke/zerofrom/zerovec-derive (ICU) | + sqlx-macros | diesel_derives, darling | 14 | postgres-derive |
 | New dups beyond the common pair | none | const-oid 0.9↔0.10 (x509-cert) | hashbrown 0.16↔0.17 | same | none | hashbrown, heck | none |
 | Cold build CPU over baseline | **+9 s** | +12 s | +23 s | **+52 s**: sqlx-core, sqlx-postgres, tokio and rustls compile twice (host copy for the proc-macro, verified in `target/`) | +22 s | +44 s | ≈ tokio-postgres |
-| rustls + ring | **bring your own `MakeTlsConnect`**: reuses `rb_tls::client_config()` exactly | `ring` feature; still builds from your `ClientConfig` | `tls-rustls-ring-webpki`; sqlx builds its own config (root cert / client cert by path or bytes) | same | user-supplied TLS (custom setup callback) | via sqlx | inherits tokio-postgres |
+| rustls + ring | **bring your own `MakeTlsConnect`**: reuses `reseetz_tls::client_config()` exactly | `ring` feature; still builds from your `ClientConfig` | `tls-rustls-ring-webpki`; sqlx builds its own config (root cert / client cert by path or bytes) | same | user-supplied TLS (custom setup callback) | via sqlx | inherits tokio-postgres |
 | Pooling | deadpool (statement cache `prepare_cached`, `RecyclingMethod::Fast`) or bb8 | — | built-in `PgPool` | — | deadpool / bb8 / mobc | via sqlx | deadpool-postgres |
 | Runtime perf | fastest async class. A connection pipelines concurrent queries. | — | slower than tokio-postgres/diesel in diesel's benchmark suite | — | ≈ tokio-postgres (it's built on it) | sqlx + ORM overhead | hand-written tokio-postgres speed |
 | Test story | real-DB tests in CI with a per-test `CREATE DATABASE` helper. Fakes go behind traits. | — | `#[sqlx::test]` gives an ephemeral DB per test, but needs `macros` | — | `begin_test_transaction` | `MockDatabase` | as tokio-postgres |
@@ -80,7 +80,7 @@ One finding applies to every Postgres driver, so it comes first:
 | New proc-macros | displaydoc, rustversion, ICU derives | same | — | 9 (fred-macros, futures-macro, async-trait…) | ICU derives | 19 |
 | New dups | **none** | rand 0.9↔0.10 (dedups once axum moves) | moves to base64 0.23 / rand 0.10 | rand 0.8 family, socket2 0.5 | none | 14 duplicates, **aws-lc-rs + aws-lc-sys (banned)** |
 | Cold build CPU over baseline | **+14 s** | — | — | +26 s | ≈ redis | — |
-| rustls + ring | rustls `default-features=false`. Builds its own `ClientConfig::builder()` from the process default provider, which is ring because only ring is compiled. Custom CA and mTLS go through `TlsCertificates` (PEM). For full `rb_tls` config reuse, wrap our own tokio-rustls stream in `MultiplexedConnection::new_with_config`, which loses `ConnectionManager`'s auto-reconnect. | same | same | `enable-rustls-ring` (plain `enable-rustls` = aws-lc) | via redis | aws-lc |
+| rustls + ring | rustls `default-features=false`. Builds its own `ClientConfig::builder()` from the process default provider, which is ring because only ring is compiled. Custom CA and mTLS go through `TlsCertificates` (PEM). For full `reseetz_tls` config reuse, wrap our own tokio-rustls stream in `MultiplexedConnection::new_with_config`, which loses `ConnectionManager`'s auto-reconnect. | same | same | `enable-rustls-ring` (plain `enable-rustls` = aws-lc) | via redis | aws-lc |
 | Pooling | none needed: `MultiplexedConnection`/`ConnectionManager` are `Clone` and pipeline | same | same | built-in | pool wrapper; only useful for blocking commands | — |
 
 ## 3. Migrations
@@ -136,10 +136,10 @@ redis = { version = "1.8.2", default-features = false, features = ["tokio-rustls
 ```
 
 Do **not** add `tokio-postgres-rustls`. It pulls x509-cert/der/spki and a second `const-oid`. The
-connector is about 70 lines in a new `rb-db` crate:
+connector is about 70 lines in a new `reseetz-db` crate:
 
 - `MakeTlsConnect<Socket>` wraps a `tokio_rustls::TlsConnector` built from
-  `rb_tls::client_config(ClientOptions { alpn: vec![b"postgresql".to_vec()], .. })`.
+  `reseetz_tls::client_config(ClientOptions { alpn: vec![b"postgresql".to_vec()], .. })`.
   - Don't reuse the HTTP ALPN list. PostgreSQL 17+ checks ALPN.
 - `TlsConnect::connect` returns a boxed `Send` future.
 - `TlsStream::channel_binding()` returns `ChannelBinding::none()`.
@@ -149,14 +149,14 @@ connector is about 70 lines in a new `rb-db` crate:
 ### Crate layout and features
 
 ```toml
-# crates/rb-db/Cargo.toml: one crate, two optional backends, default build unchanged
+# crates/reseetz-db/Cargo.toml: one crate, two optional backends, default build unchanged
 [features]
 postgres = ["dep:tokio-postgres", "dep:deadpool-postgres", "dep:crc32fast"]
 valkey = ["dep:redis"]
 
 [dependencies]
-rb-core.workspace = true
-rb-tls.workspace = true
+reseetz-core.workspace = true
+reseetz-tls.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 rustls.workspace = true
@@ -166,18 +166,18 @@ crc32fast = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
 ```
 
-`rb-server` and `apps/rb` forward the features: `postgres = ["rb-db/postgres"]`,
-`valkey = ["rb-db/valkey"]`. Put `sql/migrations/` and `sql/queries/` at the repo root, copied
+`reseetz-server` and `apps/reseetz` forward the features: `postgres = ["reseetz-db/postgres"]`,
+`valkey = ["reseetz-db/valkey"]`. Put `sql/migrations/` and `sql/queries/` at the repo root, copied
 verbatim from golang-build.
 
 ### Fakes and tests
 
-- **`UserStore`** (rb-server) keeps `MemoryStore`. Add `PgUserStore(deadpool_postgres::Pool)` under
+- **`UserStore`** (reseetz-server) keeps `MemoryStore`. Add `PgUserStore(deadpool_postgres::Pool)` under
   `postgres`. Mirror the sqlc pair:
   - `list` maps to `SELECT id, name FROM users WHERE id > $1 ORDER BY id LIMIT $2`.
   - `create` maps to `INSERT … RETURNING id, name`.
   - Prepare both with `prepare_cached`.
-- **Cache.** Add an async `Cache` trait (`get`, `set(ttl)`, `invalidate(ns)`) in rb-core, std-only
+- **Cache.** Add an async `Cache` trait (`get`, `set(ttl)`, `invalidate(ns)`) in reseetz-core, std-only
   with `BoxFut`.
   - `MemoryCache` wraps today's `kv::Memory<String>`.
   - `ValkeyCache` uses a `ConnectionManager` with `GET` / `SET EX`.
@@ -186,12 +186,12 @@ verbatim from golang-build.
 - **`Migrator` trait.** Methods: `status`, `up_all`, `up_one`, `down_one`, `force`. Two impls:
   - `PgMigrator` (embedded files).
   - `FakeMigrator`: an in-memory version + dirty flag, a port of the Go fake.
-  - `rb migrate --fake` uses the fake, as in Go.
+  - `reseetz migrate --fake` uses the fake, as in Go.
 - **Real-backend tests.**
-  - Location: `apps/rb/tests/e2e.rs` (one binary, per AGENTS.md), `#[cfg(feature = "postgres")]`.
-  - Gating: skipped unless `RB_TEST_DATABASE_URL` / `RB_TEST_VALKEY_URL` is set, so `cargo t`
+  - Location: `apps/reseetz/tests/e2e.rs` (one binary, per AGENTS.md), `#[cfg(feature = "postgres")]`.
+  - Gating: skipped unless `RESEETZ_TEST_DATABASE_URL` / `RESEETZ_TEST_VALKEY_URL` is set, so `cargo t`
     stays offline.
-  - Isolation: a small `TestDb` helper does `CREATE DATABASE rb_test_<id>`, runs the embedded
+  - Isolation: a small `TestDb` helper does `CREATE DATABASE reseetz_test_<id>`, runs the embedded
     migrations (up, then down, then up, to exercise the down files) and drops the database
     afterwards. This replaces `#[sqlx::test]`.
   - CI: one `integration` job with GitHub Actions `services:` for `postgres:17` and

@@ -6,11 +6,11 @@ on:
   push:
     branches: [main]
     paths:
-      - "crates/rb-boundary-example/**"
+      - "crates/reseetz-boundary-example/**"
       - ".github/workflows/miri.yml"
   pull_request:
     paths:
-      - "crates/rb-boundary-example/**"
+      - "crates/reseetz-boundary-example/**"
       - ".github/workflows/miri.yml"
   schedule:
     - cron: "17 4 * * *"
@@ -57,4 +57,4 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
       - run: rustup toolchain install nightly --profile minimal --component miri,rust-src
       - run: cargo +nightly miri setup
-      - run: cargo +nightly miri test --locked -p rb-boundary-example
+      - run: cargo +nightly miri test --locked -p reseetz-boundary-example

@@ -15,7 +15,7 @@ lint = "clippy --all-targets -- -D warnings"
 # Tests through nextest (one process per test, parallel across binaries).
 t = "nextest run"
 # Tests in a single crate without touching the rest.
-tc = "nextest run -p rb-core"
+tc = "nextest run -p reseetz-core"
 
 [env]
 # Tests and tools that look at this get short backtraces without slowing the build.

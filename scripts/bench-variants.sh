@@ -4,11 +4,11 @@
 # and the host's load recorded. Each variant is a space-separated list of VAR=value settings.
 #
 #   scripts/bench-variants.sh [-r ROUNDS] [-n RUNS] [-p PREPARE] [-c CONCLUDE] -- CMD -- VARIANT...
-#   scripts/bench-variants.sh -p 'echo "// b $RANDOM" >> crates/rb-core/src/lib.rs' \
-#     -c 'git checkout -q -- crates/rb-core/src/lib.rs' -- 'cargo test --workspace --no-run -q' -- \
-#     'RB_DEFAULT=1' 'CARGO_PROFILE_DEV_CODEGEN_UNITS=16'
+#   scripts/bench-variants.sh -p 'echo "// b $RANDOM" >> crates/reseetz-core/src/lib.rs' \
+#     -c 'git checkout -q -- crates/reseetz-core/src/lib.rs' -- 'cargo test --workspace --no-run -q' -- \
+#     'RESEETZ_DEFAULT=1' 'CARGO_PROFILE_DEV_CODEGEN_UNITS=16'
 #
-# Compare against cargo's real default with a variable nothing reads (RB_DEFAULT=1 above). Naming the
+# Compare against cargo's real default with a variable nothing reads (RESEETZ_DEFAULT=1 above). Naming the
 # default value isn't the same: CARGO_PROFILE_DEV_CODEGEN_UNITS=256 also applies to dependencies,
 # which get 16 by default.
 #

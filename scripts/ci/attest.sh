@@ -3,7 +3,7 @@
 # head and verify it. Two phases, so the job only installs Rust when there is something to verify:
 #
 #   scripts/ci/attest.sh fetch    eligibility + the attestation; prints verify=true|false
-#   scripts/ci/attest.sh verify   rb-attest verify against the base's allowlist and the gate's plan
+#   scripts/ci/attest.sh verify   reseetz-attest verify against the base's allowlist and the gate's plan
 #
 # Env: REPO, HEAD_SHA, BASE_SHA, HEAD_REF, GH_TOKEN; ATTEST_DIR (scratch; default $RUNNER_TEMP);
 # GITHUB_STEP_SUMMARY when set. The checkout must hold both commits (fetch-depth: 0).
@@ -21,7 +21,7 @@ ineligible() {
     case "$path" in
       # What decides what a green means: workflows, CI policy and tool pins, the signer
       # allowlist, the verifier and the gate's plan.
-      .github/* | ci/* | deny.toml | crates/rb-attest/* | scripts/ci/* | scripts/prepush.sh)
+      .github/* | ci/* | deny.toml | crates/reseetz-attest/* | scripts/ci/* | scripts/prepush.sh)
         echo "it changes $path (workflow or CI policy)"
         return 0 ;;
       # What decides how the verifier builds and runs, since it is built from the PR's checkout: a
@@ -67,7 +67,7 @@ verify() {
   fi
   # What the gate must have run: its own plan for this PR's change.
   required="$(PREPUSH_BASE="$BASE_SHA" scripts/prepush.sh --plan | paste -sd, -)"
-  out="$(cargo run --locked -q -p rb-attest --profile ci -- verify --commit "$HEAD_SHA" \
+  out="$(cargo run --locked -q -p reseetz-attest --profile ci -- verify --commit "$HEAD_SHA" \
     --signers "$ATTEST_DIR/signers" --require "$required" --attestation "$ATTEST_DIR/attestation")" || rc=$?
   case "$rc" in
     0) note "Verified ${HEAD_SHA:0:12}: ${out#verified: }. Required: ${required:-nothing}." ;;

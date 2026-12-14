@@ -1,8 +1,8 @@
 {
-  "name": "rb-web",
+  "name": "reseetz-web",
   "version": "0.0.0",
   "private": true,
-  "description": "rust-build web UI: React SPA embedded in `rb serve` (crates/rb-web).",
+  "description": "reseetz web UI: React SPA embedded in `reseetz serve` (crates/reseetz-web).",
   "type": "module",
   "packageManager": "bun@1.4.5",
   "engines": {

@@ -18,18 +18,18 @@ why() {
   printf '%s\n' "$@" | ineligible "$ref"
 }
 
-[[ -z "$(why feature/x crates/rb-core/src/lib.rs docs/guide.md)" ]] || fail "an ordinary change is ineligible: $(why feature/x crates/rb-core/src/lib.rs)"
+[[ -z "$(why feature/x crates/reseetz-core/src/lib.rs docs/guide.md)" ]] || fail "an ordinary change is ineligible: $(why feature/x crates/reseetz-core/src/lib.rs)"
 [[ -z "$(why feature/x)" ]] || fail "an empty change is ineligible"
 [[ "$(why release/v1.2.3 README.md)" == "a release PR runs full CI" ]] || fail "release PR: $(why release/v1.2.3 README.md)"
-for p in .github/workflows/ci.yml ci/tools.txt ci/attest-signers.txt deny.toml crates/rb-attest/src/lib.rs scripts/ci/changes.sh scripts/prepush.sh; do
+for p in .github/workflows/ci.yml ci/tools.txt ci/attest-signers.txt deny.toml crates/reseetz-attest/src/lib.rs scripts/ci/changes.sh scripts/prepush.sh; do
   [[ "$(why feature/x src/a.rs "$p")" == "it changes $p (workflow or CI policy)" ]] || fail "$p is policy: $(why feature/x src/a.rs "$p")"
 done
 for p in Cargo.toml Cargo.lock .cargo/config.toml rust-toolchain rust-toolchain.toml; do
   [[ "$(why feature/x src/a.rs "$p")" == "it changes $p (how the verifier is built)" ]] || fail "$p builds the verifier: $(why feature/x src/a.rs "$p")"
 done
-[[ -z "$(why feature/x scripts/release/release.sh crates/rb-core/Cargo.toml)" ]] || fail "release scripts and another crate's manifest are covered by the statement"
+[[ -z "$(why feature/x scripts/release/release.sh crates/reseetz-core/Cargo.toml)" ]] || fail "release scripts and another crate's manifest are covered by the statement"
 
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/rb-test-attest-ci.XXXXXX")"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/reseetz-test-attest-ci.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 export GITHUB_STEP_SUMMARY="$tmp/summary" ATTEST_DIR="$tmp" REPO=o/r HEAD_REF=feature/x
 # Git in a scratch repository: no host config, a fixed identity. A function, so each subshell
@@ -79,13 +79,13 @@ grep -q 'Not attested' "$tmp/summary" || fail "no not-attested summary: $(cat "$
 gh() {
   case "$*" in
     *git/ref/attest/*) echo 0123abcd ;;
-    *contents/attestation?ref=0123abcd*) echo "rb-attest v1" ;;
+    *contents/attestation?ref=0123abcd*) echo "reseetz-attest v1" ;;
     *) return 1 ;;
   esac
 }
 out="$(fetch 2>/dev/null)" || fail "fetch with an attestation failed"
 grep -qx 'verify=true' <<<"$out" || fail "fetch with an attestation: $out"
-[[ "$(cat "$tmp/attestation")" == "rb-attest v1" ]] || fail "attestation not saved"
+[[ "$(cat "$tmp/attestation")" == "reseetz-attest v1" ]] || fail "attestation not saved"
 
 # A base without an allowlist rejects before running anything.
 rc=0

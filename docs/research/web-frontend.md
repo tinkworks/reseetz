@@ -1,4 +1,4 @@
-# Web frontend for rust-build: TypeScript vs Rust
+# Web frontend for reseetz: TypeScript vs Rust
 
 Research date: 2026-11-21. Versions come from the npm registry and the crates.io API, queried that
 day. Benchmark figures come from the js-framework-benchmark `results.json` at commit `1470e553da`
@@ -7,8 +7,8 @@ day. Benchmark figures come from the js-framework-benchmark `results.json` at co
 ## TL;DR
 
 **Build `web/` as a TypeScript SPA: React 19.3, Vite 8, TanStack Router, Tailwind v4, and
-shadcn/ui on Radix. Use bun, and follow typescript-build's conventions.** A small `crates/rb-web`
-crate embeds the built assets in the `rb` binary behind a `web` cargo feature. Types flow one way,
+shadcn/ui on Radix. Use bun, and follow typescript-build's conventions.** A small `crates/reseetz-web`
+crate embeds the built assets in the `reseetz` binary behind a `web` cargo feature. Types flow one way,
 Rust → TS: ts-rs generates them from the serde DTOs behind a `ts` feature. Utoipa/OpenAPI comes
 later, if the API grows or outside clients appear.
 
@@ -24,8 +24,8 @@ Three findings decided it:
    114.9 kB. First paint is also close: React 228 ms, Leptos 236 ms, Dioxus 537 ms. The WASM
    frameworks are faster at bulk DOM updates (unweighted geomean vs vanilla: about 1.26 against
    React's 1.78). That gap doesn't matter for a dashboard rendering hundreds of rows.
-3. **Fit with rust-build's rules and dev loop.** `leptos_axum` 0.8 and `dioxus-server` 0.7 depend
-   on `tower-http` 0.6, while rust-build uses 0.7. Dioxus also uses `tokio-tungstenite` 0.28, while
+3. **Fit with reseetz's rules and dev loop.** `leptos_axum` 0.8 and `dioxus-server` 0.7 depend
+   on `tower-http` 0.6, while reseetz uses 0.7. Dioxus also uses `tokio-tungstenite` 0.28, while
    axum uses 0.29. Both clash with the `deny.toml` one-version rule. A WASM frontend also needs a
    second target with its own CI cache, plus `wasm-bindgen-cli`/`wasm-opt` pinned exactly. Vite's
    HMR updates in milliseconds; a Rust frontend recompiles. Keeping the boundary at HTTP means you
@@ -35,7 +35,7 @@ Three findings decided it:
 
 ## 1. Context
 
-- **rust-build** runs axum 0.8 on hyper-util, with HTTP/1.1, h2 and h2c, TLS on rustls/ring, and
+- **reseetz** runs axum 0.8 on hyper-util, with HTTP/1.1, h2 and h2c, TLS on rustls/ring, and
   WebSockets at `/ws`. Its JSON API covers `/api/info`, `/api/users` (cursor pagination),
   `/api/token`, `/api/me`, `/api/admin/traffic`, `/api/admin/healthchecks`, `/healthz` and
   `/readyz`. Errors use one envelope: `{"error":{"code","message"}}`.
@@ -76,7 +76,7 @@ Three findings decided it:
 | **Vite 8 + React 19.3 SPA + TanStack Router** | **Recommended.** Plain static output that axum can embed. Type-safe routes and search params (for example `?pageSize=&cursor=`). Automatic route code splitting through `@tanstack/router-plugin`. |
 | Vite 8 + React Router 8 (declarative or data mode) | Equally viable and the most familiar. It's also the easiest port from golang-build's react-router-dom 7, since v8 [removed `react-router-dom`](https://remix.run/blog/react-router-v8) and requires React ≥19.2.7 and Vite ≥7. Its search params are less strictly typed than TanStack Router's. |
 | TanStack Start 1.0 (stable [2026-10-13](https://tanstack.com/blog/tanstack-start-1-0)) | Built for SSR and server functions running on a JS server (Nitro). Its [SPA mode](https://tanstack.com/start/latest/docs/framework/react/guide/spa-mode) can prerender a shell. In front of axum it is mostly unused weight. Worth revisiting if SSR/SEO becomes a requirement, which would mean a Bun or Node sidecar. |
-| React Router 8 framework mode, SSR | Same problem: needs a JS server next to axum, so `rb` stops being a single binary. |
+| React Router 8 framework mode, SSR | Same problem: needs a JS server next to axum, so `reseetz` stops being a single binary. |
 | Next 16 `output: "export"` | Static export works, but dynamic routes need `generateStaticParams`. Next's build and conventions are heavy for a client-only app, and no server features would be used. Rejected. |
 
 ### B. Rust frontend
@@ -113,17 +113,17 @@ Scale: ●●● strong · ●● adequate · ● weak. "A" means the recommende
 | Initial load (compressed framework + app, js-framework-benchmark) | ●● React 51.4 kB, first paint 228 ms | ●● 48.8 kB, 236 ms | ●●● HTML first, then hydrate; islands ship less WASM | ● 114.9 kB, 537 ms | ●● 56.8 kB / 47.2 kB; 260 / 215 ms | ●●● HTML + htmx (about 16 kB gz) |
 | Runtime responsiveness (geomean vs vanilla, 9 CPU tests, lower is better) | ●● 1.78 (`swap1k` 87 ms is the outlier; virtualize big lists) | ●●● 1.26 | ●●● 1.26 | ●●● 1.26 | ●● 1.47 (Yew) / ●●● 1.29 (Sycamore) | ●● each interaction is a server round trip |
 | Memory at ready (MB) | ●● 1.18 | ●●● 0.64 | ●●● | ●● 0.76 | ●● 0.73 / 0.64 | ●●● |
-| SSR / hydration in the `rb` binary | ● SPA only. Prerendering the shell is possible; real SSR needs a JS sidecar | ● | ●●● in-process with axum | ●●● in-process (`dioxus::serve`) | ●● | ●●● |
+| SSR / hydration in the `reseetz` binary | ● SPA only. Prerendering the shell is possible; real SSR needs a JS sidecar | ● | ●●● in-process with axum | ●●● in-process (`dioxus::serve`) | ●● | ●●● |
 | Accessibility primitives | ●●● Radix: WAI-ARIA patterns, focus management, keyboard, typeahead; very widely used | ● ports young, unmaintained or archived | ● | ●● 28 first-party primitives, young | ● the RustForWeb ports these relied on are archived | ●● native elements, Basecoat; hand-rolled ARIA for complex widgets |
 | Component ecosystem depth | ●●● shadcn (blocks, charts, data table, sonner, cmdk), TanStack Table/Virtual, Recharts | ● | ● | ●● | ● | ● |
 | shadcn/ui + Radix integration | ●●● first-party (`shadcn init -b radix`) | ● look-alikes | ● | ●● look-alike, Radix-modeled | ● | ● Basecoat look-alike |
 | Dev loop | ●●● Vite HMR with React Fast Refresh (state kept, ms); Tailwind v4 Vite plugin | ● view-macro hot reload for markup only; any logic change rebuilds wasm32 | ● rebuilds server and WASM in parallel | ●● Subsecond hot-patch; full rebuild on struct or dependency changes | ● rebuild | ● template change → recompile |
 | Rust → frontend types | ●● codegen (ts-rs or OpenAPI), checked by CI diff | ●●● same structs | ●●● plus server functions | ●●● plus server functions | ●●● | ●●● |
 | Testing | ●●● bun:test + happy-dom, Playwright + axe, Vitest browser mode if needed | ●● wasm-bindgen-test (headless browser) + Playwright | ●● | ●● | ●● | ●● Rust tests on HTML + Playwright |
-| Fit with rust-build dependency policy | ●●● only `include_dir` (no transitive deps beyond proc-macro2/quote) | ●● CSR crates stay off the server graph | ● tower-http 0.6 duplicate on 0.8; 0.9 still RC | ● tower-http 0.6, tokio-tungstenite 0.28, reqwest 0.12 | ●● | ●● askama adds syn 2 (already skipped) |
+| Fit with reseetz dependency policy | ●●● only `include_dir` (no transitive deps beyond proc-macro2/quote) | ●● CSR crates stay off the server graph | ● tower-http 0.6 duplicate on 0.8; 0.9 still RC | ● tower-http 0.6, tokio-tungstenite 0.28, reqwest 0.12 | ●● | ●● askama adds syn 2 (already skipped) |
 | CI cost | ●● bun install + lint/type/test/build (seconds with Rolldown) + Playwright Chromium | ● wasm32 target + its own cache + wasm-bindgen-cli/wasm-opt/cargo-leptos | ● server compiled twice (`ssr` + `hydrate`) | ● plus `dx` | ● | ●●● Rust only |
 | Hiring and maintenance | ●●● react 275M/wk, Vite 289M/wk npm downloads; LLM-friendly; shadcn ships agent skills | ● leptos about 2.06M crates.io downloads per window; breaking changes every minor (0.7 rewrite, 0.9 RC) | ● | ● 0.8 alpha "ships breaking changes" | ● | ●● plain HTML skills |
-| Strip-out (delete the frontend cleanly) | ●●● HTTP boundary: delete `web/` + `crates/rb-web` + one feature | ●●● if CSR in its own workspace | ● SSR threads `ssr`/`hydrate` features and server functions through the server | ● | ●● | ● templates live inside handlers |
+| Strip-out (delete the frontend cleanly) | ●●● HTTP boundary: delete `web/` + `crates/reseetz-web` + one feature | ●●● if CSR in its own workspace | ● SSR threads `ssr`/`hydrate` features and server functions through the server | ● | ●● | ● templates live inside handlers |
 
 Notes on the evidence:
 
@@ -161,7 +161,7 @@ Notes on the evidence:
 | TypeScript | typescript **~6.0** (6.0.3). Not 7.0.2: typescript-eslint 8.73 requires `typescript <6.1.0` | 6.0.3 |
 | Lint | eslint 10 + typescript-eslint + @stylistic + eslint-plugin-react-hooks; reuse typescript-build's `baseRules` and typed config | 10.15.0 / 8.73.0 / 6.0.1 / 7.1.1 |
 | Unit and component tests | bun:test + @happy-dom/global-registrator + @testing-library/react | bun / 21.0.4 / 16.3.3 |
-| E2E and a11y | @playwright/test + @axe-core/playwright against a real `rb serve` | 1.65.1 / 4.14.0 |
+| E2E and a11y | @playwright/test + @axe-core/playwright against a real `reseetz serve` | 1.65.1 / 4.14.0 |
 | Dead code | knip (ignore `src/components/ui/**`, `src/api/gen/**`, `routeTree.gen.ts`) | 6.47.0 |
 
 Why these choices:
@@ -183,7 +183,7 @@ Why these choices:
   (`@vitest/browser-playwright`) only if component tests need a real browser beyond what Playwright
   e2e covers. Radix positioning and pointer-capture behavior is unreliable in happy-dom.
 - **Turbo and lefthook are optional.** A single package in a cargo repo gains little from turbo,
-  and the CI path filter gives coarse caching. rust-build has no git hooks, and a root
+  and the CI path filter gives coarse caching. reseetz has no git hooks, and a root
   `lefthook.yml` would make strip-out messier. Keep the script names identical to
   typescript-build's so either can be added later.
 - **typescript-build rules that apply directly:**
@@ -197,7 +197,7 @@ Why these choices:
 ### Directory layout
 
 ```
-rust-build/
+reseetz/
   web/                                  # the whole frontend; delete to strip it
     package.json  bun.lock  bunfig.toml # bunfig: [test] preload happy-dom, coverage → ./coverage
     index.html  vite.config.ts  components.json (shadcn, base: radix)
@@ -218,23 +218,23 @@ rust-build/
       components/ui/                    # shadcn (vendored)
       components/                       # app components
     test/                               # bun:test suites, fakes/ (FakeApiClient, FakeTimer, FakeSocket)
-    e2e/                                # Playwright specs + axe scans, run against `rb serve`
+    e2e/                                # Playwright specs + axe scans, run against `reseetz serve`
     dist/                               # build output (gitignored)
-  crates/rb-web/                        # serves web/dist from inside the binary
+  crates/reseetz-web/                        # serves web/dist from inside the binary
     Cargo.toml  build.rs  src/lib.rs
 ```
 
 ## 5. Serving strategy (axum)
 
-### Production: embedded in `rb`, behind a feature
+### Production: embedded in `reseetz`, behind a feature
 
-- **Feature flag.** `apps/rb` gets `[features] web = ["dep:rb-web"]`, and `rb serve` mounts the SPA
+- **Feature flag.** `apps/reseetz` gets `[features] web = ["dep:reseetz-web"]`, and `reseetz serve` mounts the SPA
   only under `#[cfg(feature = "web")]`. A plain `cargo c`, `cargo t` or CI `lint` never needs bun.
-  `make dist` and the Dockerfile build `web/` first, then run `cargo build --profile dist -p rb
+  `make dist` and the Dockerfile build `web/` first, then run `cargo build --profile dist -p reseetz
   --features web`.
 - **Why `include_dir` 0.7.4 rather than rust-embed.**
   - `rust-embed` 8.14 pulls `sha2 0.11` (via `rust-embed-utils`), which brings `digest 0.11`.
-    rust-build already has `digest 0.10` through tungstenite's `sha1 0.10`, so `cargo deny` fails
+    reseetz already has `digest 0.10` through tungstenite's `sha1 0.10`, so `cargo deny` fails
     on the duplicate. That is exactly the kind of duplicate `AGENTS.md` says to avoid when we can
     control it.
   - `include_dir` depends only on `include_dir_macros`, and that crate depends only on
@@ -249,7 +249,7 @@ rust-build/
 - **build.rs** (it must exist in any build, even without bun):
 
 ```rust
-// crates/rb-web/build.rs — point RB_WEB_DIST at web/dist, or an empty dir if it isn't built.
+// crates/reseetz-web/build.rs — point RESEETZ_WEB_DIST at web/dist, or an empty dir if it isn't built.
 fn main() {
     let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
     let dist = manifest.join("../../web/dist");
@@ -261,12 +261,12 @@ fn main() {
         std::fs::create_dir_all(&empty).expect("create empty dist");
         empty
     };
-    println!("cargo:rustc-env=RB_WEB_DIST={}", dir.display());
+    println!("cargo:rustc-env=RESEETZ_WEB_DIST={}", dir.display());
 }
 ```
 
 - **Lookup at startup** (`lib.rs`):
-  - `static DIST: Dir = include_dir!("$RB_WEB_DIST");`
+  - `static DIST: Dir = include_dir!("$RESEETZ_WEB_DIST");`
   - Walk `DIST` into a `HashMap<&'static str, Asset>`. Each `Asset` holds the bytes, an optional
     `.br` sibling and an optional `.gz` sibling, the content type, a `"sha256"` ETag and a
     cache-control value.
@@ -288,7 +288,7 @@ fn main() {
   crate is added. tower-http's `CompressionLayer`, already on the router, skips responses that
   already carry `Content-Encoding`, so the API keeps on-the-fly gzip and assets aren't compressed
   twice.
-- **Router change in `rb-server`.**
+- **Router change in `reseetz-server`.**
   - Move the JSON `not_found` fallback onto the nested `/api` router.
   - Expose `router_with_fallback(state, fallback: Router)`, which attaches the SPA as the top-level
     `fallback_service` *before* `.layer(...)`. Request ids, tracing, timeouts and the security
@@ -302,13 +302,13 @@ fn main() {
     inserts a `<style>` element, hence `'unsafe-inline'` for styles, or use a nonce. I have not
     tested this here; verify with Playwright.
   - A WASM frontend would also need `'wasm-unsafe-eval'` in `script-src`.
-- **HTTP/2 helps.** `rb` already speaks h2 under TLS, so route-split chunks and `modulepreload`
+- **HTTP/2 helps.** `reseetz` already speaks h2 under TLS, so route-split chunks and `modulepreload`
   share a single connection. Splitting aggressively is cheap.
 
 ### Other ways to serve it
 
 - **From disk.** Add tower-http's `fs` feature and use `ServeDir::new(dir).precompressed_br().
-  precompressed_gzip()` with a fallback `ServeFile(index.html)`, behind `rb serve --web-dir`. tokio-util,
+  precompressed_gzip()` with a fallback `ServeFile(index.html)`, behind `reseetz serve --web-dir`. tokio-util,
   percent-encoding and httpdate are already in `Cargo.lock`. Cache headers still need a
   per-path layer, and `ServeDir`'s fallback also answers missing `/assets/*`, so wrap it. Useful
   when ops wants to swap UI builds without a new binary.
@@ -316,11 +316,11 @@ fn main() {
   `index.html` from axum or the CDN. `/api` and `/ws` then live on another origin, which means CORS
   and `connect-src` changes. Not worth it at this scale.
 
-### Development: Vite dev server proxying to `rb`
+### Development: Vite dev server proxying to `reseetz`
 
-Run `make serve` (`rb serve` on 127.0.0.1:8080) and `cd web && bun run dev` (Vite on :5173) side
+Run `make serve` (`reseetz serve` on 127.0.0.1:8080) and `cd web && bun run dev` (Vite on :5173) side
 by side. You browse :5173: HMR and Fast Refresh come from Vite, and the API and WebSocket requests
-are proxied through to `rb`:
+are proxied through to `reseetz`:
 
 ```ts
 // web/vite.config.ts
@@ -330,8 +330,8 @@ import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
 import path from "node:path";
 
-// RB_API=https://127.0.0.1:8443 when `rb serve --self-signed` (secure: false accepts the dev cert).
-const target = process.env["RB_API"] ?? "http://127.0.0.1:8080";
+// RESEETZ_API=https://127.0.0.1:8443 when `reseetz serve --self-signed` (secure: false accepts the dev cert).
+const target = process.env["RESEETZ_API"] ?? "http://127.0.0.1:8080";
 const upstream = { target, changeOrigin: false, secure: false };
 
 export default defineConfig({
@@ -349,10 +349,10 @@ export default defineConfig({
 });
 ```
 
-- **Rust-only edits.** `bacon` keeps `rb` rebuilding, and the Vite tab just refetches.
-- **Checking the embedded build.** `bun run build && cargo run -p rb --features web -- serve`. The
+- **Rust-only edits.** `bacon` keeps `reseetz` rebuilding, and the Vite tab just refetches.
+- **Checking the embedded build.** `bun run build && cargo run -p reseetz --features web -- serve`. The
   build script re-runs when `web/dist` changes.
-- **Optional extra.** Have `rb serve --dev-proxy http://127.0.0.1:5173` reverse-proxy unknown
+- **Optional extra.** Have `reseetz serve --dev-proxy http://127.0.0.1:5173` reverse-proxy unknown
   paths to Vite, so the dev URL is the real origin (TLS, h2). It isn't needed at first, and the
   hyper-util client is already in the graph if it's wanted.
 
@@ -360,8 +360,8 @@ export default defineConfig({
 
 **Now: ts-rs 12.0.1, optional, from the existing serde DTOs.**
 
-- **Mark each DTO.** Add a `ts` feature to `rb-core` and `rb-server` (`ts = ["dep:ts-rs",
-  "rb-core/ts"]`). Mark DTOs with
+- **Mark each DTO.** Add a `ts` feature to `reseetz-core` and `reseetz-server` (`ts = ["dep:ts-rs",
+  "reseetz-core/ts"]`). Mark DTOs with
   `#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]`. The DTOs are `User`, `NewUser`,
   `Page<T>` (generic), `Info`, `TrafficStat`, `ProbeResult`, `TokenRequest`, plus a new
   serializable `ErrorEnvelope { error: ErrorDetail { code, message } }`, which replaces today's
@@ -371,7 +371,7 @@ export default defineConfig({
   `tag`, `skip_serializing_if` and similar, so `nextCursor` and `hasMore` come out matching the
   wire format.
 - **Generate with `make types`:**
-  `TS_RS_EXPORT_DIR=$(CURDIR)/web/src/api/gen TS_RS_LARGE_INT=number cargo test -p rb-server -p rb-core --features ts export_bindings`.
+  `TS_RS_EXPORT_DIR=$(CURDIR)/web/src/api/gen TS_RS_LARGE_INT=number cargo test -p reseetz-server -p reseetz-core --features ts export_bindings`.
   - `TS_RS_LARGE_INT=number` matters. ts-rs maps `i64`/`u64` (`User.id`, `uptimeSecs`,
     `TrafficStat.*`) to `bigint` by default, but serde_json sends JSON numbers.
   - Values above 2^53 would lose precision; serialize those as strings in Rust if they can occur.
@@ -381,7 +381,7 @@ export default defineConfig({
 - **CI guards against drift.** The `web` job runs `make types && git diff --exit-code
   web/src/api/gen`, so a Rust DTO change that isn't regenerated fails CI.
 - **Endpoints stay hand-mapped.** ts-rs types the bodies, not the routes. `web/src/api/client.ts`
-  maps routes to types for the nine or so routes, and Playwright e2e against a real `rb` catches route
+  maps routes to types for the nine or so routes, and Playwright e2e against a real `reseetz` catches route
   drift.
 
 **Later, when there are outside API consumers or many endpoints: OpenAPI.**
@@ -407,15 +407,15 @@ behind a feature plus the CI diff, option A gets most of the safety for very lit
 | --- | --- | --- |
 | Logic, hooks, API client | bun:test with `FakeApiClient`/`FakeTimer`; target under 100 ms per test | plain `cargo test` for non-DOM logic |
 | Components | bun:test + happy-dom + Testing Library for rendering and state. Radix popper and pointer-capture interactions go to Playwright | `wasm-bindgen-test` 0.3.80 in headless Chrome or Firefox (needs a webdriver in CI) |
-| E2E | Playwright 1.65 against `rb serve` built with `--features web` (real embedding, real headers, real `/ws`) | same Playwright suite |
+| E2E | Playwright 1.65 against `reseetz serve` built with `--features web` (real embedding, real headers, real `/ws`) | same Playwright suite |
 | Accessibility | `@axe-core/playwright` scan on every route, plus keyboard-path specs (dialog focus trap, menu typeahead) | same; more is at stake because the primitives are less proven |
 | Coverage gate | `bun test --coverage` + typescript-build's `coverage-thresholds.json` script | cargo-llvm-cov does not cover wasm32 well (not verified) |
-| Rust side | `rb-web` unit tests with a tiny fixture dist, covering 304, br/gz negotiation, `/assets` 404, SPA fallback, `/api` JSON 404. One e2e case in `apps/rb/tests/e2e.rs` | — |
+| Rust side | `reseetz-web` unit tests with a tiny fixture dist, covering 304, br/gz negotiation, `/assets` 404, SPA fallback, `/api` JSON 404. One e2e case in `apps/reseetz/tests/e2e.rs` | — |
 
 ## 8. CI
 
-Add `.github/workflows/web.yml`, scoped like `desktop.yml`. It runs when `web/**`, `crates/rb-web/**`,
-`crates/rb-server/src/**` or `crates/rb-core/src/**` change.
+Add `.github/workflows/web.yml`, scoped like `desktop.yml`. It runs when `web/**`, `crates/reseetz-web/**`,
+`crates/reseetz-server/src/**` or `crates/reseetz-core/src/**` change.
 
 - **`web` job** (ubuntu, about 1–2 minutes warm):
   - install bun, then `bun install --frozen-lockfile` with `~/.bun/install/cache` cached by
@@ -423,10 +423,10 @@ Add `.github/workflows/web.yml`, scoped like `desktop.yml`. It runs when `web/**
   - `lint`, `lint:types`, `typecheck`, `test:coverage` + `coverage:check`, `dead-code`, `build`;
   - `make types` + the git diff check.
   - Rolldown makes `vite build` take seconds.
-- **`e2e` job:** download the `rb` artifact built with `--features web`, or build it with its own
+- **`e2e` job:** download the `reseetz` artifact built with `--features web`, or build it with its own
   rust-cache key `web-release`. Then `bunx playwright install --with-deps chromium` (cache
   `~/.cache/ms-playwright`) and `bun run e2e`.
-- **Installing bun.** rust-build's action allowlist doesn't include `oven-sh/setup-bun`. Either add
+- **Installing bun.** reseetz's action allowlist doesn't include `oven-sh/setup-bun`. Either add
   it to the policy, SHA-pinned and tracked by Dependabot, or use the GitHub-owned
   `actions/setup-node` with `npm i -g bun@1.4.5`.
 - **Existing jobs are unchanged.** `fmt`, `lint`, `deny`, `test` and `build` don't enable `web` or
@@ -448,8 +448,8 @@ Option B would instead add:
 
 To remove the web frontend:
 
-1. `rm -rf web crates/rb-web`.
-2. In `apps/rb/Cargo.toml`, delete the `web` feature and `rb-web` dependency lines. In `rb serve`,
+1. `rm -rf web crates/reseetz-web`.
+2. In `apps/reseetz/Cargo.toml`, delete the `web` feature and `reseetz-web` dependency lines. In `reseetz serve`,
    delete the `#[cfg(feature = "web")]` block that calls `router_with_fallback`.
 3. Delete the `ts` features and `cfg_attr(feature = "ts", …)` lines. `rg 'feature = "ts"'` finds
    them all. They are inert if left in place.
@@ -477,8 +477,8 @@ handlers.
 
 Versions and download counts: npm registry (`registry.npmjs.org/<pkg>/latest`,
 `api.npmjs.org/downloads/point/last-week/<pkg>`) and crates.io API (`crates.io/api/v1/crates/<name>`,
-`…/<version>/dependencies`), queried 2026-11-21. Local files: rust-build `README.md`, `AGENTS.md`,
-`Cargo.toml`, `deny.toml`, `crates/rb-server/src/*.rs`, `.github/workflows/*.yml`;
+`…/<version>/dependencies`), queried 2026-11-21. Local files: reseetz `README.md`, `AGENTS.md`,
+`Cargo.toml`, `deny.toml`, `crates/reseetz-server/src/*.rs`, `.github/workflows/*.yml`;
 typescript-build `README.md`, `AGENTS.md`, `package.json`, `build.ts`, `turbo.json`, `lefthook.yml`,
 `eslint*.mjs`, `knip.json`, `bunfig.toml`, `coverage-thresholds.json`; golang-build
 `web/package.json`, `web/vite.config.ts`, `web/dist`, `internal/handlers/spa.go`.

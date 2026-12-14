@@ -6,7 +6,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: "`rb --version`, or the commit you built."
+      description: "`reseetz --version`, or the commit you built."
     validations:
       required: true
   - type: input

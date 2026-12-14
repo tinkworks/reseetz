@@ -8,8 +8,8 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 O=${OUT:?set OUT}; mkdir -p "$O"
 export CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
-# Every link goes through a wrapper that logs its wall time (RB_LINKLOG) and can swap the linker
-# (RB_LD); set it for every scenario so the fingerprints match.
+# Every link goes through a wrapper that logs its wall time (RESEETZ_LINKLOG) and can swap the linker
+# (RESEETZ_LD); set it for every scenario so the fingerprints match.
 export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=$here/timed-cc
 WS=$(cargo metadata --no-deps --format-version 1 | python3 -I -c 'import json,sys; print(" ".join("-p "+p["name"] for p in json.load(sys.stdin)["packages"]))')
 T='cargo nextest run --locked --cargo-profile ci --profile ci --cargo-quiet'
@@ -19,20 +19,20 @@ hyperfine --runs 3 --prepare "rm -rf $O/rustup-home" --export-json "$O/toolchain
   "env RUSTUP_HOME=$O/rustup-home rustup toolchain install $(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml) --profile minimal -c clippy,rustfmt"
 rm -rf "$O/rustup-home"
 hyperfine --runs 3 --prepare 'cargo clean -q' --export-json "$O/cold.json" "$T"
-cargo clean -q; RB_LINKLOG=$O/link-cold.log cargo test --no-run --locked --profile ci --workspace --timings -q
+cargo clean -q; RESEETZ_LINKLOG=$O/link-cold.log cargo test --no-run --locked --profile ci --workspace --timings -q
 cp target/cargo-timings/cargo-timing.html "$O/timing-cold.html"
 # "CI-warm": dependencies built, workspace crates not (what rust-cache restores).
 build; hyperfine --runs 5 --prepare "cargo clean -q --profile ci $WS" --export-json "$O/ciwarm.json" "$T"
-cargo clean -q --profile ci $WS; RB_LINKLOG=$O/link-ciwarm.log cargo test --no-run --locked --profile ci --workspace --timings -q
+cargo clean -q --profile ci $WS; RESEETZ_LINKLOG=$O/link-ciwarm.log cargo test --no-run --locked --profile ci --workspace --timings -q
 cp target/cargo-timings/cargo-timing.html "$O/timing-ciwarm.html"
 build; hyperfine --runs 5 --warmup 1 --export-json "$O/nochange.json" "$T"
 for _ in 1 2 3 4 5; do $T 2>&1 | grep -E 'Summary \['; done | tee "$O/exec.txt"
-hyperfine --runs 5 --warmup 1 --prepare 'echo "// bench $RANDOM" >> crates/rb-core/src/lib.rs' \
-  --conclude 'git checkout -q -- crates/rb-core/src/lib.rs' --export-json "$O/edit-core.json" "$T"
-hyperfine --runs 5 --warmup 1 --prepare 'echo "// bench $RANDOM" >> crates/rb-tokens/src/lib.rs' \
-  --conclude 'git checkout -q -- crates/rb-tokens/src/lib.rs' --export-json "$O/edit-tokens.json" "$T"
+hyperfine --runs 5 --warmup 1 --prepare 'echo "// bench $RANDOM" >> crates/reseetz-core/src/lib.rs' \
+  --conclude 'git checkout -q -- crates/reseetz-core/src/lib.rs' --export-json "$O/edit-core.json" "$T"
+hyperfine --runs 5 --warmup 1 --prepare 'echo "// bench $RANDOM" >> crates/reseetz-tokens/src/lib.rs' \
+  --conclude 'git checkout -q -- crates/reseetz-tokens/src/lib.rs' --export-json "$O/edit-tokens.json" "$T"
 for ld in bfd lld mold; do
-  RB_LD=$ld RB_LINKLOG=$O/link-$ld.log hyperfine --runs 5 --warmup 1 \
+  RESEETZ_LD=$ld RESEETZ_LINKLOG=$O/link-$ld.log hyperfine --runs 5 --warmup 1 \
     --prepare "cargo clean -q --profile ci $WS" --export-json "$O/ld-$ld.json" "$T"
 done
 cargo clippy --locked --all-targets --profile ci -q -- -D warnings
@@ -43,9 +43,9 @@ hyperfine --runs 5 --warmup 1 --export-json "$O/deny.json" "cargo deny --locked 
 # An always-warm machine: dev profile, incremental on, after a one-line edit.
 (unset CARGO_INCREMENTAL; cargo nextest run --cargo-quiet --no-run
  hyperfine --runs 5 --warmup 1 --export-json "$O/warm-dev.json" \
-  --prepare 'echo "// bench $RANDOM" >> crates/rb-core/src/lib.rs' --conclude 'git checkout -q -- crates/rb-core/src/lib.rs' \
-  -n 'rb-core edit, all tests' 'cargo nextest run --cargo-quiet' \
-  --prepare 'echo "// bench $RANDOM" >> crates/rb-tokens/src/lib.rs' --conclude 'git checkout -q -- crates/rb-tokens/src/lib.rs' \
-  -n 'rb-tokens edit, all tests' 'cargo nextest run --cargo-quiet' \
-  --prepare 'echo "// bench $RANDOM" >> crates/rb-tokens/src/lib.rs' --conclude 'git checkout -q -- crates/rb-tokens/src/lib.rs' \
-  -n 'rb-tokens edit, impacted packages' 'cargo nextest run --cargo-quiet -p rb-tokens -p rb-server -p rb')
+  --prepare 'echo "// bench $RANDOM" >> crates/reseetz-core/src/lib.rs' --conclude 'git checkout -q -- crates/reseetz-core/src/lib.rs' \
+  -n 'reseetz-core edit, all tests' 'cargo nextest run --cargo-quiet' \
+  --prepare 'echo "// bench $RANDOM" >> crates/reseetz-tokens/src/lib.rs' --conclude 'git checkout -q -- crates/reseetz-tokens/src/lib.rs' \
+  -n 'reseetz-tokens edit, all tests' 'cargo nextest run --cargo-quiet' \
+  --prepare 'echo "// bench $RANDOM" >> crates/reseetz-tokens/src/lib.rs' --conclude 'git checkout -q -- crates/reseetz-tokens/src/lib.rs' \
+  -n 'reseetz-tokens edit, impacted packages' 'cargo nextest run --cargo-quiet -p reseetz-tokens -p reseetz-server -p reseetz')

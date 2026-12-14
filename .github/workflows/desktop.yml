@@ -63,13 +63,13 @@ jobs:
         include:
           - os: macos-latest
             name: macos-aarch64
-            bin: rb-desktop
+            bin: reseetz-desktop
           - os: ubuntu-latest
             name: linux-x86_64
-            bin: rb-desktop
+            bin: reseetz-desktop
           - os: windows-latest
             name: windows-x86_64
-            bin: rb-desktop.exe
+            bin: reseetz-desktop.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -97,6 +97,6 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: rb-desktop-${{ matrix.name }}
+          name: reseetz-desktop-${{ matrix.name }}
           path: desktop/target/release/${{ matrix.bin }}
           retention-days: 14

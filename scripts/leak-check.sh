@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a command (by default the test suite) and fails if it leaves anything behind:
-#   - an `rb-test-*` entry (rb_testkit::PREFIX) in the temp dir or /tmp that wasn't there before;
+#   - an `reseetz-test-*` entry (reseetz_testkit::PREFIX) in the temp dir or /tmp that wasn't there before;
 #   - a process still running in the command's session after it exits. On Linux the command runs
 #     under `setsid`, so a process it orphaned keeps the session id and is found, even one that
 #     let go of the test's output (which nextest's `leak-timeout` can't see).
@@ -9,7 +9,7 @@
 #   scripts/leak-check.sh cargo nextest run --profile ci
 #
 # Exit status: the command's, if it failed; else 3 on a leak; else 0. Leaked processes are listed
-# and then killed, so one check doesn't feed the next. Another run creating `rb-test-*` entries at
+# and then killed, so one check doesn't feed the next. Another run creating `reseetz-test-*` entries at
 # the same time (a second worktree's tests) shows up as a leak: run it alone. LEAK_CHECK_DIRS
 # (space-separated) replaces the directories it looks in. See AGENTS.md, "Tests leave nothing
 # behind".
@@ -20,7 +20,7 @@ read -r -a dirs <<<"${LEAK_CHECK_DIRS:-${tmp%/} /tmp}"
 (($# > 0)) || set -- cargo nextest run --workspace
 
 # -H: a directory given as a symlink (macOS's /tmp -> private/tmp) is searched, not skipped.
-list_tmp() { find -H "${dirs[@]}" -mindepth 1 -maxdepth 1 -name 'rb-test-*' 2>/dev/null | LC_ALL=C sort -u; }
+list_tmp() { find -H "${dirs[@]}" -mindepth 1 -maxdepth 1 -name 'reseetz-test-*' 2>/dev/null | LC_ALL=C sort -u; }
 
 before=$(mktemp)
 after=$(mktemp)

@@ -50,14 +50,14 @@ describe("FetchApiClient", () => {
 
 	test("sends JSON bodies and bearer tokens", async () => {
 		const { calls, fetchFn } = fakeFetch([json({ token: "t", expiresAt: 5 }), json({ sub: "alice" }), json({ id: 9, name: "Bo" }, 201), json([])]);
-		const api = new FetchApiClient(fetchFn, "http://rb");
+		const api = new FetchApiClient(fetchFn, "http://reseetz");
 		expect(await api.issueToken({ sub: "alice", ttlSecs: 60 })).toEqual({ token: "t", expiresAt: 5 });
-		expect(calls[0]).toMatchObject({ url: "http://rb/api/token", init: { method: "POST", body: '{"sub":"alice","ttlSecs":60}' } });
+		expect(calls[0]).toMatchObject({ url: "http://reseetz/api/token", init: { method: "POST", body: '{"sub":"alice","ttlSecs":60}' } });
 		expect(new Headers(calls[0]?.init?.headers).get("content-type")).toBe("application/json");
 		expect(await api.me("t")).toEqual({ sub: "alice" });
 		expect(new Headers(calls[1]?.init?.headers).get("authorization")).toBe("Bearer t");
 		expect(await api.createUser({ name: "Bo" })).toEqual({ id: 9, name: "Bo" });
 		expect(await api.healthchecks()).toEqual([]);
-		expect(calls[3]?.url).toBe("http://rb/api/admin/healthchecks");
+		expect(calls[3]?.url).toBe("http://reseetz/api/admin/healthchecks");
 	});
 });

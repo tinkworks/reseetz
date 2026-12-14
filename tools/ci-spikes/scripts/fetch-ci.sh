@@ -5,7 +5,7 @@
 #
 #   tools/ci-spikes/scripts/fetch-ci.sh DIR 2026-12-05
 set -euo pipefail
-dir=${1:?output dir}; since=${2:?YYYY-MM-DD}; repo=${REPO:-tinkworks/rust-build}
+dir=${1:?output dir}; since=${2:?YYYY-MM-DD}; repo=${REPO:-tinkworks/reseetz}
 mkdir -p "$dir/jobs" "$dir/logs"
 for p in 1 2 3 4 5 6 7 8 9 10; do
   gh api "repos/$repo/actions/runs?per_page=100&page=$p&created=>=$since" >"$dir/runs_$p.json"

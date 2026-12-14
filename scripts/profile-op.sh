@@ -8,7 +8,7 @@
 # OPs are defined in scripts/profile/drive.py; categories in scripts/profile/categories.tsv.
 # For each OP it prints the median and p90 of CALLS timed calls (one keep-alive connection from
 # a Python client, after one warm-up call), the load average, and the category table. One
-# `rb serve` (the normal release build; perf names frames from its symbols) serves every OP, seeded
+# `reseetz serve` (the normal release build; perf names frames from its symbols) serves every OP, seeded
 # with USERS users first. -t TOP also lists the TOP frames behind each category, to check the map.
 # Linux only: needs `perf` (linux-tools) and perf_event_paranoid <= 2.
 # See docs/development.md, "Where an operation's time goes".
@@ -34,12 +34,12 @@ root=$(cd "$here/.." && pwd)
 # The release profile keeps symbols and strips debuginfo (`strip = "debuginfo"`), so frames are
 # named by function, not line; .eh_frame stays, which is what DWARF unwinding needs.
 target=${CARGO_TARGET_DIR:-$root/target}
-cargo build --release --locked -q -p rb --manifest-path "$root/Cargo.toml"
+cargo build --release --locked -q -p reseetz --manifest-path "$root/Cargo.toml"
 
 work=$(mktemp -d)
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 addr=127.0.0.1:$port
-"$target/release/rb" serve --addr "$addr" --log warn >"$work/serve.log" 2>&1 &
+"$target/release/reseetz" serve --addr "$addr" --log warn >"$work/serve.log" 2>&1 &
 server=$!
 trap 'kill $server 2>/dev/null || true; wait $server 2>/dev/null || true; rm -rf "$work"' EXIT
 for _ in $(seq 100); do

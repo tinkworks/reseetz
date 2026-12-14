@@ -1,7 +1,7 @@
 # Coverage-guided fuzz targets (cargo fuzz, libFuzzer). Its own workspace and lockfile, on the
 # nightly pinned in rust-toolchain.toml here; the main workspace never builds it. See docs/fuzzing.md.
 [package]
-name = "rb-fuzz"
+name = "reseetz-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -15,9 +15,9 @@ members = ["."]
 
 [dependencies]
 libfuzzer-sys = "0.4"
-rb-core = { path = "../crates/rb-core" }
-rb-tokens = { path = "../crates/rb-tokens" }
-rb-tunnel = { path = "../crates/rb-tunnel" } # strip:tunnel
+reseetz-core = { path = "../crates/reseetz-core" }
+reseetz-tokens = { path = "../crates/reseetz-tokens" }
+reseetz-tunnel = { path = "../crates/reseetz-tunnel" } # strip:tunnel
 
 # strip:tunnel begin
 [[bin]]

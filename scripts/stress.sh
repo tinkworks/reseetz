@@ -2,7 +2,7 @@
 # Runs the tests on an overloaded host on purpose, so load flakes show up here and not by
 # accident in CI. See docs/timing-tests.md.
 #
-#   scripts/stress.sh [cargo test selection args, e.g. -p rb-core]
+#   scripts/stress.sh [cargo test selection args, e.g. -p reseetz-core]
 #
 # Pass 1: one-process libtest at STRESS_FACTOR x cores threads (default 16), whole binaries.
 #         Fork-window flakes need other tests' threads forking in the same process.

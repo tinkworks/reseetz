@@ -1,7 +1,7 @@
 ------------------------------ MODULE JobLease ------------------------------
 (***************************************************************************)
-(* rb-jobs: one job's row, claimed, rescued and finished by competing      *)
-(* workers (crates/rb-jobs: the Store trait, MemStore and PgStore, and the *)
+(* reseetz-jobs: one job's row, claimed, rescued and finished by competing      *)
+(* workers (crates/reseetz-jobs: the Store trait, MemStore and PgStore, and the *)
 (* Runner). It models the protocol as it is; docs/verification.md says how *)
 (* to run it and what each config checks.                                  *)
 (*                                                                         *)

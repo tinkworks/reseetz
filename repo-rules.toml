@@ -50,7 +50,7 @@ files = ["**/*.rs", "**/Cargo.toml"]
 pattern = '\bunsafe\s*(\{|fn\b|impl\b|trait\b|extern\b)|#!?\[unsafe\(|\bunsafe_code\b'
 unless = '^\s*(#!\[forbid\(unsafe_code\)\]\s*(//.*)?|unsafe_code\s*=\s*"forbid"\s*(#.*)?)$'
 allow = [
-    { files = "crates/rb-boundary-example/**", why = "template example: a `MaybeUninit` byte ring buffer" }, # strip:boundary-example
+    { files = "crates/reseetz-boundary-example/**", why = "template example: a `MaybeUninit` byte ring buffer" }, # strip:boundary-example
 ]
 
 [[agree]]

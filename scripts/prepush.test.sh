@@ -39,19 +39,19 @@ expect_plan "repo-rules test" normal CONTRIBUTING.md
 expect_plan "repo-rules" normal .github/workflows/web.yml # strip:web
 
 # A Rust change outside the DTO crates: fmt, both clippy passes, tests; no deny, types, web.
-expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal crates/rb-tls/src/lib.rs
-expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal apps/rb/src/cmd/serve.rs
+expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal crates/reseetz-tls/src/lib.rs
+expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal apps/reseetz/src/cmd/serve.rs
 
 # The ts-rs DTO crates also check web/src/api/gen for drift. # strip:web
-expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc types test" normal crates/rb-server/src/api.rs # strip:web
+expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc types test" normal crates/reseetz-server/src/api.rs # strip:web
 
 # Dependency changes add the dependency policy.
 expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal Cargo.lock # strip:web
-expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc test" normal crates/rb-tls/Cargo.toml
+expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc test" normal crates/reseetz-tls/Cargo.toml
 # A DTO crate's manifest plans both deny and the ts-rs drift check. # strip:web
-expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal crates/rb-server/Cargo.toml # strip:web
-expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal crates/rb-core/Cargo.toml # strip:web
-expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal crates/rb-tokens/Cargo.toml # strip:web
+expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal crates/reseetz-server/Cargo.toml # strip:web
+expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal crates/reseetz-core/Cargo.toml # strip:web
+expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc types test" normal crates/reseetz-tokens/Cargo.toml # strip:web
 expect_plan "repo-rules lock-rules deny shear test" normal deny.toml
 
 # Web and desktop only run their own steps.
@@ -77,7 +77,7 @@ broken=$(mktemp -d)
 mkdir "$broken/ci"
 printf '#!/bin/sh\necho "changes.sh: no ci/paths.txt" >&2\nexit 1\n' >"$broken/ci/changes.sh"
 chmod +x "$broken/ci/changes.sh"
-got="$(PREPUSH_DIR="$broken" plan normal crates/rb-core/src/lib.rs 2>/dev/null)"
+got="$(PREPUSH_DIR="$broken" plan normal crates/reseetz-core/src/lib.rs 2>/dev/null)"
 rm -rf "$broken"
 [[ "$got" == "$(echo "$ALL_STEPS" | tr '\n' ' ' | sed 's/ $//')" ]] || fail "a failing changes.sh plans [$got], not every step"
 
@@ -86,7 +86,7 @@ expect_plan "script-tests repo-rules" normal scripts/prepush.sh
 expect_plan "script-tests repo-rules" normal .githooks/pre-push
 
 # --quick: fmt, host clippy, tests, and still only what the change affects.
-expect_plan "fmt clippy test" quick crates/rb-tls/src/lib.rs Cargo.lock
+expect_plan "fmt clippy test" quick crates/reseetz-tls/src/lib.rs Cargo.lock
 expect_plan "" quick docs/guide.md
 expect_plan "test" quick README.md
 
@@ -154,7 +154,7 @@ grep -q '^prepush: one skipped (tool not installed)$' <<<"$out" || fail "no skip
 # End to end: a change no step covers exits at once with nothing run.
 out="$(PREPUSH_CHANGED='' bash "$here/prepush.sh")" || fail "nothing-to-check run failed"
 [[ "$out" == "prepush: nothing to check (no file this gate covers changed)" ]] || fail "nothing-to-check output: $out"
-out="$(PREPUSH_CHANGED=crates/rb-core/src/lib.rs bash "$here/prepush.sh" --quick --plan | tr '\n' ' ')"
+out="$(PREPUSH_CHANGED=crates/reseetz-core/src/lib.rs bash "$here/prepush.sh" --quick --plan | tr '\n' ' ')"
 [[ "$out" == "fmt clippy test " ]] || fail "--quick --plan: $out"
 rc=0
 bash "$here/prepush.sh" --quick --all >/dev/null 2>&1 || rc=$?
@@ -187,12 +187,12 @@ scratch_git_env() {
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid \
     GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
 }
-attest_repo="$(mktemp -d "${TMPDIR:-/tmp}/rb-test-attest.XXXXXX")"
+attest_repo="$(mktemp -d "${TMPDIR:-/tmp}/reseetz-test-attest.XXXXXX")"
 trap 'rm -rf "$attest_repo"' EXIT
 out="$(
   set -e
   scratch_git_env
-  export RB_ATTEST_KEY="$attest_repo/key"
+  export RESEETZ_ATTEST_KEY="$attest_repo/key"
   cd "$attest_repo"
   git init -q
   echo key >key
@@ -212,7 +212,7 @@ sha="$(git -C "$attest_repo" rev-parse HEAD)"
 grep -q 'untracked file in the worktree' <<<"$out" && fail "the attested worktree saw an untracked file: $out"
 grep -q "^prepush: attested pass (fmt,test): refs/attest/$sha\$" <<<"$out" || fail "no attested line: $out"
 grep -q "^signed $sha fmt,test pass\$" <<<"$out" || fail "stored attestation: $out"
-out="$(RB_ATTEST_KEY="$attest_repo/missing" attest_head normal "" 2>&1)" && fail "attest_head without a key passed"
+out="$(RESEETZ_ATTEST_KEY="$attest_repo/missing" attest_head normal "" 2>&1)" && fail "attest_head without a key passed"
 grep -q 'needs a signing key' <<<"$out" || fail "no missing-key message: $out"
 
 # The changed files, from git: a rename at its old path too (code moved to docs/ still runs the

@@ -1577,225 +1577,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
-name = "rb"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "bytes",
- "clap",
- "futures-util",
- "http",
- "rb-client",
- "rb-core",
- "rb-db",
- "rb-jobs",
- "rb-server",
- "rb-telemetry",
- "rb-testkit",
- "rb-tls",
- "rb-tokens",
- "rb-tunnel",
- "rb-web",
- "ring",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rb-attest"
-version = "0.1.0"
-dependencies = [
- "rb-testkit",
- "ring",
- "tear-pbt",
- "thiserror",
-]
-
-[[package]]
-name = "rb-boundary-example"
-version = "0.1.0"
-
-[[package]]
-name = "rb-classify"
-version = "0.1.0"
-dependencies = [
- "rb-testkit",
- "tear-pbt",
-]
-
-[[package]]
-name = "rb-client"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "futures-util",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-telemetry",
- "rb-tls",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-rustls",
- "tokio-tungstenite",
- "tower",
- "tracing",
-]
-
-[[package]]
-name = "rb-core"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "loom",
- "serde",
- "serde_json",
- "tear-pbt",
- "ts-rs",
-]
-
-[[package]]
-name = "rb-db"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "deadpool-postgres",
- "rb-core",
- "rb-tls",
- "redis",
- "thiserror",
- "tokio",
- "tokio-postgres",
- "tokio-rustls",
- "tracing",
-]
-
-[[package]]
-name = "rb-jobs"
-version = "0.1.0"
-dependencies = [
- "prometheus-client",
- "rb-core",
- "rb-db",
- "ring",
- "serde",
- "serde_json",
- "tear-pbt",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "rb-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "futures-util",
- "http",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-db",
- "rb-jobs",
- "rb-telemetry",
- "rb-tls",
- "rb-tokens",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tower",
- "tower-http",
- "tracing",
- "ts-rs",
-]
-
-[[package]]
-name = "rb-telemetry"
-version = "0.1.0"
-dependencies = [
- "http",
- "opentelemetry",
- "opentelemetry-http",
- "opentelemetry-otlp",
- "opentelemetry_sdk",
- "prometheus-client",
- "thiserror",
- "tracing",
- "tracing-opentelemetry",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "rb-testkit"
-version = "0.1.0"
-
-[[package]]
-name = "rb-tls"
-version = "0.1.0"
-dependencies = [
- "rb-testkit",
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "thiserror",
- "webpki-roots",
-]
-
-[[package]]
-name = "rb-tokens"
-version = "0.1.0"
-dependencies = [
- "base64 0.23.1",
- "rb-core",
- "ring",
- "serde",
- "serde_json",
- "tear-pbt",
- "thiserror",
- "ts-rs",
-]
-
-[[package]]
-name = "rb-tunnel"
-version = "0.1.0"
-dependencies = [
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rb-core",
- "rb-telemetry",
- "rb-tls",
- "tear-pbt",
- "tokio",
- "tokio-rustls",
- "tracing",
-]
-
-[[package]]
-name = "rb-web"
-version = "0.1.0"
-dependencies = [
- "axum",
- "http",
- "http-body-util",
- "include_dir",
- "ring",
- "tokio",
- "tower",
- "tracing",
-]
-
-[[package]]
 name = "rcgen"
 version = "0.14.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1863,6 +1644,225 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "reseetz"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "bytes",
+ "clap",
+ "futures-util",
+ "http",
+ "reseetz-client",
+ "reseetz-core",
+ "reseetz-db",
+ "reseetz-jobs",
+ "reseetz-server",
+ "reseetz-telemetry",
+ "reseetz-testkit",
+ "reseetz-tls",
+ "reseetz-tokens",
+ "reseetz-tunnel",
+ "reseetz-web",
+ "ring",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "reseetz-attest"
+version = "0.1.0"
+dependencies = [
+ "reseetz-testkit",
+ "ring",
+ "tear-pbt",
+ "thiserror",
+]
+
+[[package]]
+name = "reseetz-boundary-example"
+version = "0.1.0"
+
+[[package]]
+name = "reseetz-classify"
+version = "0.1.0"
+dependencies = [
+ "reseetz-testkit",
+ "tear-pbt",
+]
+
+[[package]]
+name = "reseetz-client"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reseetz-core",
+ "reseetz-telemetry",
+ "reseetz-tls",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tower",
+ "tracing",
+]
+
+[[package]]
+name = "reseetz-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "loom",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "ts-rs",
+]
+
+[[package]]
+name = "reseetz-db"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "deadpool-postgres",
+ "redis",
+ "reseetz-core",
+ "reseetz-tls",
+ "thiserror",
+ "tokio",
+ "tokio-postgres",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "reseetz-jobs"
+version = "0.1.0"
+dependencies = [
+ "prometheus-client",
+ "reseetz-core",
+ "reseetz-db",
+ "ring",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "reseetz-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "http",
+ "hyper",
+ "hyper-util",
+ "reseetz-core",
+ "reseetz-db",
+ "reseetz-jobs",
+ "reseetz-telemetry",
+ "reseetz-tls",
+ "reseetz-tokens",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tower-http",
+ "tracing",
+ "ts-rs",
+]
+
+[[package]]
+name = "reseetz-telemetry"
+version = "0.1.0"
+dependencies = [
+ "http",
+ "opentelemetry",
+ "opentelemetry-http",
+ "opentelemetry-otlp",
+ "opentelemetry_sdk",
+ "prometheus-client",
+ "thiserror",
+ "tracing",
+ "tracing-opentelemetry",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "reseetz-testkit"
+version = "0.1.0"
+
+[[package]]
+name = "reseetz-tls"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "reseetz-testkit",
+ "rustls",
+ "rustls-pki-types",
+ "thiserror",
+ "webpki-roots",
+]
+
+[[package]]
+name = "reseetz-tokens"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "reseetz-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "thiserror",
+ "ts-rs",
+]
+
+[[package]]
+name = "reseetz-tunnel"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reseetz-core",
+ "reseetz-telemetry",
+ "reseetz-tls",
+ "tear-pbt",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+]
+
+[[package]]
+name = "reseetz-web"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http",
+ "http-body-util",
+ "include_dir",
+ "ring",
+ "tokio",
+ "tower",
+ "tracing",
+]
 
 [[package]]
 name = "ring"

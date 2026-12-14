@@ -1,0 +1,13 @@
+load("//bazel:crate.bzl", "reseetz_library")
+
+exports_files(["Cargo.toml"])
+
+reseetz_library(
+    name = "reseetz-jobs",
+    # The e2e suite runs the Store contract suite; Cargo turns this on for every test build too.
+    crate_features = ["conformance"],
+    deps = [
+        "//crates/reseetz-core",
+        "//crates/reseetz-db",
+    ],
+)

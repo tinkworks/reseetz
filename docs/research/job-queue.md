@@ -1,4 +1,4 @@
-# Background job queue for rust-build
+# Background job queue for reseetz
 
 Research date: 2026-11-21. Toolchain: Rust 1.99.1, edition 2024, tokio. Status: recommendation, not
 yet implemented.
@@ -33,7 +33,7 @@ From `Cargo.toml`, `deny.toml`, `AGENTS.md`:
 - License allow-list: Apache-2.0, BSD-2/3-Clause, CDLA-Permissive-2.0, ISC, MIT, Unicode-3.0, Zlib.
   MPL-2.0 and the PostgreSQL license are **not** on it.
 - Fast compile is a top priority: default features off, one feature set per dependency, no doctests.
-- Time goes through `rb_core::clock::Clock` and retry sleeps through `rb_core::retry::Sleeper`, so
+- Time goes through `reseetz_core::clock::Clock` and retry sleeps through `reseetz_core::retry::Sleeper`, so
   tests never really wait.
 
 ## Method
@@ -47,7 +47,7 @@ From `Cargo.toml`, `deny.toml`, `AGENTS.md`:
   `cargo tree --target all -e normal,build` over the same five targets `deny.toml` checks, and
   counted unique crates, duplicates and banned crates. The baseline workspace has 158 crates, and
   its only duplicates are the five already in `deny.toml`'s `skip` list.
-- **Build probe.** A clean `cargo build -p probe` (dev profile) of `rb-server` plus the candidate,
+- **Build probe.** A clean `cargo build -p probe` (dev profile) of `reseetz-server` plus the candidate,
   timed with `/usr/bin/time`. The machine was heavily loaded by other builds while these ran (load
   average 60 to 100 on 16 cores). Treat wall time as noisy. Unit count and CPU time are more
   reliable.
@@ -98,15 +98,15 @@ Three findings matter more than any single row:
 
 ### Clean build cost (measured, noisy)
 
-`cargo build -p probe` with `rb-server` plus the candidate, from an empty target directory:
+`cargo build -p probe` with `reseetz-server` plus the candidate, from an empty target directory:
 
 CPU time is `user` from `/usr/bin/time`. Two runs of the key rows agreed within about 3 s CPU; wall
 time varied with machine load. "Units" counts cargo fingerprints: build scripts, proc-macros and
 libraries, including host-side duplicates.
 
-| Probe (on top of `rb-server`) | Units | CPU user s (run 1 / run 2) | Δ CPU vs baseline | Wall s (noisy) |
+| Probe (on top of `reseetz-server`) | Units | CPU user s (run 1 / run 2) | Δ CPU vs baseline | Wall s (noisy) |
 | --- | --- | --- | --- | --- |
-| baseline: `rb-server` only | 154 | 51.3 / 54.4 | — | 11–16 |
+| baseline: `reseetz-server` only | 154 | 51.3 / 54.4 | — | 11–16 |
 | tokio-postgres + deadpool-postgres | 194 | 60.0 / 58.2 | **≈ +6** | 15–28 |
 | … + tokio-postgres-rustls | 201 | 61.8 | ≈ +9 | 15 |
 | sqlx 0.9 (postgres, rustls-ring, json) | 239 | 72.2 / 72.1 | ≈ +19 | 21 |
@@ -137,7 +137,7 @@ Legend: ✅ built in, 🟡 partial or needs glue, ❌ missing.
 | License | **MPL-2.0** (not on allow-list) | MIT (apalis-postgres declares only `license-file`, so cargo-deny needs a `clarify`) | MIT | MIT/Apache-2.0 | MIT/Apache-2.0 | MIT/Apache-2.0 | MIT | MIT | ours |
 | Backend / driver it forces | sqlx 0.9 (Postgres or SQLite) | sqlx 0.9; Redis via `redis` 1.8 | sqlx 0.9 **or** tokio-postgres | sqlx 0.8 ❌ | sqlx 0.8 ❌ (+ opt. tokio-postgres) | sqlx 0.8 ❌ | sqlx 0.8 ❌ (+ diesel for blocking) | Redis/Valkey | whichever we choose |
 | Transactional enqueue | ✅ `.tx(&mut tx)` on every insert/query; notify on commit | 🟡 `queries::push_tasks(&mut *tx, …)` (low-level fn) | ✅ `WorkerUtils::with_executor(tx)` | ✅ | ✅ | ✅ | ✅ | ❌ (Redis) | ✅ |
-| Retries / backoff | ✅ durable reschedule, `RetryPolicy` trait, snooze, discard | 🟡 tower `RetryLayer` retries in the worker (the slot is held during backoff); attempts persisted | ✅ exponential, `max_attempts` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ via `rb_core::retry::Policy` |
+| Retries / backoff | ✅ durable reschedule, `RetryPolicy` trait, snooze, discard | 🟡 tower `RetryLayer` retries in the worker (the slot is held during backoff); attempts persisted | ✅ exponential, `max_attempts` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ via `reseetz_core::retry::Policy` |
 | Scheduled / periodic | ✅ `scheduled_at`; periodic with cron (5-field, `@every`), `run_on_start`, leader-elected | ✅ `run_after`; cron via apalis-cron (cron + chrono) | ✅ `run_at`; crontab | ✅ cron (jiff-cron) | ✅ | 🟡 delay only | ✅ | ✅ cron | ✅ interval schedules; cron optional |
 | Unique / dedup | ✅ by args (or selected fields), period, queue, state; same hashes as Go | 🟡 `idempotency_key` | 🟡 `job_key` (replace/preserve) | 🟡 `concurrency_key` only | ✅ windowed | ❌ | 🟡 `uniq` | ✅ `unique_for` | ✅ unique key + partial index |
 | Concurrency limits | ✅ per-queue `QueueConfig::new(n)`, runtime add/remove/pause | ✅ tower limit / worker concurrency | ✅ global concurrency, serial named queues | ✅ | ✅ weighted, rate limits | ✅ | ✅ | ✅ | ✅ per-queue semaphore |
@@ -145,7 +145,7 @@ Legend: ✅ built in, 🟡 partial or needs glue, ❌ missing.
 | Observability | ✅ `tracing`, event stream, `Hook::metric_emit`, insert/work middleware, **River UI** reads the same schema | ✅ tracing, prometheus/otel features, apalis-board UI | ✅ tracing spans, lifecycle hooks, otel features, admin UI crate | 🟡 tracing | ✅ otel (always compiled) | 🟡 | 🟡 | 🟡 | 🟡 tracing spans + our stats hooks |
 | Testing without a DB | ✅ `riverqueue-test`: `work_once`, `TestJobBuilder`; optional SQLite in-memory backend | ✅ in-memory backend in apalis-core | ❌ needs Postgres | ❌ | ❌ | ❌ | ❌ | ❌ needs Redis | ✅ in-memory store on `Clock` |
 | Valkey backend | ❌ | ✅ apalis-redis | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ (only backend) | not planned |
-| Fit with rust-build | runner-up: best feature fit; MPL-2.0, 6 weeks old, ≈ +53 s CPU clean build, no Clock injection | heavy (≈ +62 s); Postgres retries aren't durable | fallback on tokio-postgres (≈ +21 s); no DB-less tests | ❌ sqlx 0.8 | ❌ sqlx 0.8, young | ❌ stale, sqlx 0.8 | ❌ sqlx 0.8 + diesel | Valkey-only alternative | **recommended**: ≈ +6 s, Clock-tested; we own ~1.5k lines |
+| Fit with reseetz | runner-up: best feature fit; MPL-2.0, 6 weeks old, ≈ +53 s CPU clean build, no Clock injection | heavy (≈ +62 s); Postgres retries aren't durable | fallback on tokio-postgres (≈ +21 s); no DB-less tests | ❌ sqlx 0.8 | ❌ sqlx 0.8, young | ❌ stale, sqlx 0.8 | ❌ sqlx 0.8 + diesel | Valkey-only alternative | **recommended**: ≈ +6 s, Clock-tested; we own ~1.5k lines |
 
 Not shortlisted:
 
@@ -203,33 +203,33 @@ Caveats:
   Go v0.35.1 stops at 006. Migration 007 arrived in River Go 0.40.0 and 008 in 0.48.0 (SQLite
   only), per River's CHANGELOG. The mixed-deployments guide also pins ByPeriod unique-key parity
   to River Go ≥ 0.48. So a mixed Go/Rust deployment on one database means upgrading River Go to
-  ≥ 0.48 first. A fresh rust-build database has no such issue.
+  ≥ 0.48 first. A fresh reseetz database has no such issue.
 - **Time is not injectable.** Scheduling uses database time and tokio timers, not
-  `rb_core::clock::Clock`. Unit tests use `riverqueue-test::work_once` (no DB, no clock). Behavior
+  `reseetz_core::clock::Clock`. Unit tests use `riverqueue-test::work_once` (no DB, no clock). Behavior
   across time (backoff, periodic, uniqueness windows) is covered by River's own tests, and we only
   smoke-test it against a real Postgres.
-- It forces **sqlx**. If rust-build chooses tokio-postgres for the app, riverqueue would add sqlx
+- It forces **sqlx**. If reseetz chooses tokio-postgres for the app, riverqueue would add sqlx
   on top. That costs about 20 to 30 extra crates and a second pool, and it breaks transactional
   enqueue because a sqlx transaction can't wrap a tokio-postgres write.
 
 ## Recommendation
 
-**Build a small `rb-jobs` crate of our own (design below) on tokio-postgres 0.7 + deadpool-postgres
+**Build a small `reseetz-jobs` crate of our own (design below) on tokio-postgres 0.7 + deadpool-postgres
 0.14, and make tokio-postgres the project's Postgres driver.** Use an in-memory store driven by
-`rb_core::clock::Clock` for tests. Keep Valkey out of the job path.
+`reseetz_core::clock::Clock` for tests. Keep Valkey out of the job path.
 
 ```toml
 # [workspace.dependencies]
 tokio-postgres    = { version = "0.7", default-features = false, features = ["runtime", "with-serde_json-1"] }
 deadpool-postgres = { version = "0.14", default-features = false, features = ["rt_tokio_1"] }
-# TLS: a ~80-line MakeTlsConnect over the tokio-rustls/rb-tls config we already build,
+# TLS: a ~80-line MakeTlsConnect over the tokio-rustls/reseetz-tls config we already build,
 # instead of tokio-postgres-rustls (which pulls x509-cert and a second const-oid).
 ```
 
 Why this over riverqueue, which has the better feature list:
 
 1. **Compile cost, our top priority.**
-   - Added to `rb-server`, tokio-postgres + deadpool costs **+40 to 47 units** and roughly **+6 to 9 s
+   - Added to `reseetz-server`, tokio-postgres + deadpool costs **+40 to 47 units** and roughly **+6 to 9 s
      CPU** on a clean build.
    - riverqueue on sqlx costs **+135 units** and roughly **+53 s CPU**. About +34 s of that is
      riverqueue itself, because sqlx's `derive` feature compiles sqlx/tokio/rustls a second time
@@ -243,7 +243,7 @@ Why this over riverqueue, which has the better feature list:
    - ByArgs + ByPeriod uniqueness,
    - stop, then cancel.
 
-   That is roughly 1,000 to 1,500 lines with tests. rb-core already supplies the backoff
+   That is roughly 1,000 to 1,500 lines with tests. reseetz-core already supplies the backoff
    (`retry::Policy`), the clock, the stats and the event bus.
 3. **It follows the repo's rules.**
    - Time goes through `Clock`, so backoff, schedules, uniqueness windows and rescue are tested
@@ -263,10 +263,10 @@ Why this over riverqueue, which has the better feature list:
 
 Wiring:
 
-- `rb_server::serve`'s shutdown hook replicates `jobs.Stop`: stop fetching, wait 8 s, then cancel.
-- The server's handlers depend on an `rb_jobs::Enqueue` trait. That trait is the same seam as
+- `reseetz_server::serve`'s shutdown hook replicates `jobs.Stop`: stop fetching, wait 8 s, then cancel.
+- The server's handlers depend on an `reseetz_jobs::Enqueue` trait. That trait is the same seam as
   `UserStore`.
-- Real-Postgres tests live in `apps/rb/tests/e2e.rs`, gated on `DATABASE_URL`.
+- Real-Postgres tests live in `apps/reseetz/tests/e2e.rs`, gated on `DATABASE_URL`.
 
 **Postgres driver implied: tokio-postgres 0.7.18 (+ deadpool-postgres 0.14.2), TLS via our rustls/ring config.**
 
@@ -290,7 +290,7 @@ riverqueue-test = { version = "=0.6.0", default-features = false }   # dev-depen
 - `deny.toml` needs the same skips as above, plus `hashbrown@0.16` (from sqlx's hashlink).
 - `deny.toml` also needs a crate-scoped MPL-2.0 exception for `riverqueue`, `riverqueue-macros`,
   `riverqueue-migrate` and `riverqueue-test`.
-- Pin `=0.6.x` and wrap the client behind the same `rb_jobs::Enqueue` trait, so a later switch in
+- Pin `=0.6.x` and wrap the client behind the same `reseetz_jobs::Enqueue` trait, so a later switch in
   either direction stays local.
 
 Other fallbacks:
@@ -300,7 +300,7 @@ Other fallbacks:
   supply TLS, and its dedup (`job_key`) is weaker than ByPeriod.
 - **apalis + apalis-redis** only if a Valkey job backend becomes a hard requirement.
 
-## Design: our own minimal Postgres queue (`rb-jobs`)
+## Design: our own minimal Postgres queue (`reseetz-jobs`)
 
 About 1,000 to 1,500 lines with tests. It's driver-agnostic SQL; the examples use tokio-postgres
 placeholders.
@@ -308,7 +308,7 @@ placeholders.
 ### Schema
 
 ```sql
-CREATE TABLE rb_job (
+CREATE TABLE reseetz_job (
     id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     kind          text        NOT NULL,
     queue         text        NOT NULL DEFAULT 'default',
@@ -328,15 +328,15 @@ CREATE TABLE rb_job (
 );
 
 -- Fetch path: only rows that can run.
-CREATE INDEX rb_job_fetch ON rb_job (queue, priority, scheduled_at, id) WHERE state = 'available';
+CREATE INDEX reseetz_job_fetch ON reseetz_job (queue, priority, scheduled_at, id) WHERE state = 'available';
 -- Rescuer path.
-CREATE INDEX rb_job_running ON rb_job (attempted_at) WHERE state = 'running';
+CREATE INDEX reseetz_job_running ON reseetz_job (attempted_at) WHERE state = 'running';
 -- Cleaner path.
-CREATE INDEX rb_job_finalized ON rb_job (finalized_at) WHERE finalized_at IS NOT NULL;
+CREATE INDEX reseetz_job_finalized ON reseetz_job (finalized_at) WHERE finalized_at IS NOT NULL;
 -- Uniqueness: NULLed on finalize for "while pending" keys, kept for period keys (see below).
-CREATE UNIQUE INDEX rb_job_unique ON rb_job (unique_key) WHERE unique_key IS NOT NULL;
+CREATE UNIQUE INDEX reseetz_job_unique ON reseetz_job (unique_key) WHERE unique_key IS NOT NULL;
 
-CREATE TABLE rb_periodic (
+CREATE TABLE reseetz_periodic (
     name        text PRIMARY KEY,
     next_run_at timestamptz NOT NULL
 );
@@ -350,32 +350,32 @@ CREATE TABLE rb_periodic (
 
 ```sql
 -- enqueue (inside the caller's transaction when transactional)
-INSERT INTO rb_job (kind, queue, args, priority, max_attempts, scheduled_at, unique_key)
+INSERT INTO reseetz_job (kind, queue, args, priority, max_attempts, scheduled_at, unique_key)
 VALUES ($1, $2, $3, $4, $5, coalesce($6, now()), $7)
 ON CONFLICT (unique_key) WHERE unique_key IS NOT NULL DO NOTHING
 RETURNING id;
-SELECT pg_notify('rb_job', $2);   -- delivered only when the transaction commits
+SELECT pg_notify('reseetz_job', $2);   -- delivered only when the transaction commits
 
 -- fetch: claim up to $2 jobs for this worker, never blocking on rows others hold
 WITH next AS (
-    SELECT id FROM rb_job
+    SELECT id FROM reseetz_job
     WHERE state = 'available' AND queue = $1 AND scheduled_at <= now()
     ORDER BY priority, scheduled_at, id
     LIMIT $2
     FOR UPDATE SKIP LOCKED
 )
-UPDATE rb_job j
+UPDATE reseetz_job j
 SET state = 'running', attempt = j.attempt + 1, attempted_at = now(), attempted_by = $3
 FROM next WHERE j.id = next.id
 RETURNING j.*;
 
 -- complete
-UPDATE rb_job SET state = 'completed', finalized_at = now(),
+UPDATE reseetz_job SET state = 'completed', finalized_at = now(),
        unique_key = CASE WHEN $2 THEN unique_key END        -- $2 = keep key (period uniqueness)
 WHERE id = $1 AND state = 'running';
 
--- fail: retry or discard, delay computed in Rust from rb_core::retry::Policy
-UPDATE rb_job SET
+-- fail: retry or discard, delay computed in Rust from reseetz_core::retry::Policy
+UPDATE reseetz_job SET
     errors = errors || jsonb_build_object('attempt', attempt, 'at', now(), 'error', $2::text),
     state = CASE WHEN attempt >= max_attempts THEN 'discarded' ELSE 'available' END,
     scheduled_at = CASE WHEN attempt >= max_attempts THEN scheduled_at ELSE now() + $3::interval END,
@@ -384,15 +384,15 @@ UPDATE rb_job SET
 WHERE id = $1 AND state = 'running';
 
 -- rescue (any node, idempotent): jobs whose worker died mid-run
-UPDATE rb_job SET state = 'available', scheduled_at = now()
+UPDATE reseetz_job SET state = 'available', scheduled_at = now()
 WHERE state = 'running' AND attempted_at < now() - $1::interval;
 
 -- periodic tick (any node, exactly once per tick): claim the tick and enqueue in one transaction
-UPDATE rb_periodic SET next_run_at = $2 WHERE name = $1 AND next_run_at <= now() RETURNING name;
+UPDATE reseetz_periodic SET next_run_at = $2 WHERE name = $1 AND next_run_at <= now() RETURNING name;
 -- …if a row came back, INSERT the job in the same transaction.
 
 -- cleaner
-DELETE FROM rb_job WHERE finalized_at < now() - $1::interval;
+DELETE FROM reseetz_job WHERE finalized_at < now() - $1::interval;
 ```
 
 Uniqueness follows River's `ByArgs` + `ByPeriod`. The key is
@@ -430,7 +430,7 @@ pub trait Store: Send + Sync + 'static {
     fn fail(&self, id: JobId, err: &str, retry_in: Duration, keep_unique: bool) -> impl Future<Output = Result<()>> + Send;
     fn rescue(&self, older_than: Duration) -> impl Future<Output = Result<u64>> + Send;
     fn tick_periodic(&self, name: &str, next: SystemTime) -> impl Future<Output = Result<bool>> + Send;
-    fn wakeups(&self) -> impl Stream<Item = String> + Send;   // LISTEN rb_job; MemStore: a tokio watch
+    fn wakeups(&self) -> impl Stream<Item = String> + Send;   // LISTEN reseetz_job; MemStore: a tokio watch
 }
 
 let jobs = Jobs::builder(store)
@@ -439,7 +439,7 @@ let jobs = Jobs::builder(store)
     .worker::<PingArgs>(PingWorker)
     .periodic("baseline", Every(Duration::from_secs(60)).run_on_start(), || BaselineArgs {})
     .rescue_after(Duration::from_secs(300))
-    .retry(rb_core::retry::Policy { max_attempts: 25, initial: 1s, max_delay: 1h, multiplier: 4.0, jitter: 0.1 })
+    .retry(reseetz_core::retry::Policy { max_attempts: 25, initial: 1s, max_delay: 1h, multiplier: 4.0, jitter: 0.1 })
     .clock(clock.clone())             // SharedClock: MemStore time, backoff jitter seed, periodic
     .build();
 let run = jobs.start(shutdown.clone());   // stop fetching on signal; wait grace; then cancel
@@ -448,13 +448,13 @@ let run = jobs.start(shutdown.clone());   // stop fetching on signal; wait grace
 Runtime:
 
 - **Fetch loop.** One task per queue, gated by a `tokio::sync::Semaphore(max_workers)`. It wakes on
-  three triggers: a `LISTEN rb_job` notification (a dedicated connection, `AsyncMessage::Notification`
+  three triggers: a `LISTEN reseetz_job` notification (a dedicated connection, `AsyncMessage::Notification`
   in tokio-postgres or `PgListener` in sqlx), a fallback poll interval (1 s), or a completed job
   freeing a permit.
 - **Job execution.** Each job runs in its own task under `tokio::time::timeout`, inside a
   `tracing::info_span!("job", kind, queue, id, attempt)`.
 - **Observer hooks.** An `Observer` trait (`on_start`, `on_finish(outcome, latency)`) feeds the
-  existing `rb_core::stats` latency recorder and the admin traffic view.
+  existing `reseetz_core::stats` latency recorder and the admin traffic view.
 - **Shutdown.** Mirrors `jobs.Stop`: close the semaphore to new fetches, wait up to the grace
   period, then cancel in-flight tasks. Cancelled jobs are reset to
   `available, attempt = attempt - 1` so a deploy doesn't consume an attempt.
@@ -483,15 +483,15 @@ Each is buildable, but each is more code we own.
 
 | Risk | Applies to | Mitigation |
 | --- | --- | --- |
-| Pre-1.0 API churn (9 releases in 6 weeks) | riverqueue | Pin `=0.6.x`; wrap it in `rb-jobs` so churn stays in one crate; add a Dependabot group. |
+| Pre-1.0 API churn (9 releases in 6 weeks) | riverqueue | Pin `=0.6.x`; wrap it in `reseetz-jobs` so churn stays in one crate; add a Dependabot group. |
 | MPL-2.0 license | riverqueue | Crate-scoped `[[licenses.exceptions]]` in `deny.toml`. Don't vendor or patch its files (patched MPL files must stay MPL). |
 | digest/rand duplicates between axum and the Postgres driver | any Postgres choice | `skip` entries with reasons; remove them when axum/tungstenite move to digest 0.11 / rand 0.10. |
 | sqlx's `pool.begin()` isn't cancel-safe (the riverqueue README warns about it) | sqlx | Begin transactions with `riverqueue::database::begin_postgres` in request handlers that can be cancelled (tower timeout layer). |
-| Postgres bloat from a hot job table | all Postgres queues | River's cleaner + reindexer handle this. Our own design needs the cleaner and autovacuum tuning on `rb_job`. |
+| Postgres bloat from a hot job table | all Postgres queues | River's cleaner + reindexer handle this. Our own design needs the cleaner and autovacuum tuning on `reseetz_job`. |
 | Mixed Go/Rust on one DB needs River Go ≥ 0.48 (migrations 007–008 and ByPeriod key parity) | riverqueue | Only if we ever share the golang-build database. Upgrade Go first, then migrate. |
 | Feature drift if we build our own | own queue | Limit it to the Go features we actually use (the table at the top). Reconsider riverqueue at its 1.0. |
 | Valkey isn't a durable job store with transactional enqueue | apalis-redis, rusty-sidekiq | Use Valkey for cache, rate limiting and pub/sub only. Jobs live in Postgres next to the app writes. |
-| Compile time | all | Own queue on tokio-postgres (no proc-macros). If we choose riverqueue: sqlx without `macros`/`migrate`, no `sqlite`. Either way `rb-jobs` sits behind a feature so `cargo t -p rb-core` etc. never build it. |
+| Compile time | all | Own queue on tokio-postgres (no proc-macros). If we choose riverqueue: sqlx without `macros`/`migrate`, no `sqlite`. Either way `reseetz-jobs` sits behind a feature so `cargo t -p reseetz-core` etc. never build it. |
 | Owning queue correctness (lost or double-run jobs) | own queue | Same SQL as River/graphile (`SKIP LOCKED` claim, rescuer, partial unique index). A conformance suite runs against both `MemStore` and real Postgres. Jobs must be idempotent: delivery is at-least-once, as in River. |
 
 ## Sources
@@ -540,4 +540,4 @@ Repo evidence:
 - golang-build `internal/jobs/client.go` and `jobs.go`, `internal/tracing/jobs.go`,
   `internal/investigations/jobs.go`, `internal/profiling/jobs.go`, `cmd/server/main.go`,
   `go.mod` (River v0.35.1).
-- rust-build `Cargo.toml`, `deny.toml`, `AGENTS.md`, `crates/rb-core/src/{clock,retry}.rs`.
+- reseetz `Cargo.toml`, `deny.toml`, `AGENTS.md`, `crates/reseetz-core/src/{clock,retry}.rs`.
