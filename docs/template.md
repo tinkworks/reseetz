@@ -1,11 +1,9 @@
 # Using this repository as a template
 
 A new project starts as a copy of this tree that still builds and passes its tests, then gets
-renamed in one command. The template has no `{{placeholders}}`: it stays a working project, and the
-`Template` workflow checks on every change that the rename still works.
-
-For a small command-line tool, use the `new-tool` skill (`.claude/skills/new-tool/SKILL.md`) in place
-of the steps below: it runs these scripts, then cuts the result down to one crate.
+renamed in one command. The template has no `{{placeholders}}`: it stays a working project.
+Its own checks (the `Template` workflow, the `new-tool` skill) are deleted in step 4, and so is
+the `Strip` workflow, which fails in any project that keeps and documents a component it strips.
 
 ## 1. Create the repository
 

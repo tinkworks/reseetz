@@ -12,7 +12,7 @@ leak-timeout = { period = "500ms", result = "fail" }
 # a slow test gets its own override with a reason, never a global timeout bump.
 # Add a cap only where a failure or a measurement showed it was needed: everything else shares the
 # profile's threads, and more threads than cores ran the suite faster, even on a loaded host
-# (docs/benchmarks.md rows B10, B11), so a cap "to go easy on the machine" costs time.
+# (measured on the template), so a cap "to go easy on the machine" costs time.
 [test-groups]
 # Tests that run the built `reseetz` binary and its clients over every front (HTTP, MCP over stdio,
 # the CLI): each spawns processes and a server, so one per CPU keeps a loaded runner from timing

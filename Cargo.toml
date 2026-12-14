@@ -140,7 +140,7 @@ format_collect = "allow"
 # Line tables keep backtraces useful at a fraction of full debuginfo's codegen + link time.
 debug = "line-tables-only"
 # Incremental builds default to 256 codegen units; 16 rebuilds faster after an edit
-# (docs/benchmarks.md B8; scripts/bench-variants.sh). Dependencies and the `ci` profile aren't
+# (measured on the template; scripts/bench-variants.sh). Dependencies and the `ci` profile aren't
 # incremental, so they get 16 by default, and `release` sets 16 too.
 codegen-units = 16
 

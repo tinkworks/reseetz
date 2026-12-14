@@ -10,8 +10,6 @@
 #               ci      static,lint,cross,features,test,integration,coverage,build
 #               reads   reads
 #               hosts   macos,windows
-#               strip   strip
-#               template template
 #   jobs      comma-separated job ids without spaces, or "all"
 #   ref       branch, tag or commit; default: main. A local commit is expanded to its full SHA.
 #
@@ -23,7 +21,7 @@ usage() { sed -n '/^#   scripts/,/^# Repository/p' "$0" | sed 's/^# \{0,1\}//' >
 workflow=$1 jobs=$2 ref=${3:-main}
 
 case "$workflow" in
-  ci | hosts | reads | strip | template) ;;
+  ci | hosts | reads) ;;
   *) echo "unknown workflow: $workflow" >&2; usage ;;
 esac
 [[ "$jobs" =~ ^[a-z0-9_-]+(,[a-z0-9_-]+)*$ ]] || { echo "jobs: comma-separated ids, no spaces" >&2; exit 2; }

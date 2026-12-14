@@ -12,7 +12,6 @@ name: Release
 # then fails before the tag, not after.
 # The tag is made last, when the draft release is published, so it only exists for a published
 # release. Every publishing step is safe to rerun: "Re-run failed jobs" finishes a broken release.
-# Design: docs/research/release-pipeline.md.
 #
 # One-time setup before the first release (see README "Releases"):
 #   - environment `release` (Settings → Environments), deployment rules: branch `main`, tags `v*`

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2086 # $T (the timed command) and $WS (the workspace -p flags) split into words on purpose.
-# Local cold and warm measurements of the PR `test` job's work (rows L1–L12 in
-# docs/benchmarks.md). Run from a clean worktree of the commit to measure; writes hyperfine JSON
+# Local cold and warm measurements of the PR `test` job's work (the template's
+# rows L1–L12, deleted from docs/benchmarks.md). Run from a clean worktree of the commit to measure; writes hyperfine JSON
 # and link/timing logs to OUT. Needs hyperfine, cargo-nextest, cargo-deny and, for the linker
 # rows, mold on PATH. Summarize with: python3 -I hf.py OUT/*.json
 set -uo pipefail

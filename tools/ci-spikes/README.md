@@ -1,7 +1,7 @@
 # ci-spikes
 
 Throwaway prototypes and the measurement harness behind
-[docs/research/ci-in-one-second.md](../../docs/research/ci-in-one-second.md). Not part of the
+the template's "PR CI in one second" research note (deleted from this repository). Not part of the
 template: its own cargo workspace (so the root `Cargo.lock`, `deny.toml` and CI are untouched),
 not built or tested by CI, and safe to delete once the tools it explores are built or rejected.
 

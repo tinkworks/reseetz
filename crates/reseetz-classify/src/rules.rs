@@ -293,11 +293,10 @@ mod tests {
         check("rust=false", &[".github/ISSUE_TEMPLATE/bug.yml", ".github/pull_request_template.md"]);
         check("rust=false", &["fuzz/fuzz_targets/token_verify.rs", ".github/workflows/fuzz.yml"]); // strip:fuzz
         check("rust=true", &["fuzz/Cargo.toml"]); // strip:fuzz
-        check("rust=true", &[".claude/skills/new-tool/files/Cargo.toml"]);
-        check("rust=false", &[".github/workflows/hosts.yml", ".github/workflows/strip.yml", "changelog.d/x.fixed.md"]);
+        check("rust=false", &[".github/workflows/hosts.yml", "changelog.d/x.fixed.md"]);
         check("rust=false", &["_typos.toml", ".shellcheckrc"]);
         check("rust=false", &[".bazelrc", "bazel/crate.bzl", ".github/workflows/bazel.yml", "docs/bazel.md"]); // strip:bazel
-        check("rust=false", &["scripts/template/init.py", "scripts/template/check.sh", ".github/workflows/template.yml"]);
+        check("rust=false", &["scripts/template/init.py", "scripts/template/update.sh"]);
         check("rust=false", &["scripts/repo/labels.sh", ".github/labels.tsv", ".github/home-repository"]);
         check("rust=true", &["ci/tools.txt"]);
         check("rust=true", &["docs/benchmarks.md"]);
