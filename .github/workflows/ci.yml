@@ -88,7 +88,7 @@ jobs:
         shell: bash
         # Pinned in ci/tools.txt (one version for CI and `make tools`).
         run: echo "list=$(scripts/ci/tools.sh install-missing shellcheck typos zizmor cargo-deny cargo-shear)" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         if: runner.environment == 'github-hosted'
         with:
           tool: ${{ steps.tools.outputs.list }}
@@ -312,7 +312,7 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-hack)" >> "$GITHUB_OUTPUT"
       - if: steps.changes.outputs.rust == 'true'
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: ${{ steps.tools.outputs.list }}
       - if: steps.changes.outputs.rust == 'true'
@@ -362,7 +362,7 @@ jobs:
         # Pinned in ci/tools.txt (one version for CI and `make tools`).
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-semver-checks)" >> "$GITHUB_OUTPUT"
       - if: steps.label.outputs.check == 'true' && runner.environment == 'github-hosted'
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: ${{ steps.tools.outputs.list }}
       - name: No accidental breaking change
@@ -453,7 +453,7 @@ jobs:
         # Pinned in ci/tools.txt (one version for CI and `make tools`).
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-nextest)" >> "$GITHUB_OUTPUT"
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: ${{ steps.tools.outputs.list }}
       # Property and model tests (tear-pbt) run at a fixed seed here, so a PR's result is
@@ -548,7 +548,7 @@ jobs:
         # Pinned in ci/tools.txt (one version for CI and `make tools`).
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-nextest)" >> "$GITHUB_OUTPUT"
       - if: steps.changes.outputs.rust == 'true'
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: ${{ steps.tools.outputs.list }}
       # Builds the `reseetz` binary too, for the certificate below.
@@ -617,7 +617,7 @@ jobs:
         # Pinned in ci/tools.txt (one version for CI and `make tools`).
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-llvm-cov cargo-nextest)" >> "$GITHUB_OUTPUT"
       - if: steps.changes.outputs.rust == 'true'
-        uses: taiki-e/install-action@ddbdb3c12fbe943b2930a6348dda5ca57d70454f # v2.90.18
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: ${{ steps.tools.outputs.list }}
       - if: steps.changes.outputs.rust == 'true'
