@@ -1,5 +1,5 @@
 use crate::Error;
-use crate::stream::{Conn, Stream, target};
+use crate::stream::{Conn, Stream, Timeouts, target};
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode, Uri, Version, header};
 use http_body_util::{BodyExt, Full};
@@ -46,11 +46,19 @@ impl Default for ClientOptions {
 #[derive(Clone)]
 pub struct Connector {
     tls: Arc<ClientConfig>,
+    timeouts: Timeouts,
 }
 
 impl Connector {
+    /// A connector that trusts per `tls` and bounds connect and handshake by the default
+    /// [`Timeouts`].
     pub fn new(tls: Arc<ClientConfig>) -> Self {
-        Connector { tls }
+        Self::with_timeouts(tls, Timeouts::default())
+    }
+
+    /// Like [`Connector::new`], with the given limits.
+    pub fn with_timeouts(tls: Arc<ClientConfig>, timeouts: Timeouts) -> Self {
+        Connector { tls, timeouts }
     }
 }
 
@@ -65,9 +73,10 @@ impl tower::Service<Uri> for Connector {
 
     fn call(&mut self, uri: Uri) -> Self::Future {
         let tls = self.tls.clone();
+        let timeouts = self.timeouts;
         Box::pin(async move {
             let (secure, host, port) = target(&uri, &["https"], &["http"])?;
-            let stream = Stream::connect(&host, port, secure.then_some(tls)).await?;
+            let stream = Stream::connect_with(&host, port, secure.then_some(tls), timeouts).await?;
             Ok(Conn(TokioIo::new(stream)))
         })
     }
@@ -118,7 +127,7 @@ impl HttpClient {
             .pool_idle_timeout(Duration::from_secs(90))
             .pool_max_idle_per_host(opts.pool_max_idle_per_host)
             .http2_only(opts.h2c)
-            .build(Connector { tls });
+            .build(Connector::new(tls));
         Ok(HttpClient { inner, timeout: opts.timeout })
     }
 

@@ -23,7 +23,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, Version, h
 use axum::response::{IntoResponse, Response};
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
-use reseetz_client::Connector;
+use reseetz_client::{Connector, Timeouts};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,8 +33,9 @@ pub const ANTHROPIC_API: &str = "https://api.anthropic.com";
 /// Why an [`Upstream`] could not be built.
 #[derive(Debug, thiserror::Error)]
 pub enum UpstreamError {
-    #[error("upstream {0:?}: {1}")]
-    Url(String, String),
+    /// The base URL is never echoed: it may carry credentials.
+    #[error("upstream URL: {0}")]
+    Url(String),
     #[error(transparent)]
     Tls(#[from] reseetz_tls::Error),
 }
@@ -56,14 +57,29 @@ struct Inner {
 impl Upstream {
     /// `base` is an origin with an optional path prefix (`https://api.anthropic.com`). `tls`
     /// says which certificates to trust; its ALPN list is replaced with `h2`, `http/1.1`.
-    pub fn new(base: &str, mut tls: reseetz_tls::ClientOptions) -> Result<Self, UpstreamError> {
-        let bad = |why: &str| UpstreamError::Url(base.to_string(), why.to_string());
+    ///
+    /// The scheme is `https`; plain `http` only for a loopback host (`127.0.0.1`, `[::1]`,
+    /// `localhost`), because the API key travels in every request. Userinfo is refused.
+    pub fn new(base: &str, tls: reseetz_tls::ClientOptions) -> Result<Self, UpstreamError> {
+        Self::with_timeouts(base, tls, Timeouts::default())
+    }
+
+    /// [`Upstream::new`] with its own connect and handshake limits (10 s each by default).
+    pub fn with_timeouts(base: &str, mut tls: reseetz_tls::ClientOptions, timeouts: Timeouts) -> Result<Self, UpstreamError> {
+        let bad = |why: &str| UpstreamError::Url(why.to_string());
         let uri: Uri = base.parse().map_err(|e: http::uri::InvalidUri| bad(&e.to_string()))?;
-        let scheme = uri.scheme().cloned().ok_or_else(|| bad("missing scheme"))?;
-        if scheme != http::uri::Scheme::HTTPS && scheme != http::uri::Scheme::HTTP {
-            return Err(bad("scheme must be https or http"));
-        }
         let authority = uri.authority().cloned().ok_or_else(|| bad("missing host"))?;
+        if authority.as_str().contains('@') {
+            return Err(bad("credentials in a base URL are refused"));
+        }
+        let scheme = uri.scheme().cloned().ok_or_else(|| bad("missing scheme"))?;
+        if scheme == http::uri::Scheme::HTTP {
+            if !["127.0.0.1", "[::1]", "localhost"].contains(&authority.host()) {
+                return Err(bad("plain http is for loopback hosts only; use https"));
+            }
+        } else if scheme != http::uri::Scheme::HTTPS {
+            return Err(bad("scheme must be https"));
+        }
         if uri.query().is_some() {
             return Err(bad("a base URL takes no query"));
         }
@@ -73,7 +89,7 @@ impl Upstream {
             .timer(TokioTimer::new())
             .pool_timer(TokioTimer::new())
             .pool_idle_timeout(Duration::from_secs(90))
-            .build(Connector::new(reseetz_tls::client_config(tls)?));
+            .build(Connector::with_timeouts(reseetz_tls::client_config(tls)?, timeouts));
         Ok(Upstream { inner: Arc::new(Inner { scheme, authority, prefix, client }) })
     }
 
@@ -193,6 +209,40 @@ mod tests {
         assert!(Upstream::new("api.anthropic.com", opts()).is_err());
         assert!(Upstream::new("ftp://api.anthropic.com", opts()).is_err());
         assert!(Upstream::new("https://api.anthropic.com/?x=1", opts()).is_err());
+    }
+
+    #[test]
+    fn plain_http_is_for_loopback_only() {
+        let opts = reseetz_tls::ClientOptions::default;
+        for ok in ["http://127.0.0.1:8080", "http://localhost:9", "http://[::1]:8080/p", "https://api.anthropic.com"] {
+            assert!(Upstream::new(ok, opts()).is_ok(), "{ok}");
+        }
+        for bad in [
+            "http://api.anthropic.com",
+            "http://gateway.example:8080",
+            "http://10.0.0.5",
+            "http://127.0.0.1.evil.com",
+            "http://localhost.evil.com",
+        ] {
+            assert!(Upstream::new(bad, opts()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn userinfo_is_refused_and_never_echoed() {
+        let opts = reseetz_tls::ClientOptions::default;
+        for base in [
+            "https://user:hunter2@gw.example/anthropic",
+            "https://hunter2@gw.example",
+            "http://user:hunter2@127.0.0.1:8080",
+            "ftp://user:hunter2@gw.example",
+        ] {
+            let err = Upstream::new(base, opts()).err().unwrap_or_else(|| panic!("{base} accepted"));
+            let shown = format!("{err} {err:?}");
+            assert!(!shown.contains("hunter2") && !shown.contains("user"), "{base}: {shown}");
+        }
+        let err = Upstream::new("https://user:hunter2@gw.example/?x=1", opts()).err().expect("rejected");
+        assert!(!format!("{err} {err:?}").contains("hunter2"));
     }
 
     #[test]

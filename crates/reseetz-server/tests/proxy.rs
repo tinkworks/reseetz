@@ -285,3 +285,79 @@ async fn unreachable_upstream_is_a_bad_gateway_in_the_anthropic_error_shape() {
     assert_eq!(json["error"]["type"], "api_error");
     assert!(!String::from_utf8_lossy(&body).contains(API_KEY));
 }
+
+/// Sends `head` raw over HTTP/1.1 to the proxy, so a request line `hyper`'s client would not
+/// build (absolute-form, `//host`) reaches it as written. Returns the response.
+async fn raw(proxy: SocketAddr, head: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = TcpStream::connect(proxy).await.expect("connect");
+    s.write_all(head.as_bytes()).await.expect("write");
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    // `connection: close` ends the response; the cap only guards a hang.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+            }
+        }
+    })
+    .await
+    .expect("response");
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A request that tries to steer the proxy elsewhere still goes to the configured upstream.
+async fn steering_stays_on_upstream(request_line: &str, extra: &str, want_path: &str) {
+    let h = harness(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11]).await;
+    let head = format!("{request_line}\r\n{extra}x-api-key: {API_KEY}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    // The fake streams its reply and holds the tail until released; let it run to the end.
+    h.fake.release.notify_one();
+    let resp = raw(h.proxy, &head).await;
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    let seen = h.fake.seen.lock().expect("lock").clone();
+    assert_eq!(seen.len(), 1, "request did not reach the configured upstream");
+    assert_eq!(seen[0].authority.as_deref(), Some(h.upstream.to_string().as_str()));
+    assert_eq!(seen[0].path_and_query, want_path);
+}
+
+#[tokio::test]
+async fn an_absolute_form_uri_to_another_host_still_goes_to_the_upstream() {
+    steering_stays_on_upstream("POST http://evil.example/v1/messages HTTP/1.1", "host: evil.example\r\n", "/v1/messages").await;
+}
+
+#[tokio::test]
+async fn a_host_header_naming_another_host_is_ignored() {
+    steering_stays_on_upstream("POST /v1/messages HTTP/1.1", "host: evil.example:443\r\n", "/v1/messages").await;
+}
+
+#[tokio::test]
+async fn a_double_slash_path_is_a_path_not_a_host() {
+    steering_stays_on_upstream("POST //evil.example/v1/messages HTTP/1.1", "host: localhost\r\n", "//evil.example/v1/messages").await;
+}
+
+#[tokio::test]
+async fn an_at_sign_in_the_path_is_a_path_not_userinfo() {
+    steering_stays_on_upstream("POST /@evil.example/v1/messages HTTP/1.1", "host: localhost\r\n", "/@evil.example/v1/messages").await;
+}
+
+#[tokio::test]
+async fn a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout() {
+    // Accepts TCP and never answers the TLS handshake, as a drop-everything middlebox might.
+    let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = silent.local_addr().expect("addr");
+    let _held = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((s, _)) = silent.accept().await {
+            held.push(s);
+        }
+    });
+    let timeouts = reseetz_client::Timeouts { connect: Duration::from_secs(5), handshake: Duration::from_millis(300) };
+    let up = Upstream::with_timeouts(&format!("https://{addr}"), reseetz_tls::ClientOptions::default(), timeouts).expect("upstream");
+    let (proxy, _stop) = spawn(proxy::router(up), None).await;
+    let req = http::Request::post("/v1/messages").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
+    let resp =
+        tokio::time::timeout(Duration::from_secs(8), agent(proxy, false, req)).await.expect("502 arrives long before the OS gives up");
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+}

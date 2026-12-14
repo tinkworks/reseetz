@@ -13,7 +13,7 @@ pub mod ws;
 
 pub use error::Error;
 pub use http_client::{ClientOptions, Connector, HttpClient, Response};
-pub use stream::{Conn, Stream};
+pub use stream::{CONNECT_TIMEOUT, Conn, Stream, Timeouts};
 
 use std::time::Duration;
 

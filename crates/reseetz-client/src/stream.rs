@@ -1,10 +1,12 @@
 use hyper_util::client::legacy::connect::{Connected, Connection};
 use hyper_util::rt::TokioIo;
 use reseetz_tls::rustls::ClientConfig;
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -16,16 +18,48 @@ pub enum Stream {
     Tls(Box<TlsStream<TcpStream>>),
 }
 
+/// How long to wait for the TCP connect, and then for the TLS handshake. A peer that drops packets
+/// would otherwise hold the caller for the OS connect timeout (over a minute). Neither bounds a
+/// response body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timeouts {
+    pub connect: Duration,
+    pub handshake: Duration,
+}
+
+/// The default for each of [`Timeouts`].
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts { connect: CONNECT_TIMEOUT, handshake: CONNECT_TIMEOUT }
+    }
+}
+
+/// Runs `fut`, failing with [`crate::Error::Timeout`] when it takes longer than `limit`.
+async fn within<T, E: Into<crate::Error>>(limit: Duration, fut: impl Future<Output = Result<T, E>>) -> Result<T, crate::Error> {
+    match tokio::time::timeout(limit, fut).await {
+        Ok(r) => r.map_err(Into::into),
+        Err(_) => Err(crate::Error::Timeout(limit)),
+    }
+}
+
 impl Stream {
-    /// Connects to `host:port`, then runs a TLS handshake when `tls` is given.
+    /// [`Stream::connect_with`] with the default [`Timeouts`].
     pub async fn connect(host: &str, port: u16, tls: Option<Arc<ClientConfig>>) -> Result<Stream, crate::Error> {
-        let tcp = TcpStream::connect((host.trim_start_matches('[').trim_end_matches(']'), port)).await?;
+        Self::connect_with(host, port, tls, Timeouts::default()).await
+    }
+
+    /// Connects to `host:port`, then runs a TLS handshake when `tls` is given; each step is bounded
+    /// by its own limit in `timeouts`.
+    pub async fn connect_with(host: &str, port: u16, tls: Option<Arc<ClientConfig>>, timeouts: Timeouts) -> Result<Stream, crate::Error> {
+        let tcp = within(timeouts.connect, TcpStream::connect((host.trim_start_matches('[').trim_end_matches(']'), port))).await?;
         let _ = tcp.set_nodelay(true);
         match tls {
             None => Ok(Stream::Plain(tcp)),
             Some(cfg) => {
                 let name = reseetz_tls::server_name(host)?;
-                let tls = TlsConnector::from(cfg).connect(name, tcp).await?;
+                let tls = within(timeouts.handshake, TlsConnector::from(cfg).connect(name, tcp)).await?;
                 Ok(Stream::Tls(Box::new(tls)))
             }
         }
@@ -130,4 +164,40 @@ pub(crate) fn target(uri: &http::Uri, secure_schemes: &[&str], plain_schemes: &[
     let host = uri.host().ok_or_else(|| bad("missing host"))?.to_string();
     let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
     Ok((secure, host, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn default_timeouts_are_ten_seconds_each() {
+        let t = Timeouts::default();
+        assert_eq!((t.connect, t.handshake), (Duration::from_secs(10), Duration::from_secs(10)));
+    }
+
+    #[tokio::test]
+    async fn a_peer_that_never_answers_the_handshake_times_out() {
+        let silent = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = silent.local_addr().expect("addr").port();
+        let _held = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = silent.accept().await {
+                held.push(s);
+            }
+        });
+        let cfg = reseetz_tls::client_config(reseetz_tls::ClientOptions::default()).expect("tls");
+        let t = Timeouts { connect: Duration::from_secs(5), handshake: Duration::from_millis(200) };
+        let err = Stream::connect_with("127.0.0.1", port, Some(cfg), t).await.err().expect("timed out");
+        assert!(matches!(err, crate::Error::Timeout(d) if d == Duration::from_millis(200)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn plain_connect_still_works_without_a_handshake() {
+        let l = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = l.local_addr().expect("addr").port();
+        assert!(matches!(Stream::connect("127.0.0.1", port, None).await, Ok(Stream::Plain(_))));
+    }
 }
