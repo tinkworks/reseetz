@@ -87,7 +87,9 @@ cargo c && cargo lint && cargo t
 ```
 
 See [AGENTS.md](AGENTS.md) for the working rules and [docs/](docs/) for development, CI, fuzzing and
-verification notes. [docs/benchmarks.md](docs/benchmarks.md) is where reseetz's own measurements go; it
+verification notes.
+[docs/research/provider-proofs.md](docs/research/provider-proofs.md) surveys ways to prove a provider
+returned a response. [docs/benchmarks.md](docs/benchmarks.md) is where reseetz's own measurements go; it
 has none yet.
 
 ## License
