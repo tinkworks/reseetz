@@ -15,8 +15,9 @@ line marked "not yet" is a requirement on the work that issue tracks, not a prop
 
 ## What is claimed
 
-1. **Capture is faithful.** The capture holds exactly the bytes the agent and the provider exchanged,
-   and the proxy changed nothing in flight.
+1. **Capture is faithful.** The capture holds the method, path and both bodies exactly as the agent
+   and the provider exchanged them, and the proxy changed nothing in flight. It holds no header and no
+   query string (`capture.rs`, module comment), so those are not in any receipt.
 2. **A signed receipt was not changed.** Any change to a signed byte fails verification, and the
    signer is whoever holds the key named in the receipt.
 3. **With a provider proof, the response came from the provider.** The proven bytes came from a TLS
@@ -24,8 +25,10 @@ line marked "not yet" is a requirement on the work that issue tracks, not a prop
    and neither the API key nor a redacted part can be read from the proof.
 4. **A verifier never passes what it cannot check.** Unknown version, unknown field, missing proof
    when one is required: each is a failure.
-5. **A gap is never silent.** An exchange the proxy saw but did not capture is counted where the next
-   reader of the captures sees it.
+5. **A gap from a full store is not silent.** An exchange the proxy handled but the store refused is
+   counted where the next reader of the captures sees it. Two kinds of gap are not counted today: an
+   exchange whose upstream never answers (the proxy returns 502 and records nothing), and, once #46
+   lands, a capture its writer refuses because the format cannot encode it. #50 is asked to count both.
 
 ## Assets and trust
 
@@ -34,7 +37,7 @@ line marked "not yet" is a requirement on the work that issue tracks, not a prop
 | API key | the agent's request headers, the proxy's memory | everyone but the provider; never in a capture, log, receipt or proof |
 | User's signing key | a key file readable only by its owner (#3) | everyone but the user |
 | Captured bodies and per-part salts | the user's machine | whoever the user does not disclose them to |
-| The notary's signing key | the notary (mek or a reseetz-run service, #15) | the user |
+| The notary's signing key | the notary (who runs it is open, #15) | the user |
 
 Trusted, and stated so the trust can be checked: the verifier's own code and its list of trusted
 user keys and notaries; the set of TLS roots the verifier fixes; SHA-256 and Ed25519; for a provider
@@ -89,7 +92,9 @@ signer's claim until a notary attests it.
 **Can do.** Delete the receipt of an exchange that looks bad, keep the rest. Or fill the capture store
 so later exchanges are refused.
 
-**Claimed.** Inside the proxy, a gap is never silent. Across receipts, nothing stops it today.
+**Claimed.** A refusal by a full store is counted, so it is not silent inside the proxy. An exchange
+whose upstream never answers, and (with #46) a capture the writer refuses, are not counted today; #50
+is asked to count them. Across receipts, nothing stops a dropped receipt today.
 
 **Stopped by.**
 
@@ -106,8 +111,10 @@ so later exchanges are refused.
   (`a_refusal_logs_counts_and_nothing_of_the_exchange`).
 - The gap reaching a verifier, and a deleted receipt showing: not yet, #50 (a sequence number, the
   previous receipt's hash and the refusal count inside the signed body). A v1 receipt stands alone.
-- A truncated exchange is flagged, not hidden: `Capture::truncated` and receipt flag bit 0. Test in
-  #46: the `truncated-exchange.hex` example.
+- A truncated exchange is meant to be flagged, not hidden: `Capture::truncated` and receipt flag
+  bit 0. Tested: #46's `truncated-exchange.hex` example covers the encoding of the flag. Not yet
+  tested: that the proxy sets `truncated` to true on a cut or oversize body (the existing tests assert
+  only false, `tests/proxy.rs:452` and `:512`); #55.
 - Not stopped even after #50: a user who starts a new chain, uses a second key, or sends requests
   without reseetz. See [What is not shown](#what-a-receipt-and-a-proof-do-not-show). A notary that
   keeps its own log per key (#15) could narrow this for proven exchanges; that is a design option, not
@@ -147,8 +154,9 @@ no provider offers one to API customers today (survey, "Provider's own attestati
 - The server's identity: the proof verifies the certificate chain against roots the verifier fixes,
   at the notary's attested time, and the server name must be the receipt's upstream host. Not yet:
   #51.
-- The receipt shape leaves a slot for a later proof kind (survey, "Recommendation"), so a provider
-  signature can be added without a new format.
+- A later provider signature: #41 recommends a slot for a proof kind, but #46's receipt format has
+  no optional fields, and the proof ships as a new receipt version. Until #41 and #46 are settled
+  this is a plan, not a property.
 
 ### A verifier (mek's server) that is lied to
 
@@ -194,11 +202,17 @@ answered, not whose API key paid for it.
 a certificate of its own. Between the agent and the proxy: the same, if the agent reaches the proxy
 over a network rather than loopback. Between the prover and the notary: tamper with the MPC protocol.
 
-**Claimed.** The API key never crosses the network in the clear, a cut exchange is flagged, and an
-attacker cannot inject bytes that verify as the provider's.
+**Claimed.** Between the proxy and the provider, the API key does not cross the network in the clear,
+and an attacker cannot inject bytes that verify as the provider's. Between the agent and the proxy
+the key is not protected today: see the first item below. A cut exchange is meant to be flagged, but
+that is not yet tested (#55).
 
 **Stopped by.**
 
+- Not stopped: plaintext between the agent and the proxy. `serve` defaults to plaintext HTTP on any
+  listener (`serve.rs`) and #5 sets no loopback or TLS rule for the listen address, so an agent that
+  reaches the proxy over a network sends its key in the clear. Not yet: #54, "Refuse plaintext on a
+  non-loopback listener".
 - TLS to the provider, on rustls with `ring`. Plain `http` only to a loopback host
   (`plain_http_is_for_loopback_only`); credentials in a base URL refused
   (`userinfo_is_refused_and_never_echoed`).
@@ -208,8 +222,9 @@ attacker cannot inject bytes that verify as the provider's.
   `an_at_sign_in_the_path_is_a_path_not_userinfo`.
 - Dropping and delaying: an unanswered exchange is not captured, since no provider said anything
   (`an_unanswered_exchange_is_not_captured`,
-  `a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout`).
-  A body cut mid-stream is captured with `truncated` set.
+  `a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout`). It is also not counted, so it
+  leaves no gap a reader can see; #50 is asked to count it. A body cut mid-stream is captured with
+  `truncated` meant to be set; not yet tested, #55.
 - Injected bytes: TLS record authentication, and under MPC-TLS the notary's share of the keys.
 - TLS 1.2: TLSNotary proves only TLS 1.2 sessions today, and api.anthropic.com accepts both 1.2 and
   1.3 (probe in #41). Forcing 1.2 for a proven session is a downgrade, recorded as a cost; #42 tracks
@@ -241,6 +256,9 @@ host that chains to the verifier's roots.
 
 ## What a receipt and a proof do not show
 
+- **Headers and the query string.** The capture drops every header and the query
+  (`capture.rs`, module comment), so a receipt does not show, for example, an `anthropic-beta` header
+  or a `?beta=true` query that can change what the provider does.
 - **That the model's answer was right**, safe, or what the user wanted. reseetz shows what was said.
 - **Which model produced it.** The response names a model; the proof shows the provider's server sent
   that name, not which weights ran.
@@ -269,5 +287,5 @@ host that chains to the verifier's roots.
 
 A change that adds an attacker, a claim or a stopping test updates this page in the same PR. When an
 issue named here closes, its "not yet" line becomes the name of the test that closed it. The TLA+ model
-of the protocol (#28) and the Lean proof of the redaction rules (#29) take their attacker and their
-invariants from this page.
+of the protocol (#28) takes its invariants from `AGENTS.md`, not from this page; its attacker should be
+checked against the attackers listed here.
