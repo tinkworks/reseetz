@@ -31,6 +31,6 @@ cargo-fuzz             0.13.2
 tla2tools              1.7.4     -
 kani-verifier          0.68.0    -
 lock-rules             0.2.0     -
-release-plan           0.2.0     -
+release-plan           0.4.5     -
 repo-rules             0.2.0     -
 ci-setup               0.3.9     -

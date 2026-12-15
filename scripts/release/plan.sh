@@ -32,12 +32,16 @@ ask check ${manifests[@]+"${manifests[@]}"} >&2 || rc=$?
 
 case "${EVENT:-}/${REF_TYPE:-}" in
   push/tag) event=(tag "$REF_NAME") ;;
-  push/branch) event=(push --before "$BEFORE") ;;
+  # --untagged: release any version without a tag, including the first release at the initial workspace version
+  # (a push cannot raise it) and a release retried by the next push after a failure before the tag. Needs every tag;
+  # the jobs that run this fetch-depth 0.
+  push/branch) event=(push --before "$BEFORE" --untagged) ;;
   # HEAD^1 is the main GitHub merged the PR into. The event's base.sha can be older, and then other
   # people's changes count as the PR's. The build paths are the files that decide how a release is
-  # built; one that no longer exists is an error.
+  # built; one that no longer exists is an error. --untagged matches the push policy above, so a release
+  # PR for a version that was already on main still rehearses as a release.
   pull_request/*)
-    event=(pr --branch "$HEAD_REF" --base "HEAD^1"
+    event=(pr --branch "$HEAD_REF" --base "HEAD^1" --untagged
       --build-path .github/workflows/release.yml
       --build-path scripts/release/
       --build-path ci/Dockerfile
