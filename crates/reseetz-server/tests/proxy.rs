@@ -1046,3 +1046,170 @@ async fn an_http1_agent_cut_after_the_response_starts_keeps_the_prefix_and_the_a
         }
     }
 }
+
+// A cut the upstream client never started reading (#61 review, findings A and B): the upstream
+// connect or TLS handshake is still pending when the agent leaves, so nothing of the body passed
+// and the capture could not tell a whole body from a cut one. Nothing is stored, as before #58.
+
+/// How an upstream holds the proxy before the upstream client can read a byte of the request.
+#[derive(Clone, Copy, Debug)]
+enum Stall {
+    /// TCP connect never completes: the listener's accept queue is full, so its SYNs are dropped.
+    BlackHole,
+    /// Accepts TCP and never answers the TLS handshake.
+    SilentTls,
+}
+
+/// A stalled upstream: its address, and what keeps it stalled until dropped.
+struct Stalled {
+    addr: SocketAddr,
+    /// Notified for each connection a silent-TLS upstream accepts: the proxy is in its handshake.
+    accepted: Arc<Notify>,
+    _listener: Option<TcpListener>,
+    _queued: Vec<TcpStream>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Stalled {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
+impl Stalled {
+    async fn new(how: Stall) -> Stalled {
+        let accepted = Arc::new(Notify::new());
+        match how {
+            Stall::BlackHole => {
+                // A listener that never accepts, with the smallest queue: fill it until a connect
+                // stalls, so the proxy's connect stalls too. The probe wait only tells a stalled
+                // connect from one under way; a slow connect read as stalled leaves the proxy in a
+                // TLS handshake nobody answers, which stalls the upstream client all the same.
+                let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+                socket.bind("127.0.0.1:0".parse().expect("addr")).expect("bind");
+                let listener = socket.listen(1).expect("listen");
+                let addr = listener.local_addr().expect("addr");
+                let mut queued = Vec::new();
+                loop {
+                    assert!(queued.len() < 64, "the accept queue never filled");
+                    match tokio::time::timeout(Duration::from_millis(200), TcpStream::connect(addr)).await {
+                        Ok(stream) => queued.push(stream.expect("a connect into the queue")),
+                        Err(_) => return Stalled { addr, accepted, _listener: Some(listener), _queued: queued, task: None },
+                    }
+                }
+            }
+            Stall::SilentTls => {
+                let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+                let addr = listener.local_addr().expect("addr");
+                let notify = accepted.clone();
+                let task = tokio::spawn(async move {
+                    let mut held = Vec::new();
+                    while let Ok((s, _)) = listener.accept().await {
+                        held.push(s);
+                        notify.notify_one();
+                    }
+                });
+                Stalled { addr, accepted, _listener: None, _queued: Vec::new(), task: Some(task) }
+            }
+        }
+    }
+
+    /// Returns once the proxy is waiting on this upstream: in its TLS handshake for a silent-TLS
+    /// one. A black hole gives no sign, and the agent's request may still be reaching the proxy;
+    /// the caller then learns from the proxy's log that `forward` ran.
+    async fn proxy_waiting(&self, how: Stall) {
+        if let Stall::SilentTls = how {
+            self.accepted.notified().await;
+        }
+    }
+
+    /// A capturing proxy in front of this upstream. Its limits end the wait soon, so an agent that
+    /// stays gets its 502 and the exchange is settled either way.
+    async fn proxy(&self, capturer: Capturer) -> (SocketAddr, oneshot::Sender<()>) {
+        let timeouts = reseetz_client::Timeouts { connect: Duration::from_secs(1), handshake: Duration::from_secs(1) };
+        let up = Upstream::with_timeouts(&format!("https://{}", self.addr), reseetz_tls::ClientOptions::default(), timeouts)
+            .expect("upstream")
+            .with_capture(capturer);
+        spawn_proxy(proxy::router(up), None).await
+    }
+}
+
+/// The log lines that say an exchange ended unanswered: the agent went away (`forward` dropped)
+/// or the upstream request failed (the 502). Each is logged on this thread as the exchange and
+/// its request body are dropped in one go, so once it appears, anything they would store is stored.
+fn unanswered(log: &Mutex<Vec<u8>>) -> usize {
+    let log = String::from_utf8_lossy(&log.lock().expect("lock")).into_owned();
+    log.matches("exchange abandoned").count() + log.matches("upstream request failed").count()
+}
+
+async fn settled(log: &Mutex<Vec<u8>>, before: usize) {
+    reseetz_core::wait::until(
+        &reseetz_core::clock::System,
+        &reseetz_client::TokioSleeper,
+        "the exchange to end unanswered",
+        reseetz_core::wait::Budget::TEST,
+        || (unanswered(log) > before).then_some(()),
+    )
+    .await
+    .expect("the exchange ended unanswered");
+}
+
+#[tokio::test]
+async fn an_http1_agent_that_leaves_before_the_upstream_reads_its_body_is_not_captured() {
+    // The agent sends its whole body (finding A: it was stored as cut) or 200 of 1000 bytes
+    // (finding B), then hangs up or half-closes. Either the server drops `forward`, or the upstream
+    // request fails and the agent gets a 502; nothing is stored.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let log = collect_logs();
+    for how in [Stall::BlackHole, Stall::SilentTls] {
+        for sent in [1000, EARLY_PREFIX_LEN] {
+            for hang_up in [true, false] {
+                let what = format!("{how:?}, sent {sent} of 1000, hang up {hang_up}");
+                let (store, capturer) = capturing(&FakeClock::default());
+                let stalled = Stalled::new(how).await;
+                let (proxy, _stop) = stalled.proxy(capturer).await;
+                let mut req = format!(
+                    "POST /v1/messages HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n"
+                )
+                .into_bytes();
+                req.extend_from_slice(&letters(sent));
+                let before = unanswered(&log);
+                let mut s = TcpStream::connect(proxy).await.expect("connect");
+                s.write_all(&req).await.expect("write");
+                stalled.proxy_waiting(how).await;
+                if hang_up {
+                    drop(s);
+                } else {
+                    s.shutdown().await.expect("half-close");
+                    let mut resp = Vec::new();
+                    let read = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut resp)).await.expect("the proxy closes");
+                    let resp = String::from_utf8_lossy(&resp);
+                    assert!(read.is_err() || resp.is_empty() || resp.starts_with("HTTP/1.1 502"), "{what}: {resp}");
+                }
+                settled(&log, before).await;
+                assert!(store.is_empty(), "{what}: stored a request the upstream never read: {:?}", store.take().captures);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_h2_agent_cut_before_the_upstream_reads_its_body_is_not_captured() {
+    // Finding B: an HTTP/2 agent sends 200 of 1000 bytes while the upstream TLS handshake is
+    // pending, then hangs up, resets its stream or ends it short.
+    let log = collect_logs();
+    for how in H2_CUTS {
+        let what = format!("{how:?}");
+        let (store, capturer) = capturing(&FakeClock::default());
+        let stalled = Stalled::new(Stall::SilentTls).await;
+        let (proxy, _stop) = stalled.proxy(capturer).await;
+        let before = unanswered(&log);
+        let agent = H2Agent::sending(proxy, "/v1/messages", &letters(EARLY_PREFIX_LEN)).await;
+        stalled.proxy_waiting(Stall::SilentTls).await;
+        agent.cut(how);
+        settled(&log, before).await;
+        assert!(store.is_empty(), "{what}: stored a request the upstream never read: {:?}", store.take().captures);
+    }
+}

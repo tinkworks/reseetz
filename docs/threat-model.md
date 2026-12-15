@@ -44,14 +44,17 @@ skipped for a cut one.
 | A body past `MAX_BODY_BYTES` | Its first `MAX_BODY_BYTES` bytes, `truncated` set | `a_response_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit`, `a_request_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit` |
 | Response cut or short | The response bytes that passed, `truncated` set | `a_response_cut_mid_stream_is_flagged_and_keeps_what_passed`, `a_response_shorter_than_its_content_length_is_flagged` |
 | Request cut, the provider answers before it ends (the cut comes after the response ends, or while it is still streaming) | The request bytes received by the time the response ended or was dropped, the response bytes that passed, `truncated` set | `a_request_cut_mid_body_is_flagged`; after the response starts: `an_http1_agent_cut_after_the_response_starts_keeps_the_prefix_and_the_answer` (HTTP/1.1 agent stops sending or hangs up), `an_h2_agent_cut_after_the_response_starts_keeps_the_prefix_and_what_passed` (HTTP/2 agent hangs up, resets its stream, or ends it short of its `content-length`), each against an HTTP/2 and an HTTP/1.1 upstream |
-| Request cut, no answer: an HTTP/1.1 agent stops sending or hangs up; an HTTP/2 agent hangs up, resets its stream, or ends it short of its `content-length` | The request bytes received, no response body, status `NO_RESPONSE` (0), `truncated` set | `a_cut_request_the_provider_never_answers_is_captured_with_its_prefix` (HTTP/1.1 agent), `an_h2_agent_cut_before_the_upstream_answers_is_captured_with_its_prefix` (HTTP/2 agent), each against an HTTP/2 and an HTTP/1.1 upstream |
+| Request cut, no answer, after the upstream client started reading the body: an HTTP/1.1 agent stops sending or hangs up; an HTTP/2 agent hangs up, resets its stream, or ends it short of its `content-length` | The request bytes received, no response body, status `NO_RESPONSE` (0), `truncated` set | `a_cut_request_the_provider_never_answers_is_captured_with_its_prefix` (HTTP/1.1 agent), `an_h2_agent_cut_before_the_upstream_answers_is_captured_with_its_prefix` (HTTP/2 agent), each against an HTTP/2 and an HTTP/1.1 upstream |
+| No answer, and the upstream client never read the request body (its TCP connect or TLS handshake was still pending when the agent left or the request failed), whether the agent cut the body or sent it whole | Nothing, as before #58: no byte of the request passed, and a capture could not tell a cut body from a whole one | `an_http1_agent_that_leaves_before_the_upstream_reads_its_body_is_not_captured` (whole body or a prefix, then a hang-up or a half-close, against a black-holed and a silent-TLS upstream), `an_h2_agent_cut_before_the_upstream_reads_its_body_is_not_captured` (hang-up, reset, short end, against a silent-TLS upstream) |
 | Whole request, no answer (upstream unreachable or the request failed) | Nothing: no provider said anything and the agent did nothing a capture could show | `an_unanswered_exchange_is_not_captured` (HTTP/1.1 and HTTP/2 agents) |
 
-A request counts as cut when its body fails, or when it is dropped short of its end after the agent
-went away (the server dropped `forward`): an HTTP/1.1 upstream client drops the body without reading
-it to the error, so the failure alone would miss an HTTP/2 agent's cut. A body whose end passed is
-never counted as cut, and neither is one the upstream client dropped after the upstream request
-failed.
+A request counts as cut when its body fails, or when it is dropped short of its end after the
+upstream client started reading it and the agent went away (the server dropped `forward`): an
+HTTP/1.1 upstream client drops the body without reading it to the error, so the failure alone would
+miss an HTTP/2 agent's cut. A body whose end passed is never counted as cut, nor one the upstream
+client dropped after the upstream request failed, nor one it never started reading: an HTTP/1.1
+body is not known to be whole until it is read, so a body the agent sent whole and then left would
+otherwise be stored as an empty cut.
 
 Not captured in any case: headers, the query string, request bytes that arrive after the response
 ended (the capture is already stored), and an exchange still waiting: a provider that never answers
@@ -62,6 +65,7 @@ capture the format cannot encode (#46, #50). The unit tests in `capture.rs` chec
 finishes first, a cut exchange is stored once
 (`a_cut_request_never_answered_is_stored_once_whichever_side_finishes_first`,
 `a_request_dropped_short_after_the_agent_went_away_is_stored_once_as_cut`,
+`a_request_the_upstream_never_read_is_not_cut_by_the_agent_going_away`,
 `an_answer_before_the_request_ends_keeps_its_prefix_and_a_later_cut_stores_nothing_more`,
 `a_request_dropped_short_after_the_response_started_keeps_its_prefix_with_the_answer`), and that a
 body whose end passed is not cut by its drop (`a_request_whose_end_passed_is_never_cut_by_its_drop`).

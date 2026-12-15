@@ -13,8 +13,9 @@
 //! upstream was given a [`Capturer`] with [`Upstream::with_capture`], both bodies are copied as
 //! they stream through, and the copy is stored when the response ends. A request the agent cut
 //! short that got no response is stored with the prefix received, once both the upstream request
-//! has failed (or `forward` was dropped) and the request body has failed or been dropped short of
-//! its end (see [`crate::capture`]); nothing waits or is spawned for it.
+//! has failed (or `forward` was dropped) and the request body has failed or, after the upstream
+//! client started reading it, been dropped short of its end (see [`crate::capture`]); nothing waits
+//! or is spawned for it.
 //!
 //! The API key travels in `x-api-key` or `Authorization`. The proxy forwards it and never logs a
 //! header or stores one in a capture; it marks both values sensitive, so `Debug` output redacts

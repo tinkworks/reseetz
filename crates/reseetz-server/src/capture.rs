@@ -13,14 +13,17 @@
 //! a capture holding the prefix received by then.
 //!
 //! An exchange the upstream never answered is captured only when the agent cut its request
-//! short: the request body failed (the agent stopped sending, or hung up, before the length it
-//! promised), or the agent went away while the request was in flight, so the server dropped
-//! [`forward`](crate::proxy::forward) and the upstream client then dropped the request body before
-//! its end without reading it to the error (an HTTP/2 agent in front of an HTTP/1.1 upstream). The
-//! capture holds the prefix received, status [`NO_RESPONSE`] and no response body, and is flagged
-//! truncated. A request body whose end passed is never counted as cut. One the agent sent whole is not captured: no provider said anything,
-//! and the agent did nothing a capture could show. Every exchange is stored at most once. The
-//! store is bounded ([`Limits`]) and is emptied by [`CaptureStore::take`].
+//! short after the upstream client had started reading the body: the request body failed (the
+//! agent stopped sending, or hung up, before the length it promised), or the agent went away, so
+//! the server dropped [`forward`](crate::proxy::forward) and the upstream client then dropped the
+//! request body before its end without reading it to the error (an HTTP/2 agent in front of an
+//! HTTP/1.1 upstream). The capture holds the prefix received, status [`NO_RESPONSE`] and no
+//! response body, and is flagged truncated. A request body whose end passed is never counted as
+//! cut, and neither is one the upstream client never read (its connection or TLS handshake was
+//! still pending): it may have arrived whole, and nothing of it passed. One the agent sent whole
+//! is not captured: no provider said anything, and the agent did nothing a capture could show.
+//! Every exchange is stored at most once. The store is bounded ([`Limits`]) and is emptied by
+//! [`CaptureStore::take`].
 
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
@@ -347,8 +350,10 @@ struct Progress {
     request: Copy,
     /// The request body ended with an error: the agent stopped sending before the end.
     request_cut: bool,
-    /// The request body was dropped before its end, with no error seen (the upstream client stopped
-    /// reading it). A cut only when the exchange was also [`abandoned`](Progress::abandoned).
+    /// The request body was dropped before its end, with no error seen, after the upstream client
+    /// had started reading it (it stopped reading). A cut only when the exchange was also
+    /// [`abandoned`](Progress::abandoned). A body dropped before the upstream client read it at all
+    /// (the connection or its TLS handshake was still pending) is not: it may have arrived whole.
     request_dropped: bool,
     /// No response came: the upstream request failed, or `forward` was dropped before one did.
     unanswered: bool,
@@ -361,13 +366,13 @@ struct Progress {
 impl Exchange {
     /// Tees the request body into the capture.
     pub(crate) fn request_body<B: Body>(&self, body: B) -> Tee<B> {
-        Tee { inner: body, copy: Copy::default(), sink: Sink::Request(self.shared.clone()), done: false }
+        Tee { inner: body, copy: Copy::default(), sink: Sink::Request(self.shared.clone()), read: false, done: false }
     }
 
     /// Tees the response body; the capture is stored when it ends or is dropped.
     pub(crate) fn response_body<B: Body>(mut self, status: u16, body: B) -> Tee<B> {
         self.outcome = Outcome::Answered;
-        Tee { inner: body, copy: Copy::default(), sink: Sink::Response(Box::new((self, status))), done: false }
+        Tee { inner: body, copy: Copy::default(), sink: Sink::Response(Box::new((self, status))), read: false, done: false }
     }
 }
 
@@ -384,14 +389,19 @@ impl Drop for Exchange {
         match self.outcome {
             Outcome::Answered => {}
             Outcome::Failed => self.shared.unanswered(false),
-            Outcome::Abandoned => self.shared.unanswered(true),
+            Outcome::Abandoned => {
+                // Method and path only, as for a capture.
+                tracing::debug!(method = %self.shared.method, path = %self.shared.path, "exchange abandoned: the agent went away");
+                self.shared.unanswered(true);
+            }
         }
     }
 }
 
 impl Progress {
-    /// The agent cut its request short: its body failed, or was dropped before its end after the
-    /// agent went away. Either way the request side is finished.
+    /// The agent cut its request short: its body failed, or was dropped before its end, after the
+    /// upstream client had started reading it, and the agent went away. Either way the request
+    /// side is finished.
     fn request_cut(&self) -> bool {
         self.request_cut || (self.request_dropped && self.abandoned)
     }
@@ -406,14 +416,15 @@ impl ExchangeShared {
         }
     }
 
-    /// The request body ended (`ended`), failed (`cut`), or was dropped before either. A cut
-    /// request that already went unanswered is stored now.
-    fn request_finished(&self, ended: bool, cut: bool) {
+    /// The request body ended (`ended`), failed (`cut`), or was dropped before either; `read` when
+    /// the upstream client had started reading it. A cut request that already went unanswered is
+    /// stored now.
+    fn request_finished(&self, ended: bool, cut: bool, read: bool) {
         let request = {
             let mut p = lock(&self.progress);
             p.request.ended = ended;
             p.request_cut |= cut;
-            p.request_dropped |= !ended && !cut;
+            p.request_dropped |= read && !ended && !cut;
             if !(p.request_cut() && p.unanswered) || std::mem::replace(&mut p.stored, true) {
                 return;
             }
@@ -484,6 +495,8 @@ pub(crate) struct Tee<B: Body> {
     /// The response copy. The request copy lives in the exchange, so the response side sees it.
     copy: Copy,
     sink: Sink,
+    /// `poll_frame` was called: the reader had started reading the body.
+    read: bool,
     done: bool,
 }
 
@@ -501,7 +514,7 @@ impl<B: Body> Tee<B> {
             return;
         }
         match &self.sink {
-            Sink::Request(shared) => shared.request_finished(ended, failed),
+            Sink::Request(shared) => shared.request_finished(ended, failed, self.read),
             Sink::Response(boxed) => {
                 let (ex, status) = &**boxed;
                 let mut copy = std::mem::take(&mut self.copy);
@@ -518,6 +531,7 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Tee<B> {
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
         let this = &mut *self;
+        this.read = true;
         let polled = Pin::new(&mut this.inner).poll_frame(cx);
         match &polled {
             Poll::Ready(Some(Ok(frame))) => {
@@ -547,7 +561,8 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Tee<B> {
 impl<B: Body> Drop for Tee<B> {
     fn drop(&mut self) {
         // A body whose end passed (an empty one too, even unpolled) counts as complete. Any other
-        // is dropped short of its end: a cut if the agent went away (see `Progress::request_cut`).
+        // is dropped short of its end: a cut if it had been read and the agent went away (see
+        // `Progress::request_cut`).
         self.finish(self.inner.is_end_stream(), false);
     }
 }
@@ -891,6 +906,25 @@ mod tests {
         drop(ex);
         drop(request);
         assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_request_the_upstream_never_read_is_not_cut_by_the_agent_going_away() {
+        // The upstream connection or its TLS handshake is still pending when the agent leaves: the
+        // body may have arrived whole, and nothing of it passed. Whichever is dropped first, nothing
+        // is stored (#61 review, finding A).
+        for request_first in [true, false] {
+            let (store, ex) = exchange();
+            let request = ex.request_body(body(&[b"ab", b"cd"], false));
+            if request_first {
+                drop(request);
+                drop(ex);
+            } else {
+                drop(ex);
+                drop(request);
+            }
+            assert!(store.is_empty(), "request first: {request_first}");
+        }
     }
 
     #[test]
