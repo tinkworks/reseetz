@@ -44,7 +44,12 @@ A receipt is **one CBOR data item with nothing after it**. Only these are allowe
 - maps (type 5), definite length, **keys unsigned integers**, in ascending order, none repeated.
 
 Every integer and every length is in its **shortest form** (`0..=23` in the initial byte; then 1, 2, 4
-and 8 bytes). Nesting is at most 4 deep. Anything else is a rejection: negative integers, tags,
+and 8 bytes). **Nesting is at most 4 containers**: count the arrays and maps on the path from
+the item down to its innermost value, the item itself included. A chain of 4 is allowed and a chain of
+5 is a rejection. Integers and strings are not containers, and an empty array or map is one. The
+envelope is decoded as one item and the body, a byte string inside it, as a second one, each counted
+from its own start (the envelope is 1 container deep, the body 3: body, capture or parts, part).
+Anything else is a rejection: negative integers, tags,
 floats, `true`/`false`/`null`/`undefined`, indefinite lengths, a non-integer key, a repeated or
 unordered key, a non-shortest integer or length, bytes after the item. Ascending integer keys is the
 bytewise order of RFC 8949 section 4.2.1 for this key type, so the profile is a subset of core
@@ -170,10 +175,10 @@ How the capture is cut into parts, which decides the kind of every part.
 | Value | Meaning | Parts |
 | --- | --- | --- |
 | `0` | whole bodies | exactly two: kind 1 then kind 2 |
-| others | reserved for the Messages API cut of #16 | rejected in v1 |
+| others | reserved for the Messages API cut of #16, which ships as version 2 | rejected in v1 |
 
 Any value other than `0` is a rejection in v1, not "unknown, skipped". The cut of #16 is
-introduced by a version that defines its rules (see [Plan for selective disclosure](#plan-for-selective-disclosure)).
+introduced by version 2, which defines its rules (see [Plan for selective disclosure](#plan-for-selective-disclosure)).
 
 ### `body.parts` (3)
 
@@ -218,19 +223,58 @@ strings), so the hashed bytes are unique. The salt and the content are **not** i
 keeps them next to it, and only whoever holds the content and the salt can show that a part matches its
 commitment.
 
+## Captures the format cannot encode
+
+The proxy forwards and captures any request the `http` crate accepts, and the format is narrower
+than that. The rule is the capture store's (`capture.rs`, `CaptureStore`): **a gap, never a forged
+receipt**. A capture with any field below outside its range gets **no receipt**. The writer does
+not clamp, truncate, re-case, percent-encode or otherwise normalize it: a receipt proves what was
+captured, and a rewritten method or path would prove something that never happened (`post` and
+`POST` are different methods, RFC 9110 section 9.1). The exchange itself is unaffected: it was
+forwarded and answered before the writer ran, and a refusal never changes a byte the agent or the
+provider sees.
+
+| Field | The proxy can hold | Format allows | The writer, on a capture outside the range |
+| --- | --- | --- | --- |
+| method | any token: lower case (`post`), digits, `-` and other tokens (`M-SEARCH`), any length | 1 to 16 upper-case ASCII letters | no receipt, reason `method` |
+| path | `*` (`OPTIONS *`), the empty path of `CONNECT`, bytes outside `0x21..=0x7e`, more than 2048 bytes | `/` first, then `0x21..=0x7e` without `?` or `#`, 1 to 2048 bytes | no receipt, reason `path` |
+| status | `100..=999` | `100..=599` | no receipt, reason `status` |
+| `started_ns`, `elapsed_ns` | a `Duration`, which holds more than 64 bits of nanoseconds | `0..=2^64-1` | no receipt, reason `time` |
+
+Rules for the writer:
+
+1. It checks the whole capture before it signs anything, with the same predicates the verifier
+   applies (rule 7), so it can't issue a receipt its own verifier rejects.
+2. It counts each refusal by reason and reports the count beside the capture store's refusals
+   (`Taken::refused_after`), so the gap is visible to whoever reads the receipts. It records no path
+   or header of the refused capture in the count or in a log line: the reason only.
+3. It never retries with a changed value, and never issues a receipt for the other exchanges in
+   place of the refused one.
+4. A capture that is only large is not unencodable: a body past `MAX_BODY_BYTES` is kept truncated
+   and the receipt carries `flags` bit 0.
+
+A deployment whose agent legitimately speaks outside these ranges (a method such as `PATCH` is fine;
+`M-SEARCH` is not) needs a new version, not a looser writer.
+
 ## Size limits
 
-A verifier MUST reject a receipt that exceeds any of these before it does other work, and the
-decoder keeps no allocation larger than the remaining input.
+A verifier MUST reject a receipt that exceeds any of these. Most limits can only be known once the
+bytes are read, so each is checked at the first point where it can be, and always before the
+verifier allocates for or acts on what it limits:
 
-| Limit | Value |
-| --- | --- |
-| Receipt, in bytes | 262,144 (256 KiB) |
-| Parts | 4096 (4096 parts take about 155 KB) |
-| Method | 16 bytes |
-| Path | 2048 bytes |
-| Nesting | 4 |
-| Content of one part, when disclosed | 33,554,432 (32 MiB), the `MAX_BODY_BYTES` of `capture.rs` |
+| Limit | Value | Checked |
+| --- | --- | --- |
+| Receipt, in bytes | 262,144 (256 KiB) | before decoding: the input's length |
+| Nesting | 4 containers (see [the profile](#the-profile)) | while decoding: on entering a container |
+| Length of a string, array or map | the remaining input | while decoding: on reading its head, before any allocation. A length that claims more items or bytes than remain is a rejection, so the decoder never allocates more than the input it was given |
+| Method | 16 bytes | after decoding the body, with the other field rules (rule 7) |
+| Path | 2048 bytes | after decoding the body (rule 7) |
+| Parts | 4096 (4096 parts take about 155 KB) | after decoding the body (rule 7); the body is already bounded by the receipt limit |
+| Content of one part, when disclosed | 33,554,432 (32 MiB), the `MAX_BODY_BYTES` of `capture.rs` | on the disclosure, before it is hashed |
+
+Order of work: the receipt limit, then the envelope decode (nesting, lengths), then the signature
+(rule 5), then the body decode (the same checks again), then the field rules. A field rule is
+therefore only ever applied to a body whose signature verified.
 
 The two examples are 232 and 236 bytes. Size arithmetic on lengths read from a receipt uses checked
 operations (`usize` is 32 bits on some targets).
@@ -244,7 +288,7 @@ reads nothing but the receipt (and, to check a disclosed part, that part): no ne
 1. The input is larger than the receipt limit, empty, or truncated.
 2. The encoding leaves the profile: a negative integer, tag, float, simple value, indefinite length,
    non-integer key, repeated or unordered key, non-shortest integer or length, text that is not
-   UTF-8, nesting past 4, or any byte after the item.
+   UTF-8, nesting past 4 containers, or any byte after the item.
 3. The receipt is not a map with exactly keys 1, 2, 3 and 4, of the types above; the signer is not
    32 bytes or the signature not 64.
 4. `version` is not a version the verifier implements (including 0).
@@ -253,7 +297,7 @@ reads nothing but the receipt (and, to check a disclosed part, that part): no ne
    or any field has the wrong type. An unknown or missing field is a failure, signed or not: a field
    the verifier doesn't know is one it can't check.
 7. A field is out of range: method, path, status, flags with a bit other than bit 0, a count over a
-   limit, `split` other than 0, a kind that split 0 does not allow or in the wrong place, or a
+   limit (the writer applies the same predicates and issues no receipt for a capture outside them: [Captures the format cannot encode](#captures-the-format-cannot-encode)), `split` other than 0, a kind that split 0 does not allow or in the wrong place, or a
    commitment not 32 bytes.
 8. A disclosed part (see below) does not hash to the commitment at its index, or names an index
    or kind the receipt does not have.
@@ -276,8 +320,19 @@ integration. They add no field to the receipt.
 
 ## Plan for selective disclosure
 
-The receipt is shaped now so that #16 doesn't break it:
+The receipt is shaped now so that #16 reuses its parts, but **#16 does not fit into version 1: it
+ships as version 2.** Defining a `split` other than 0 or a part kind of 3 to 7 changes this page's
+rules, and any change to them is a new version ([Changing the format](#changing-the-format)). Every
+deployed v1 verifier rejects a version 2 receipt at rule 4 (unknown version), before it reads
+anything else, and a v1 verifier never reads one "as far as it understands". Nor can a v2 receipt be
+passed off as v1: the version is in the signed message, so rewriting it fails the signature. What
+carries over unchanged is the work: the signed message framing, the commitment function and the
+per-part commitments. Consequences:
 
+- A verifier that must read #16 receipts is upgraded before writers start to issue them. A writer
+  issues v1 until the verifiers that matter to its user (the CLI, mek's server) implement v2.
+- A v2 verifier SHOULD keep implementing v1, so receipts already issued stay checkable.
+- What #16 needs from v1 is already here:
 - **Commitments are already per part.** v1 has two parts (the two bodies). The signature covers the
   list of commitments, never the content. #16 adds more parts, not a new signed structure.
 - **Part kinds 3 to 7 and `split` are reserved**, and rejected until defined. The Messages cut
@@ -290,7 +345,7 @@ The receipt is shaped now so that #16 doesn't break it:
   field.
 - **A list rather than a Merkle root.** A list costs 38 bytes a part, and a conversation of a few
   hundred parts stays under the limit with a flat verification loop and no proof paths to get wrong.
-  If receipts ever need thousands of parts, version 2 can sign a Merkle root of the same commitments
+  If receipts ever need thousands of parts, a later version can sign a Merkle root of the same commitments
   and disclosures carry paths. Nothing in v1 prevents that.
 - **Metadata is not hidden.** Method, path, status, times and flags are in the clear. The path is
   `/v1/messages` and the times are what a verifier needs to place the receipt. Redacting them is not

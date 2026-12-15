@@ -11,6 +11,10 @@ use std::time::Duration;
 
 const MAX_RECEIPT_BYTES: usize = 262_144;
 const MAX_PARTS: usize = 4096;
+/// Arrays and maps inside one another, the item's own container included.
+const MAX_NESTING: u8 = 4;
+const MAX_METHOD: usize = 16;
+const MAX_PATH: usize = 2048;
 const PART_DOMAIN: &[u8] = b"reseetz-part-v1\0";
 const RECEIPT_DOMAIN: &[u8] = b"reseetz-receipt\0";
 
@@ -117,11 +121,12 @@ impl Reader<'_> {
         Ok((major, n))
     }
 
-    fn item(&mut self, depth: u8) -> Fail<Item> {
-        if depth > 4 {
+    /// `containers` is how many arrays and maps enclose this item.
+    fn item(&mut self, containers: u8) -> Fail<Item> {
+        let (major, n) = self.head()?;
+        if matches!(major, 4 | 5) && containers >= MAX_NESTING {
             return Err("nested too deep".into());
         }
-        let (major, n) = self.head()?;
         let size = || usize::try_from(n).map_err(|_| "length".to_string());
         match major {
             0 => Ok(Item::Uint(n)),
@@ -130,7 +135,7 @@ impl Reader<'_> {
             4 => {
                 let mut items = Vec::new();
                 for _ in 0..n {
-                    items.push(self.item(depth + 1)?);
+                    items.push(self.item(containers + 1)?);
                 }
                 Ok(Item::Array(items))
             }
@@ -144,7 +149,7 @@ impl Reader<'_> {
                     if entries.last().is_some_and(|(prev, _)| *prev >= key) {
                         return Err("map keys repeat or are out of order".into());
                     }
-                    entries.push((key, self.item(depth + 1)?));
+                    entries.push((key, self.item(containers + 1)?));
                 }
                 Ok(Item::Map(entries))
             }
@@ -196,6 +201,37 @@ struct Verified {
     commitments: Vec<(u64, [u8; 32])>,
 }
 
+// The field rules, shared by the verifier and by the writer's check of a capture (the spec's
+// "Captures the format cannot encode": the writer applies the verifier's predicates).
+
+fn check_method(method: &str) -> Fail<()> {
+    if (1..=MAX_METHOD).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase()) {
+        Ok(())
+    } else {
+        Err("bad method".into())
+    }
+}
+
+fn check_path(path: &str) -> Fail<()> {
+    let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'?' && b != b'#');
+    if (1..=MAX_PATH).contains(&path.len()) && path.starts_with('/') && printable { Ok(()) } else { Err("bad path".into()) }
+}
+
+fn check_status(status: u64) -> Fail<()> {
+    if (100..=599).contains(&status) { Ok(()) } else { Err("bad status".into()) }
+}
+
+/// The writer's gate: no receipt for a capture the format cannot encode. Returns the reason.
+fn encodable(capture: &Capture) -> Fail<()> {
+    check_method(&capture.method).map_err(|_| "method")?;
+    check_path(&capture.path).map_err(|_| "path")?;
+    check_status(u64::from(capture.status)).map_err(|_| "status")?;
+    for d in [capture.started, capture.elapsed] {
+        u64::try_from(d.as_nanos()).map_err(|_| "time")?;
+    }
+    Ok(())
+}
+
 fn verify(bytes: &[u8]) -> Fail<Verified> {
     if bytes.len() > MAX_RECEIPT_BYTES {
         return Err("receipt too large".into());
@@ -217,17 +253,10 @@ fn verify(bytes: &[u8]) -> Fail<Verified> {
     let [capture, split, parts] = fields(&body, &[1, 2, 3])?[..] else { unreachable!() };
     let [method, path, status, started, elapsed, flags] = fields(capture, &[1, 2, 3, 4, 5, 6])?[..] else { unreachable!() };
     let (method, path) = (text_of(method)?, text_of(path)?);
-    if !(1..=16).contains(&method.len()) || !method.bytes().all(|b| b.is_ascii_uppercase()) {
-        return Err("bad method".into());
-    }
-    if !(1..=2048).contains(&path.len()) || !path.starts_with('/') || !path.bytes().all(|b| b.is_ascii_graphic() && b != b'?' && b != b'#')
-    {
-        return Err("bad path".into());
-    }
+    check_method(method)?;
+    check_path(path)?;
     let status = uint(status)?;
-    if !(100..=599).contains(&status) {
-        return Err("bad status".into());
-    }
+    check_status(status)?;
     uint(started)?;
     uint(elapsed)?;
     let flags = uint(flags)?;
@@ -248,7 +277,7 @@ fn verify(bytes: &[u8]) -> Fail<Verified> {
         commitments.push((uint(kind)?, commitment));
     }
     if commitments.iter().map(|(k, _)| *k).ne([1, 2]) {
-        return Err("split 0 holds exactly a request body part and a response body part".into());
+        return Err("split 0 holds exactly a request body part and a response body part (kinds 1 then 2)".into());
     }
     Ok(Verified { method: method.into(), path: path.into(), status, flags, commitments })
 }
@@ -270,7 +299,8 @@ fn nanos(d: Duration) -> u64 {
 }
 
 /// Builds a receipt for a capture, with one salt per body.
-fn build(key: &Ed25519KeyPair, capture: &Capture, salts: [&[u8; 32]; 2]) -> Vec<u8> {
+fn build(key: &Ed25519KeyPair, capture: &Capture, salts: [&[u8; 32]; 2]) -> Fail<Vec<u8>> {
+    encodable(capture)?;
     let part = |kind: u64, salt: &[u8; 32], content: &[u8]| {
         Item::Map(vec![(1, Item::Uint(kind)), (2, Item::Bytes(commitment(kind, kind - 1, salt, content).to_vec()))])
     };
@@ -289,16 +319,43 @@ fn build(key: &Ed25519KeyPair, capture: &Capture, salts: [&[u8; 32]; 2]) -> Vec<
         (2, Item::Uint(0)),
         (3, Item::Array(vec![part(1, salts[0], &capture.request_body), part(2, salts[1], &capture.response_body)])),
     ]);
-    let body = to_bytes(&body);
+    Ok(sign(key, &body, 1))
+}
+
+/// A receipt envelope around `body`, signed by `key` under `version`, whatever the body holds.
+fn sign(key: &Ed25519KeyPair, body: &Item, version: u64) -> Vec<u8> {
+    let body = to_bytes(body);
     let mut message = RECEIPT_DOMAIN.to_vec();
-    encode(&Item::Uint(1), &mut message);
+    encode(&Item::Uint(version), &mut message);
     message.extend(&body);
     to_bytes(&Item::Map(vec![
-        (1, Item::Uint(1)),
+        (1, Item::Uint(version)),
         (2, Item::Bytes(body)),
         (3, Item::Bytes(key.public_key().as_ref().to_vec())),
         (4, Item::Bytes(key.sign(&message).as_ref().to_vec())),
     ]))
+}
+
+/// A body with the given capture fields, split and part kinds (each part's commitment is a dummy).
+fn body_with(method: &str, path: &str, status: u64, flags: u64, split: u64, kinds: &[u64], extra_field: bool) -> Item {
+    let mut cap = vec![
+        (1, Item::Text(method.into())),
+        (2, Item::Text(path.into())),
+        (3, Item::Uint(status)),
+        (4, Item::Uint(0)),
+        (5, Item::Uint(0)),
+        (6, Item::Uint(flags)),
+    ];
+    if extra_field {
+        cap.push((7, Item::Uint(0)));
+    }
+    let part = |kind: u64| Item::Map(vec![(1, Item::Uint(kind)), (2, Item::Bytes(vec![0; 32]))]);
+    Item::Map(vec![(1, Item::Map(cap)), (2, Item::Uint(split)), (3, Item::Array(kinds.iter().map(|k| part(*k)).collect()))])
+}
+
+/// A well-formed body that differs from a valid one in nothing the test names.
+fn good_body() -> Item {
+    body_with("POST", "/v1/messages", 200, 0, 0, &[1, 2], false)
 }
 
 struct Example {
@@ -375,7 +432,7 @@ fn each_example_is_present_well_formed_and_verifies() {
 #[test]
 fn each_example_is_the_one_encoding_of_its_capture() {
     for ex in examples() {
-        let built = build(&ex.key, &ex.capture, [&ex.salts[0], &ex.salts[1]]);
+        let built = build(&ex.key, &ex.capture, [&ex.salts[0], &ex.salts[1]]).expect("encodable");
         assert_eq!(hex(&built), hex(&read_hex(ex.file)), "{}: regenerate it from the inputs in this test", ex.file);
     }
 }
@@ -430,40 +487,122 @@ fn rejections_the_spec_lists_for_the_encoding() {
 
 #[test]
 fn rejections_the_spec_lists_for_the_fields() {
-    let ex = &examples()[0];
-    let signed = |body: Item, version: u64| {
-        let body = to_bytes(&body);
-        let mut message = RECEIPT_DOMAIN.to_vec();
-        encode(&Item::Uint(version), &mut message);
-        message.extend(&body);
-        to_bytes(&Item::Map(vec![
-            (1, Item::Uint(version)),
-            (2, Item::Bytes(body)),
-            (3, Item::Bytes(ex.key.public_key().as_ref().to_vec())),
-            (4, Item::Bytes(ex.key.sign(&message).as_ref().to_vec())),
-        ]))
+    let k = key(1);
+    let signed = |body: Item, version: u64| sign(&k, &body, version);
+    assert!(verify(&signed(good_body(), 1)).is_ok(), "the harness itself builds a valid receipt");
+    assert!(verify(&signed(good_body(), 2)).is_err(), "unknown version");
+    assert!(verify(&signed(good_body(), 0)).is_err(), "version 0");
+    assert!(verify(&signed(body_with("POST", "/v1/messages", 99, 0, 0, &[1, 2], false), 1)).is_err(), "status below 100");
+    assert!(verify(&signed(body_with("POST", "/v1/messages", 600, 0, 0, &[1, 2], false), 1)).is_err(), "status above 599");
+    assert!(verify(&signed(body_with("POST", "/v1/messages", 200, 2, 0, &[1, 2], false), 1)).is_err(), "unknown flag");
+    assert!(verify(&signed(body_with("POST", "/v1/messages", 200, 0, 1, &[1, 2], false), 1)).is_err(), "unknown split");
+    assert!(verify(&signed(body_with("POST", "/v1/messages", 200, 0, 0, &[1, 2], true), 1)).is_err(), "unknown field, even signed");
+}
+
+fn rejected_for(bytes: &[u8], reason: &str) {
+    let err = verify(bytes).expect_err("must be rejected");
+    assert!(err.contains(reason), "rejected, but for `{err}` and not `{reason}`");
+}
+
+#[test]
+fn a_receipt_over_the_size_limit_is_rejected_for_its_size() {
+    rejected_for(&vec![0; MAX_RECEIPT_BYTES + 1], "too large");
+    // At the limit the size rule no longer applies: it fails later, on the encoding.
+    assert!(!verify(&vec![0; MAX_RECEIPT_BYTES]).expect_err("zeros are not a receipt").contains("too large"));
+}
+
+#[test]
+fn a_signed_body_with_too_many_parts_is_rejected() {
+    let k = key(1);
+    let kinds = |n: usize| (0..n).map(|i| if i % 2 == 0 { 1 } else { 2 }).collect::<Vec<u64>>();
+    let at_limit = sign(&k, &body_with("POST", "/v1/messages", 200, 0, 0, &kinds(MAX_PARTS), false), 1);
+    assert!(at_limit.len() <= MAX_RECEIPT_BYTES, "4096 parts fit the receipt limit");
+    // 4096 parts is within the count limit, so it fails only on split 0 needing exactly two.
+    rejected_for(&at_limit, "split 0 holds exactly");
+    let over = sign(&k, &body_with("POST", "/v1/messages", 200, 0, 0, &kinds(MAX_PARTS + 1), false), 1);
+    assert!(over.len() <= MAX_RECEIPT_BYTES, "the count, not the size, is what fails");
+    rejected_for(&over, "too many parts");
+    for n in [0, 1, 3] {
+        rejected_for(&sign(&k, &body_with("POST", "/v1/messages", 200, 0, 0, &kinds(n), false), 1), "split 0 holds exactly");
+    }
+}
+
+#[test]
+fn a_signed_body_with_a_bad_method_is_rejected() {
+    let k = key(1);
+    let long = "A".repeat(MAX_METHOD + 1);
+    for method in ["", "post", "Post", "M-SEARCH", "GE T", "GÉT", long.as_str()] {
+        rejected_for(&sign(&k, &body_with(method, "/v1/messages", 200, 0, 0, &[1, 2], false), 1), "bad method");
+    }
+    let longest = "A".repeat(MAX_METHOD);
+    assert!(verify(&sign(&k, &body_with(&longest, "/v1/messages", 200, 0, 0, &[1, 2], false), 1)).is_ok());
+}
+
+#[test]
+fn a_signed_body_with_a_bad_path_is_rejected() {
+    let k = key(1);
+    let long = format!("/{}", "a".repeat(MAX_PATH));
+    for path in ["", "*", "v1/messages", "/v1/messages?x=1", "/v1/messages#top", "/v1 /messages", "/v1/é", "/v1/\n", long.as_str()] {
+        rejected_for(&sign(&k, &body_with("POST", path, 200, 0, 0, &[1, 2], false), 1), "bad path");
+    }
+    let longest = format!("/{}", "a".repeat(MAX_PATH - 1));
+    assert!(verify(&sign(&k, &body_with("POST", &longest, 200, 0, 0, &[1, 2], false), 1)).is_ok());
+}
+
+#[test]
+fn a_signed_body_with_an_unknown_or_misplaced_kind_is_rejected() {
+    let k = key(1);
+    // 0 and 8 are outside 1..=7; 3 to 7 are reserved for #16; 2 then 1 and repeats are misplaced.
+    for kinds in [[0, 2], [1, 0], [1, 8], [3, 2], [1, 7], [2, 1], [1, 1], [2, 2]] {
+        let bytes = sign(&k, &body_with("POST", "/v1/messages", 200, 0, 0, &kinds, false), 1);
+        rejected_for(&bytes, "split 0 holds exactly");
+    }
+}
+
+#[test]
+fn nesting_is_at_most_four_containers() {
+    let nest = |n: usize| {
+        let mut bytes = vec![0x81; n - 1];
+        bytes.push(0x80);
+        bytes
     };
-    let body = |status: u64, flags: u64, split: u64, extra: bool| {
-        let mut cap = vec![
-            (1, Item::Text("POST".into())),
-            (2, Item::Text("/v1/messages".into())),
-            (3, Item::Uint(status)),
-            (4, Item::Uint(0)),
-            (5, Item::Uint(0)),
-            (6, Item::Uint(flags)),
-        ];
-        if extra {
-            cap.push((7, Item::Uint(0)));
-        }
-        let part = |kind| Item::Map(vec![(1, Item::Uint(kind)), (2, Item::Bytes(vec![0; 32]))]);
-        Item::Map(vec![(1, Item::Map(cap)), (2, Item::Uint(split)), (3, Item::Array(vec![part(1), part(2)]))])
+    assert!(decode(&nest(4)).is_ok(), "4 containers inside each other");
+    assert!(decode(&nest(5)).is_err(), "5 containers inside each other");
+    // A map counts as a container too, and so does an empty one.
+    assert!(decode(&[0x81, 0x81, 0x81, 0xa0]).is_ok());
+    assert!(decode(&[0x81, 0x81, 0x81, 0xa1, 0x00, 0x00]).is_ok(), "the 4th container holds only an integer");
+    assert!(decode(&[0x81, 0x81, 0x81, 0xa1, 0x00, 0x80]).is_err(), "the 5th container is inside the 4th");
+    assert!(decode(&[0x81, 0x81, 0x81, 0x81, 0x80]).is_err());
+}
+
+#[test]
+fn captures_the_format_cannot_encode_get_no_receipt() {
+    use http::{Method, StatusCode, Uri};
+    let k = key(1);
+    let salt = [0x55; 32];
+    let cap = |method: &Method, uri: &Uri, status: StatusCode| Capture {
+        method: method.as_str().to_string(),
+        path: uri.path().to_string(),
+        request_body: vec![],
+        response_body: vec![],
+        status: status.as_u16(),
+        started: Duration::from_secs(1),
+        elapsed: Duration::from_secs(1),
+        truncated: false,
     };
-    assert!(verify(&signed(body(200, 0, 0, false), 1)).is_ok(), "the harness itself builds a valid receipt");
-    assert!(verify(&signed(body(200, 0, 0, false), 2)).is_err(), "unknown version");
-    assert!(verify(&signed(body(200, 0, 0, false), 0)).is_err(), "version 0");
-    assert!(verify(&signed(body(99, 0, 0, false), 1)).is_err(), "status below 100");
-    assert!(verify(&signed(body(600, 0, 0, false), 1)).is_err(), "status above 599");
-    assert!(verify(&signed(body(200, 2, 0, false), 1)).is_err(), "unknown flag");
-    assert!(verify(&signed(body(200, 0, 1, false), 1)).is_err(), "unknown split");
-    assert!(verify(&signed(body(200, 0, 0, true), 1)).is_err(), "unknown field, even signed");
+    let ok = |m: &Method, u: &str, s: u16| {
+        let uri: Uri = u.parse().expect("uri");
+        build(&k, &cap(m, &uri, StatusCode::from_u16(s).expect("status")), [&salt, &salt])
+    };
+    // What `http` accepts and the proxy would forward, and the reason the writer gives.
+    assert!(ok(&Method::POST, "/v1/messages?key=secret", 200).is_ok(), "the query is already gone");
+    assert!(ok(&Method::from_bytes(b"post").expect("method"), "/v1/messages", 200).is_err_and(|e| e == "method"));
+    assert!(ok(&Method::from_bytes(b"M-SEARCH").expect("method"), "/v1/messages", 200).is_err_and(|e| e == "method"));
+    assert!(ok(&Method::OPTIONS, "*", 200).is_err_and(|e| e == "path"));
+    assert!(ok(&Method::POST, &format!("/{}", "a".repeat(MAX_PATH)), 200).is_err_and(|e| e == "path"));
+    assert!(ok(&Method::POST, "/v1/messages", 999).is_err_and(|e| e == "status"));
+    assert!(ok(&Method::POST, "/v1/messages", 100).is_ok());
+    let mut late = cap(&Method::POST, &"/v1/messages".parse().expect("uri"), StatusCode::OK);
+    late.elapsed = Duration::MAX;
+    assert!(build(&k, &late, [&salt, &salt]).is_err_and(|e| e == "time"));
 }
