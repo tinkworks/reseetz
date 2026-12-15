@@ -40,10 +40,13 @@ note() {
 }
 
 fetch() {
-  local why commit
+  local why commit paths
   # --no-renames: a rename is listed at its old path too, so moving a file away from a listed path
   # still counts. quotePath: a name with non-ASCII letters comes out as it is, not in quotes.
-  why="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA" | ineligible "$HEAD_REF")"
+  # Capture the diff before filtering: `ineligible` returns at once for a release/* ref without
+  # reading stdin, and a pipe under pipefail then fails the job with git's SIGPIPE (141).
+  paths="$(git -c core.quotePath=false diff --name-only --no-renames "$BASE_SHA...$HEAD_SHA")"
+  why="$(ineligible "$HEAD_REF" <<<"$paths")"
   if [[ -n "$why" ]]; then
     note "Not eligible: $why."
     echo "verify=false"
