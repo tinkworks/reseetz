@@ -12,7 +12,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use reseetz_core::clock::Fake as FakeClock;
 use reseetz_server::capture::{CaptureStore, Capturer};
 use reseetz_server::proxy::{self, Upstream};
-use reseetz_server::{ServeOptions, serve};
+use reseetz_server::{ServeOptions, serve, serve_proxy};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -123,6 +123,18 @@ async fn spawn(app: Router, tls: Option<Arc<reseetz_tls::rustls::ServerConfig>>)
     (addr, tx)
 }
 
+/// Runs the proxy `app` on loopback until the returned sender is dropped.
+async fn spawn_proxy(app: proxy::ProxyApp, tls: Option<Arc<reseetz_tls::rustls::ServerConfig>>) -> (SocketAddr, oneshot::Sender<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (tx, rx) = oneshot::channel::<()>();
+    let opts = ServeOptions { tls, ..ServeOptions::default() };
+    tokio::spawn(serve_proxy(listener, app, opts, async {
+        let _ = rx.await;
+    }));
+    (addr, tx)
+}
+
 struct Harness {
     fake: Fake,
     proxy: SocketAddr,
@@ -146,7 +158,7 @@ async fn harness_with(alpn: &[&[u8]], capturer: Option<Capturer>) -> Harness {
     if let Some(c) = capturer {
         up = up.with_capture(c);
     }
-    let (proxy, stop_proxy) = spawn(proxy::router(up), None).await;
+    let (proxy, stop_proxy) = spawn_proxy(proxy::router(up), None).await;
     Harness { fake, proxy, upstream, _stop: [stop_upstream, stop_proxy] }
 }
 
@@ -280,7 +292,7 @@ async fn hop_by_hop_headers_stop_at_the_proxy_both_ways() {
 async fn unreachable_upstream_is_a_bad_gateway_in_the_anthropic_error_shape() {
     let gone = TcpListener::bind("127.0.0.1:0").await.expect("bind").local_addr().expect("addr");
     let up = Upstream::new(&format!("https://{gone}"), reseetz_tls::ClientOptions::default()).expect("upstream");
-    let (proxy, _stop) = spawn(proxy::router(up), None).await;
+    let (proxy, _stop) = spawn_proxy(proxy::router(up), None).await;
     let req = http::Request::post("/v1/messages")
         .header("host", "localhost")
         .header("x-api-key", API_KEY)
@@ -364,7 +376,7 @@ async fn a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout() {
     });
     let timeouts = reseetz_client::Timeouts { connect: Duration::from_secs(5), handshake: Duration::from_millis(300) };
     let up = Upstream::with_timeouts(&format!("https://{addr}"), reseetz_tls::ClientOptions::default(), timeouts).expect("upstream");
-    let (proxy, _stop) = spawn(proxy::router(up), None).await;
+    let (proxy, _stop) = spawn_proxy(proxy::router(up), None).await;
     let req = http::Request::post("/v1/messages").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
     let resp =
         tokio::time::timeout(Duration::from_secs(8), agent(proxy, false, req)).await.expect("502 arrives long before the OS gives up");
@@ -517,7 +529,7 @@ async fn an_unanswered_exchange_is_not_captured() {
     let gone = TcpListener::bind("127.0.0.1:0").await.expect("bind").local_addr().expect("addr");
     let (store, capturer) = capturing(&FakeClock::default());
     let up = Upstream::new(&format!("https://{gone}"), reseetz_tls::ClientOptions::default()).expect("upstream").with_capture(capturer);
-    let (proxy, _stop) = spawn(proxy::router(up), None).await;
+    let (proxy, _stop) = spawn_proxy(proxy::router(up), None).await;
     let req = http::Request::post("/v1/messages").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
     assert_eq!(agent(proxy, false, req).await.status(), StatusCode::BAD_GATEWAY);
     assert!(store.is_empty());

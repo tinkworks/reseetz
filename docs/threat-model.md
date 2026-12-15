@@ -203,16 +203,22 @@ a certificate of its own. Between the agent and the proxy: the same, if the agen
 over a network rather than loopback. Between the prover and the notary: tamper with the MPC protocol.
 
 **Claimed.** Between the proxy and the provider, the API key does not cross the network in the clear,
-and an attacker cannot inject bytes that verify as the provider's. Between the agent and the proxy
-the key is not protected today: see the first item below. A cut exchange is meant to be flagged, but
-that is not yet tested (#55).
+and an attacker cannot inject bytes that verify as the provider's. Between the agent and the proxy,
+the key crosses a network only under TLS: see the first item below. A cut exchange is meant to be
+flagged, but that is not yet tested (#55).
 
 **Stopped by.**
 
-- Not stopped: plaintext between the agent and the proxy. `serve` defaults to plaintext HTTP on any
-  listener (`serve.rs`) and #5 sets no loopback or TLS rule for the listen address, so an agent that
-  reaches the proxy over a network sends its key in the clear. Not yet: #54, "Refuse plaintext on a
-  non-loopback listener".
+- Plaintext between the agent and the proxy only on loopback: `proxy::router` returns a `ProxyApp`
+  that only `serve_proxy` accepts (`serve` does not compile with it), and `serve_proxy` refuses a
+  listener bound to a non-loopback address (`0.0.0.0` and `[::]` included) unless TLS is configured.
+  The error names the address and the two fixes (`plaintext_on_a_non_loopback_address_is_refused`,
+  `a_routable_address_is_refused_and_named`, `loopback_is_decided_on_the_address`). Loopback without
+  TLS and a non-loopback address with TLS both start (`plaintext_on_loopback_starts`,
+  `tls_on_a_non_loopback_address_starts`). The check is on the bound address, not a hostname, and has
+  no override. `reseetz proxy` (#5) inherits this because it must call `serve_proxy`. Host-level
+  forwarding the operator sets up (DNAT with `route_localnet`, a `socat` or `ssh -R` relay) can expose
+  a loopback listener; that is outside the check.
 - TLS to the provider, on rustls with `ring`. Plain `http` only to a loopback host
   (`plain_http_is_for_loopback_only`); credentials in a base URL refused
   (`userinfo_is_refused_and_never_echoed`).
