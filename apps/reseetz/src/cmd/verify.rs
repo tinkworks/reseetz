@@ -127,6 +127,11 @@ fn kind_name(kind: u64) -> &'static str {
     match kind {
         reseetz_receipt::PART_KIND_REQUEST_BODY => "request body",
         reseetz_receipt::PART_KIND_RESPONSE_BODY => "response body",
+        reseetz_receipt::PART_KIND_SYSTEM_PROMPT => "system prompt",
+        reseetz_receipt::PART_KIND_MESSAGE => "message",
+        reseetz_receipt::PART_KIND_TOOL_CALL => "tool call",
+        reseetz_receipt::PART_KIND_TOOL_RESULT => "tool result",
+        reseetz_receipt::PART_KIND_RESPONSE_BLOCK => "response block",
         _ => "unknown kind",
     }
 }

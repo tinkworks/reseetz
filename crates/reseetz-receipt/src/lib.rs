@@ -1,4 +1,4 @@
-//! Receipt format versions 1 and 2: build, encode and strictly parse signed receipts.
+//! Receipt format versions 1, 2 and 3: build, encode and strictly parse signed receipts.
 //!
 //! This crate implements `docs/receipt.md`, the contract: a receipt is one CBOR data item in a
 //! restricted profile (see the `cbor` module), the signature is checked before the body it
@@ -23,6 +23,8 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 pub const VERSION_V1: u64 = 1;
 /// Receipt version 2: a chained receipt (body keys 1-6, see [`ChainFields`]).
 pub const VERSION_V2: u64 = 2;
+/// Receipt version 3: a chained receipt cut into Messages parts (body keys 1-6, split 1).
+pub const VERSION_V3: u64 = 3;
 /// The first receipt version this crate implements (kept for callers that pin "v1").
 pub const VERSION: u64 = VERSION_V1;
 /// A receipt larger than this is rejected before anything is decoded.
@@ -39,8 +41,10 @@ pub const STATUS_MIN: u64 = 100;
 pub const STATUS_MAX: u64 = 599;
 /// `flags` bit 0: the capture holds less than the full exchange.
 pub const FLAG_TRUNCATED: u64 = 1;
-/// The only `split` v1 defines: whole bodies.
+/// `split` 0 (v1 and v2): whole bodies.
 pub const SPLIT_WHOLE_BODIES: u64 = 0;
+/// `split` 1 (v3 only): the Messages cut — system prompt, messages and response blocks.
+pub const SPLIT_MESSAGES: u64 = 1;
 /// Most parts a body may list.
 pub const MAX_PARTS: usize = 4_096;
 /// Most content bytes one disclosed part may carry.
@@ -49,6 +53,16 @@ pub const MAX_CONTENT_BYTES: usize = 33_554_432;
 pub const PART_KIND_REQUEST_BODY: u64 = 1;
 /// Part kind 2: the response body, whole.
 pub const PART_KIND_RESPONSE_BODY: u64 = 2;
+/// Part kind 3: the system prompt (split 1 only).
+pub const PART_KIND_SYSTEM_PROMPT: u64 = 3;
+/// Part kind 4: a message (split 1 only).
+pub const PART_KIND_MESSAGE: u64 = 4;
+/// Part kind 5: a tool call (split 1 only).
+pub const PART_KIND_TOOL_CALL: u64 = 5;
+/// Part kind 6: a tool result (split 1 only).
+pub const PART_KIND_TOOL_RESULT: u64 = 6;
+/// Part kind 7: a response block (split 1 only).
+pub const PART_KIND_RESPONSE_BLOCK: u64 = 7;
 /// Length of an Ed25519 public key (`signer`).
 pub const SIGNER_LEN: usize = 32;
 /// Length of an Ed25519 signature.
@@ -128,14 +142,16 @@ pub enum Error {
     /// Rule 7: `flags` has a bit other than bit 0 set.
     #[error("flags have a bit set other than truncated")]
     BadFlags,
-    /// Rule 7: a `split` other than 0, rejected in v1.
+    /// Rule 7: a `split` the receipt's version does not define (other than 0 in v1/v2, or other
+    /// than 1 in a v3-shaped body the writer would build unchained).
     #[error("unsupported split {0}")]
     UnsupportedSplit(u64),
     /// Rule 7: more than [`MAX_PARTS`] parts.
     #[error("more than {MAX_PARTS} parts")]
     TooManyParts,
-    /// Rule 7: in split 0 the parts are not exactly kind 1 then kind 2.
-    #[error("split 0 does not hold exactly a request part then a response part")]
+    /// Rule 7: the parts do not match the split's kinds (split 0: exactly kind 1 then kind 2;
+    /// split 1: kinds 3-7 in the Messages cut's order).
+    #[error("the parts do not match the split's kinds (split 0: request then response; split 1: kinds 3 to 7 in order)")]
     BadPartKinds,
     /// Size limits: disclosed content over [`MAX_CONTENT_BYTES`], checked before hashing.
     #[error("disclosed content exceeds {MAX_CONTENT_BYTES} bytes")]
@@ -190,7 +206,7 @@ pub struct Part {
     pub commitment: [u8; COMMITMENT_LEN],
 }
 
-/// The chain fields of a version 2 receipt (body keys 4-6): where this receipt sits in its
+/// The chain fields of a version 2 or 3 receipt (body keys 4-6): where this receipt sits in its
 /// signer's chain, the link to the previous receipt, and the capture-store refusals recorded
 /// between the previous receipt and this one. Continuity (sequence, link, signer) is a
 /// chain-level check ([`verify_chain`]), never a body-level one: a body carries these values
@@ -211,11 +227,12 @@ pub struct ChainFields {
 pub struct Body {
     /// The captured exchange metadata.
     pub capture: Capture,
-    /// How the capture is divided into parts; 0 in v1 and v2.
+    /// How the capture is divided into parts; 0 in v1 and v2, 1 in v3.
     pub split: u64,
     /// The parts, in capture order.
     pub parts: Vec<Part>,
-    /// The chain fields: `None` is version 1 (body keys 1-3), `Some` is version 2 (keys 1-6).
+    /// The chain fields: `None` is version 1 (body keys 1-3), `Some` is version 2 (split 0) or
+    /// version 3 (split 1), both with body keys 1-6.
     pub chain: Option<ChainFields>,
 }
 
@@ -223,17 +240,29 @@ impl Body {
     /// The verifier's field rules for a whole body, in the verifier's order.
     pub fn validate(&self) -> Result<(), Error> {
         self.capture.validate()?;
-        if self.split != SPLIT_WHOLE_BODIES {
-            return Err(Error::UnsupportedSplit(self.split));
+        match self.split {
+            SPLIT_WHOLE_BODIES => {}
+            SPLIT_MESSAGES => {
+                // Split 1 exists only in a chained (v3) body: an unchained split-1 body would
+                // encode as a v1-shaped body, which defines no such split.
+                if self.chain.is_none() {
+                    return Err(Error::UnsupportedSplit(self.split));
+                }
+            }
+            other => return Err(Error::UnsupportedSplit(other)),
         }
         if self.parts.len() > MAX_PARTS {
             return Err(Error::TooManyParts);
         }
-        let [first, second] = self.parts.as_slice() else {
-            return Err(Error::BadPartKinds);
-        };
-        if first.kind != PART_KIND_REQUEST_BODY || second.kind != PART_KIND_RESPONSE_BODY {
-            return Err(Error::BadPartKinds);
+        if self.split == SPLIT_MESSAGES {
+            check_messages_kinds(&self.parts)?;
+        } else {
+            let [first, second] = self.parts.as_slice() else {
+                return Err(Error::BadPartKinds);
+            };
+            if first.kind != PART_KIND_REQUEST_BODY || second.kind != PART_KIND_RESPONSE_BODY {
+                return Err(Error::BadPartKinds);
+            }
         }
         Ok(())
     }
@@ -293,7 +322,7 @@ impl Body {
 /// [`Receipt::encode`] re-emits the very bytes that were signed).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
-    /// The receipt version: [`VERSION_V1`] or [`VERSION_V2`].
+    /// The receipt version: [`VERSION_V1`], [`VERSION_V2`] or [`VERSION_V3`].
     pub version: u64,
     /// The decoded body.
     pub body: Body,
@@ -305,8 +334,9 @@ pub struct Receipt {
 }
 
 impl Receipt {
-    /// Builds a receipt for `body`, signed by `signer`: version 1 when `body.chain` is `None`,
-    /// version 2 when it is `Some`.
+    /// Builds a receipt for `body`, signed by `signer`: version 1 when `body.chain` is `None`
+    /// (split 0), version 2 when it is `Some` with split 0, and version 3 when it is `Some`
+    /// with split 1.
     ///
     /// The caller supplies the signature, made with its own key over
     /// `signed_message(version, body_bytes)`: this crate never parses a private key, so the
@@ -315,7 +345,13 @@ impl Receipt {
     /// encoded first; a body outside the format is refused here, before anything is signed.
     pub fn build(body: &Body, signer: [u8; SIGNER_LEN], sign: impl FnOnce(&[u8]) -> [u8; SIGNATURE_LEN]) -> Result<Receipt, Error> {
         let body_bytes = body.encode()?;
-        let version = if body.chain.is_some() { VERSION_V2 } else { VERSION_V1 };
+        let version = if body.chain.is_none() {
+            VERSION_V1
+        } else if body.split == SPLIT_MESSAGES {
+            VERSION_V3
+        } else {
+            VERSION_V2
+        };
         let message = signed_message(version, &body_bytes);
         let signature = sign(&message);
         Ok(Receipt { version, body: body.clone(), signer, signature, body_bytes })
@@ -334,7 +370,7 @@ impl Receipt {
             return Err(Error::UnexpectedField("receipt"));
         };
         let version = uint(version_item, "version")?;
-        if version != VERSION_V1 && version != VERSION_V2 {
+        if version != VERSION_V1 && version != VERSION_V2 && version != VERSION_V3 {
             return Err(Error::UnknownVersion(version));
         }
         let body_bytes = match body_item {
@@ -349,10 +385,10 @@ impl Receipt {
         UnparsedPublicKey::new(&ED25519, &signer).verify(&message, &signature).map_err(|_| Error::BadSignature)?;
 
         let decoded = cbor::decode(&body_bytes)?;
-        // The version dispatches the body shape: v1 is exactly keys 1-3, v2 exactly 1-6. A
-        // version/body mismatch is an unexpected-field rejection like any other.
+        // The version dispatches the body shape: v1 is exactly keys 1-3, v2 and v3 exactly 1-6.
+        // A version/body mismatch is an unexpected-field rejection like any other.
         let body_fields =
-            if version == VERSION_V2 { fields(&decoded, "body", &[1, 2, 3, 4, 5, 6])? } else { fields(&decoded, "body", &[1, 2, 3])? };
+            if version == VERSION_V1 { fields(&decoded, "body", &[1, 2, 3])? } else { fields(&decoded, "body", &[1, 2, 3, 4, 5, 6])? };
         let (capture_item, split_item, parts_item) = (body_fields[0], body_fields[1], body_fields[2]);
         let [method_item, path_item, status_item, started_item, elapsed_item, flags_item] =
             fields(capture_item, "capture", &[1, 2, 3, 4, 5, 6])?[..]
@@ -370,7 +406,13 @@ impl Receipt {
         let flags = uint(flags_item, "flags")?;
         check_flags(flags)?;
         let split = uint(split_item, "split")?;
-        if split != SPLIT_WHOLE_BODIES {
+        // The version also dispatches the split: v3 is split 1 only (a v3 body with split 0 is
+        // a version/shape mismatch); v1 and v2 keep split 0 only, as before.
+        if version == VERSION_V3 {
+            if split != SPLIT_MESSAGES {
+                return Err(Error::UnexpectedField("body"));
+            }
+        } else if split != SPLIT_WHOLE_BODIES {
             return Err(Error::UnsupportedSplit(split));
         }
         let Item::Array(part_items) = parts_item else {
@@ -389,22 +431,26 @@ impl Receipt {
             let kind = uint(kind_item, "part kind")?;
             parts.push(Part { kind, commitment });
         }
-        let [first, second] = parts.as_slice() else {
-            return Err(Error::BadPartKinds);
-        };
-        if first.kind != PART_KIND_REQUEST_BODY || second.kind != PART_KIND_RESPONSE_BODY {
-            return Err(Error::BadPartKinds);
+        if version == VERSION_V3 {
+            check_messages_kinds(&parts)?;
+        } else {
+            let [first, second] = parts.as_slice() else {
+                return Err(Error::BadPartKinds);
+            };
+            if first.kind != PART_KIND_REQUEST_BODY || second.kind != PART_KIND_RESPONSE_BODY {
+                return Err(Error::BadPartKinds);
+            }
         }
-        // Chain fields (v2 only): seq and refused are any u64 at parse; whether seq is
+        // Chain fields (v2 and v3 only): seq and refused are any u64 at parse; whether seq is
         // continuous and prev links is a chain-level check ([`verify_chain`]), not this one's.
-        let chain = if version == VERSION_V2 {
+        let chain = if version == VERSION_V1 {
+            None
+        } else {
             let seq = uint(body_fields[3], "seq")?;
             let mut prev = [0u8; CHAIN_HASH_LEN];
             prev.copy_from_slice(bytes_of(body_fields[4], "prev", CHAIN_HASH_LEN)?);
             let refused = uint(body_fields[5], "refused")?;
             Some(ChainFields { seq, prev, refused })
-        } else {
-            None
         };
         let body = Body {
             capture: Capture { method: method.to_owned(), path: path.to_owned(), status, started_ns, elapsed_ns, flags },
@@ -534,7 +580,8 @@ impl ChainReport {
 
 /// Verifies a run of receipts as one signer's chain, in the caller's order (never sorted).
 ///
-/// Valid iff: every receipt has the same signer; every receipt is version 2; `seq` increases
+/// Valid iff: every receipt has the same signer; every receipt is chained (version 2 or 3,
+/// split 0 or 1 — both carry chain fields and chain together); `seq` increases
 /// by exactly 1 each step; each `prev` equals SHA-256 of the previous receipt-in-slice's
 /// canonical encoding; and a first receipt at seq 0 carries the 32 genesis zero bytes as
 /// `prev`. A run starting above seq 0 is a window: its first `prev` cannot be checked and is
@@ -641,6 +688,33 @@ fn check_parts(parts: &[Part], index: usize, kind: u64, salt: &[u8; SALT_LEN], c
     let index64 = u64::try_from(index).unwrap_or(u64::MAX);
     if commitment(kind, index64, salt, content) != part.commitment {
         return Err(Error::CommitmentMismatch);
+    }
+    Ok(())
+}
+
+/// The kind rules of split 1 (v3, docs/receipt.md "Version 3"): at least one part, every kind in
+/// 3..=7, kind 3 (system prompt) at most once and only at index 0, and kind 7s (response blocks)
+/// forming a suffix — no non-7 part after the first 7.
+fn check_messages_kinds(parts: &[Part]) -> Result<(), Error> {
+    if parts.is_empty() {
+        return Err(Error::BadPartKinds);
+    }
+    let mut in_response = false;
+    for (index, part) in parts.iter().enumerate() {
+        match part.kind {
+            PART_KIND_SYSTEM_PROMPT => {
+                if index != 0 {
+                    return Err(Error::BadPartKinds);
+                }
+            }
+            PART_KIND_MESSAGE | PART_KIND_TOOL_CALL | PART_KIND_TOOL_RESULT => {
+                if in_response {
+                    return Err(Error::BadPartKinds);
+                }
+            }
+            PART_KIND_RESPONSE_BLOCK => in_response = true,
+            _ => return Err(Error::BadPartKinds),
+        }
     }
     Ok(())
 }
@@ -822,6 +896,45 @@ mod tests {
         sign_raw(&raw.encode(), version, &keypair(1))
     }
 
+    /// A chained (keys 1-6) raw body with the given split and part kinds, encoded without the
+    /// writer's checks, for receipts a verifier must reject only after the signature.
+    fn encode_raw_chained(split: u64, kinds: &[u64]) -> Vec<u8> {
+        let mut out = Vec::new();
+        cbor::write_head(&mut out, cbor::MAP_BASE, 6);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_head(&mut out, cbor::MAP_BASE, 6);
+        for (key, text) in [(1u64, Some("POST")), (2, Some("/v1/messages"))] {
+            cbor::write_head(&mut out, cbor::UINT_BASE, key);
+            cbor::write_text(&mut out, text.expect("text"));
+        }
+        for key in [3u64, 4, 5, 6] {
+            cbor::write_head(&mut out, cbor::UINT_BASE, key);
+            cbor::write_uint(&mut out, if key == 3 { 200 } else { 0 });
+        }
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_uint(&mut out, split);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+        cbor::write_head(&mut out, cbor::ARRAY_BASE, cbor::len64(kinds.len()));
+        for kind in kinds {
+            cbor::write_head(&mut out, cbor::MAP_BASE, 2);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+            cbor::write_uint(&mut out, *kind);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+            cbor::write_bytes(&mut out, &[0u8; COMMITMENT_LEN]);
+        }
+        cbor::write_head(&mut out, cbor::UINT_BASE, 4);
+        cbor::write_uint(&mut out, 0);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 5);
+        cbor::write_bytes(&mut out, &[0u8; CHAIN_HASH_LEN]);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 6);
+        cbor::write_uint(&mut out, 0);
+        out
+    }
+
+    fn sign_raw_chained(split: u64, kinds: &[u64], version: u64) -> Vec<u8> {
+        sign_raw(&encode_raw_chained(split, kinds), version, &keypair(1))
+    }
+
     struct Example {
         file: &'static str,
         seed: u8,
@@ -956,6 +1069,85 @@ mod tests {
         assert_eq!(rebuilt.chain_hash(), parsed.chain_hash());
     }
 
+    /// The cut-exchange golden's inputs: seed-`0x01` key, fixed salts, and explicit
+    /// `(kind, content)` parts whose contents are the compact serializations of their values.
+    fn cut_exchange_body() -> Body {
+        let parts_input: [(u64, &[u8]); 5] = [
+            (PART_KIND_SYSTEM_PROMPT, br#""You are helpful.""#),
+            (PART_KIND_MESSAGE, br#"{"content":"Say hi.","role":"user"}"#),
+            (PART_KIND_TOOL_CALL, br#"{"id":"toolu_1","input":{"q":1},"name":"lookup","type":"tool_use"}"#),
+            (PART_KIND_TOOL_RESULT, br#"{"content":"42","tool_use_id":"toolu_1","type":"tool_result"}"#),
+            (PART_KIND_RESPONSE_BLOCK, br#"{"text":"Hi.","type":"text"}"#),
+        ];
+        let salts: [[u8; SALT_LEN]; 5] = [[0x55; SALT_LEN], [0x66; SALT_LEN], [0x77; SALT_LEN], [0x88; SALT_LEN], [0x99; SALT_LEN]];
+        let parts = parts_input
+            .iter()
+            .enumerate()
+            .map(|(i, (kind, content))| {
+                let index = u64::try_from(i).expect("small index");
+                Part { kind: *kind, commitment: commitment(*kind, index, &salts[i], content) }
+            })
+            .collect();
+        let exs = examples();
+        let ex = &exs[0];
+        Body {
+            capture: Capture {
+                method: "POST".into(),
+                path: "/v1/messages".into(),
+                status: ex.status,
+                started_ns: nanos(ex.started),
+                elapsed_ns: nanos(ex.elapsed),
+                flags: ex.flags,
+            },
+            split: SPLIT_MESSAGES,
+            parts,
+            chain: Some(ChainFields { seq: 0, prev: [0u8; CHAIN_HASH_LEN], refused: 0 }),
+        }
+    }
+
+    #[test]
+    fn cut_exchange_golden_parses_and_rebuilds_byte_for_byte() {
+        let body = cut_exchange_body();
+        let bytes = read_hex("cut-exchange.hex");
+        let parsed = Receipt::parse(&bytes).expect("cut golden verifies");
+        let pair = keypair(1);
+        assert_eq!(parsed.version, VERSION_V3);
+        assert_eq!(parsed.body, body);
+        assert_eq!(parsed.signer, pubkey_array(&pair));
+        assert_eq!(parsed.encode(), bytes, "parse then encode is the input");
+        let rebuilt = Receipt::build(&body, pubkey_array(&pair), |m| sig_array(&pair, m)).expect("encodable");
+        assert_eq!(rebuilt.encode(), bytes, "rebuild from the spec's inputs");
+        assert_eq!(rebuilt.chain_hash(), parsed.chain_hash());
+    }
+
+    #[test]
+    fn a_v2_receipt_and_a_v3_receipt_chain_together() {
+        let mut v2 = valid_body();
+        v2.chain = Some(ChainFields { seq: 0, prev: [0u8; CHAIN_HASH_LEN], refused: 0 });
+        let r2 = build_signed(&v2, 1);
+        let mut v3 = cut_exchange_body();
+        v3.chain = Some(ChainFields { seq: 1, prev: r2.chain_hash(), refused: 0 });
+        let r3 = build_signed(&v3, 1);
+        assert_eq!(r3.version, VERSION_V3);
+        let report = verify_chain(&[r2, r3]);
+        assert!(report.is_valid(), "{report:?}");
+    }
+
+    #[test]
+    fn v3_parse_rejections_name_the_broken_rule() {
+        // Split 1 with split-0 kinds, a misplaced or repeated system prompt, a response
+        // block followed by a request part, an unknown kind, and no parts at all.
+        for kinds in [&[1u64, 2][..], &[4, 3][..], &[3, 3][..], &[4, 7, 4][..], &[4, 8][..], &[][..]] {
+            assert_eq!(Receipt::parse(&sign_raw_chained(1, kinds, 3)), Err(Error::BadPartKinds), "{kinds:?}");
+        }
+        // A v3 body with split 0 is a version/shape mismatch.
+        assert_eq!(Receipt::parse(&sign_raw_chained(0, &[1, 2], 3)), Err(Error::UnexpectedField("body")));
+        // Version 2 keeps its split-0 rule: split 1 there is still an unsupported split.
+        assert_eq!(Receipt::parse(&sign_raw_chained(1, &[4, 7], 2)), Err(Error::UnsupportedSplit(1)));
+        // And a valid split-1 shape parses under v3.
+        assert!(Receipt::parse(&sign_raw_chained(1, &[3, 4, 7], 3)).is_ok());
+    }
+
     #[test]
     fn chain_of_three_verifies() {
         let chain = chain_of_three([0, 0, 0], 1);
@@ -1082,11 +1274,13 @@ mod tests {
     #[test]
     fn version_zero_and_unknown_versions_are_rejected() {
         assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 0)), Err(Error::UnknownVersion(0)));
-        assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 3)), Err(Error::UnknownVersion(3)));
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 4)), Err(Error::UnknownVersion(4)));
         assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), u64::MAX)), Err(Error::UnknownVersion(u64::MAX)));
-        // Version 2 is implemented, but its body must be exactly keys 1-6: a v1-shaped body
-        // under a v2 envelope is rejected on its fields, not silently read as v1.
+        // Versions 2 and 3 are implemented, but their bodies must be exactly keys 1-6: a
+        // v1-shaped body under a v2 or v3 envelope is rejected on its fields, not silently
+        // read as v1.
         assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 2)), Err(Error::UnexpectedField("body")));
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 3)), Err(Error::UnexpectedField("body")));
     }
 
     #[test]
@@ -1202,6 +1396,15 @@ mod tests {
         body.parts = vec![body.parts[0]; 4097];
         assert_eq!(body.encode(), Err(Error::TooManyParts));
         assert!(valid_body().encode().is_ok());
+        // Split 1 needs chain fields and the Messages cut's kinds.
+        let mut body = cut_exchange_body();
+        assert!(body.encode().is_ok());
+        body.parts[0].kind = PART_KIND_MESSAGE;
+        body.parts[1].kind = PART_KIND_SYSTEM_PROMPT;
+        assert_eq!(body.encode(), Err(Error::BadPartKinds));
+        let mut body = cut_exchange_body();
+        body.chain = None;
+        assert_eq!(body.encode(), Err(Error::UnsupportedSplit(1)));
     }
 
     #[test]
@@ -1330,6 +1533,77 @@ mod tests {
                 prop_assert_eq!(receipt.body_bytes(), encoded.as_slice());
                 let bytes = receipt.encode();
                 let parsed = Receipt::parse(&bytes).expect("our own receipt verifies");
+                prop_assert_eq!(parsed, receipt);
+                prop_assert_eq!(parsed.encode(), bytes);
+            })
+            .check();
+        }
+
+        fn valid_v3_bodies() -> Gen<Body> {
+            // `gens::tuple` tops out at arity 8, so related fields travel as nested tuples.
+            gens::tuple((
+                method(),
+                path(),
+                gens::u64_range(STATUS_MIN..=STATUS_MAX),
+                gens::tuple((gens::u64_range(0..=u64::MAX), gens::u64_range(0..=u64::MAX))),
+                gens::tuple((gens::bool(), gens::bool())),
+                gens::tuple((gens::vec(gens::u8_range(0..=2), 0..=8), gens::u8_range(0..=8))),
+                gens::vec(commitment32(), 0..=16),
+                gens::tuple((gens::u64_range(0..=u64::MAX), commitment32(), gens::u64_range(0..=u64::MAX))),
+            ))
+            .map(
+                |(
+                    method,
+                    path,
+                    status,
+                    (started_ns, elapsed_ns),
+                    (truncated, has_system),
+                    (choices, responses),
+                    commitments,
+                    (seq, prev, refused),
+                )| {
+                    // A kind sequence obeying split 1's rules: optional kind 3 first, request
+                    // kinds (4/5/6), then a suffix of kind 7s; never empty.
+                    let mut kinds: Vec<u64> = Vec::new();
+                    if has_system {
+                        kinds.push(PART_KIND_SYSTEM_PROMPT);
+                    }
+                    for choice in choices {
+                        kinds.push(match choice {
+                            0 => PART_KIND_MESSAGE,
+                            1 => PART_KIND_TOOL_CALL,
+                            _ => PART_KIND_TOOL_RESULT,
+                        });
+                    }
+                    let responses = usize::from(responses);
+                    kinds.extend(std::iter::repeat_n(PART_KIND_RESPONSE_BLOCK, responses));
+                    if kinds.is_empty() {
+                        kinds.push(PART_KIND_MESSAGE);
+                    }
+                    let parts = kinds
+                        .iter()
+                        .enumerate()
+                        .map(|(i, kind)| Part { kind: *kind, commitment: commitments.get(i).copied().unwrap_or([0u8; COMMITMENT_LEN]) })
+                        .collect();
+                    Body {
+                        capture: Capture { method, path, status, started_ns, elapsed_ns, flags: u64::from(truncated) },
+                        split: SPLIT_MESSAGES,
+                        parts,
+                        chain: Some(ChainFields { seq, prev, refused }),
+                    }
+                },
+            )
+        }
+
+        /// (b2) Arbitrary valid v3 bodies: encode, sign, parse round-trips equal.
+        #[test]
+        fn valid_v3_bodies_round_trip_through_a_signed_receipt() {
+            property(valid_v3_bodies(), |_cx, body: Body| {
+                let pair = keypair(7);
+                let receipt = Receipt::build(&body, pubkey_array(&pair), |m| sig_array(&pair, m)).expect("a valid v3 body builds");
+                prop_assert_eq!(receipt.version, VERSION_V3);
+                let bytes = receipt.encode();
+                let parsed = Receipt::parse(&bytes).expect("our own v3 receipt verifies");
                 prop_assert_eq!(parsed, receipt);
                 prop_assert_eq!(parsed.encode(), bytes);
             })

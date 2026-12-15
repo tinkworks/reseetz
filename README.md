@@ -44,7 +44,7 @@ crates will be added next to them.
 | `crates/reseetz-tokens` | HS256 tokens on `ring`. |
 | `crates/reseetz-attest` | Ed25519 signed attestations and a signer allowlist ([docs/attest.md](docs/attest.md)). |
 | `crates/reseetz-tls` | rustls configs on the `ring` provider; the user signing key ([docs/signing-key.md](docs/signing-key.md)). |
-| `crates/reseetz-receipt` | Receipt format v1: signed receipts, strictly parsed and verified offline ([docs/receipt.md](docs/receipt.md)). |
+| `crates/reseetz-receipt` | Receipt formats 1 to 3: signed receipts, strictly parsed and verified offline ([docs/receipt.md](docs/receipt.md)). |
 | `crates/reseetz-server` | axum app and serve loop. |
 | `crates/reseetz-db` | Postgres and Valkey backends. |
 | `crates/reseetz-jobs` | Background jobs. |

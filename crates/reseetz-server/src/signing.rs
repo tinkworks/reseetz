@@ -1,4 +1,6 @@
-//! Signing each capture at capture time (#4): one chained v2 receipt per completed exchange.
+//! Signing each capture at capture time (#4): one chained receipt per completed exchange —
+//! version 3, cut into Messages parts, when the exchange cuts exactly, and version 2 over the
+//! whole bodies otherwise (docs/receipt.md, "Version 3").
 //!
 //! [`Capturer`](crate::capture::Capturer) calls [`ReceiptSigner::sign_capture`] from the one place
 //! every completed capture funnels through (`ExchangeShared::store`), before and independent of
@@ -9,10 +11,11 @@
 //! body, a header or private key bytes; a refusal logs its reason and count only.
 //!
 //! Files per sequence number `N` (zero-padded to 20 digits, never overwritten):
-//! `<N>.receipt` holds the canonical receipt bytes and `<N>.receipt.salts` beside it holds the 64
-//! raw salt bytes (`salt1 || salt2`), salts first so a crash can leave orphan salts but never a
-//! receipt whose parts cannot be disclosed. The sidecar is interim "kept next to it" storage
-//! (docs/receipt.md); #16 owns disclosure packaging and may replace it.
+//! `<N>.receipt` holds the canonical receipt bytes and `<N>.receipt.salts` beside it holds the
+//! raw salt bytes — 32 bytes per part, concatenated in part order — salts first so a crash can
+//! leave orphan salts but never a receipt whose parts cannot be disclosed. The sidecar is
+//! interim "kept next to it" storage (docs/receipt.md); #16 owns disclosure packaging and may
+//! replace it.
 
 use crate::capture::Capture;
 use reseetz_core::clock::lock;
@@ -38,7 +41,8 @@ pub enum RefusalReason {
     Time,
     /// The flags carry a bit other than truncated (not reachable from a captured exchange today).
     Flags,
-    /// The split or parts are outside what the format allows (not reachable today: always split 0, two parts).
+    /// The split or parts are outside what the format allows (not reachable today: the cut
+    /// yields only valid split-1 parts, and the fallback only valid split-0 ones).
     Split,
     /// The receipt and salts files could not be written, or every sequence tried already existed.
     Write,
@@ -143,7 +147,7 @@ struct ChainState {
     refused_seen: u64,
 }
 
-/// Signs captures into chained v2 receipts in a directory. Held by the
+/// Signs captures into chained v2/v3 receipts in a directory. Held by the
 /// [`Capturer`](crate::capture::Capturer) behind an `Arc`; cheap to clone the `Arc`, never the key.
 pub struct ReceiptSigner {
     key_pair: Ed25519KeyPair,
@@ -210,14 +214,16 @@ impl ReceiptSigner {
         reason
     }
 
-    /// Signs `capture` and writes its chained v2 receipt and salts sidecar, returning the
-    /// receipt's path. `refused_total` is the capture store's monotonic refused total, sampled
-    /// by the caller immediately before this call (before this capture's own push): the
-    /// receipt's `refused` is that sample minus the sample taken for the previous receipt
-    /// this signer wrote, so a refusal caused by this capture's own push lands in the next
-    /// receipt's field. A capture the format cannot encode, or a failed write, is refused by
-    /// reason (counted and logged) and writes no receipt file. Salts are 32 fresh CSPRNG
-    /// bytes per part (`ring::rand::SystemRandom`, never a non-cryptographic generator).
+    /// Signs `capture` and writes its chained receipt (version 3 cut into Messages parts when
+    /// [`crate::cut::cut`] cuts it exactly, version 2 over the whole bodies otherwise) and
+    /// salts sidecar, returning the receipt's path. `refused_total` is the capture store's
+    /// monotonic refused total, sampled by the caller immediately before this call (before
+    /// this capture's own push): the receipt's `refused` is that sample minus the sample taken
+    /// for the previous receipt this signer wrote, so a refusal caused by this capture's own
+    /// push lands in the next receipt's field. A capture the format cannot encode, or a failed
+    /// write, is refused by reason (counted and logged) and writes no receipt file. Salts are
+    /// 32 fresh CSPRNG bytes per part (`ring::rand::SystemRandom`, never a non-cryptographic
+    /// generator).
     ///
     /// Chain state advances only as the spec (docs/receipt.md, version 2) says: on a
     /// successful write, `prev` becomes this receipt's hash and the refused sample is taken
@@ -228,21 +234,40 @@ impl ReceiptSigner {
         let started_ns = u64::try_from(capture.started.as_nanos()).map_err(|_| self.refuse(RefusalReason::Time))?;
         let elapsed_ns = u64::try_from(capture.elapsed.as_nanos()).map_err(|_| self.refuse(RefusalReason::Time))?;
 
-        let mut salts = [[0u8; reseetz_receipt::SALT_LEN]; 2];
         let rng = SystemRandom::new();
-        for salt in &mut salts {
-            rng.fill(salt).map_err(|_| self.refuse(RefusalReason::Internal))?;
-        }
-        let parts = vec![
-            reseetz_receipt::Part {
-                kind: reseetz_receipt::PART_KIND_REQUEST_BODY,
-                commitment: reseetz_receipt::commitment(reseetz_receipt::PART_KIND_REQUEST_BODY, 0, &salts[0], &capture.request_body),
-            },
-            reseetz_receipt::Part {
-                kind: reseetz_receipt::PART_KIND_RESPONSE_BODY,
-                commitment: reseetz_receipt::commitment(reseetz_receipt::PART_KIND_RESPONSE_BODY, 1, &salts[1], &capture.response_body),
-            },
-        ];
+        // Cut the exchange into Messages parts when it cuts exactly; anything else (truncated,
+        // not JSON, an unexpected SSE shape) falls back to the whole-body split-0 receipt.
+        let (split, parts, salts_bytes) = if let Some(contents) = crate::cut::cut(capture) {
+            let mut parts = Vec::with_capacity(contents.len());
+            let mut salts_bytes = Vec::with_capacity(contents.len().saturating_mul(reseetz_receipt::SALT_LEN));
+            for (index, (kind, content)) in contents.iter().enumerate() {
+                let mut salt = [0u8; reseetz_receipt::SALT_LEN];
+                rng.fill(&mut salt).map_err(|_| self.refuse(RefusalReason::Internal))?;
+                salts_bytes.extend_from_slice(&salt);
+                let index64 = u64::try_from(index).map_err(|_| self.refuse(RefusalReason::Internal))?;
+                parts.push(reseetz_receipt::Part { kind: *kind, commitment: reseetz_receipt::commitment(*kind, index64, &salt, content) });
+            }
+            (reseetz_receipt::SPLIT_MESSAGES, parts, salts_bytes)
+        } else {
+            let mut salts = [[0u8; reseetz_receipt::SALT_LEN]; 2];
+            for salt in &mut salts {
+                rng.fill(salt).map_err(|_| self.refuse(RefusalReason::Internal))?;
+            }
+            let mut salts_bytes = Vec::with_capacity(2 * reseetz_receipt::SALT_LEN);
+            salts_bytes.extend_from_slice(&salts[0]);
+            salts_bytes.extend_from_slice(&salts[1]);
+            let parts = vec![
+                reseetz_receipt::Part {
+                    kind: reseetz_receipt::PART_KIND_REQUEST_BODY,
+                    commitment: reseetz_receipt::commitment(reseetz_receipt::PART_KIND_REQUEST_BODY, 0, &salts[0], &capture.request_body),
+                },
+                reseetz_receipt::Part {
+                    kind: reseetz_receipt::PART_KIND_RESPONSE_BODY,
+                    commitment: reseetz_receipt::commitment(reseetz_receipt::PART_KIND_RESPONSE_BODY, 1, &salts[1], &capture.response_body),
+                },
+            ];
+            (reseetz_receipt::SPLIT_WHOLE_BODIES, parts, salts_bytes)
+        };
 
         // Allocate seq/prev/refused and hold the allocation across build and write: releasing
         // it in between would let a concurrent exchange take the next seq against the same
@@ -259,7 +284,7 @@ impl ReceiptSigner {
                 elapsed_ns,
                 flags: if capture.truncated { reseetz_receipt::FLAG_TRUNCATED } else { 0 },
             },
-            split: reseetz_receipt::SPLIT_WHOLE_BODIES,
+            split,
             parts,
             chain: Some(reseetz_receipt::ChainFields { seq, prev: chain.prev, refused }),
         };
@@ -272,9 +297,6 @@ impl ReceiptSigner {
         })
         .map_err(|e| self.refuse(reason_of(e)))?;
 
-        let mut salts_bytes = Vec::with_capacity(salts[0].len() + salts[1].len());
-        salts_bytes.extend_from_slice(&salts[0]);
-        salts_bytes.extend_from_slice(&salts[1]);
         if let Ok(path) = self.write_pair(seq, &salts_bytes, &receipt.encode()) {
             chain.next_seq = seq.saturating_add(1);
             chain.prev = receipt.chain_hash();
@@ -440,7 +462,7 @@ mod tests {
     fn sidecar_salt(salts: &[u8], index: usize) -> [u8; reseetz_receipt::SALT_LEN] {
         let start = index * reseetz_receipt::SALT_LEN;
         let mut salt = [0u8; reseetz_receipt::SALT_LEN];
-        salt.copy_from_slice(salts.get(start..start + reseetz_receipt::SALT_LEN).expect("64 salt bytes"));
+        salt.copy_from_slice(salts.get(start..start + reseetz_receipt::SALT_LEN).expect("enough salt bytes"));
         salt
     }
 
@@ -602,6 +624,111 @@ mod tests {
         let path = signer.sign_capture(&c, 0).expect("signs");
         let receipt = reseetz_receipt::Receipt::parse(&std::fs::read(path).expect("receipt")).expect("parses");
         assert_eq!(receipt.body.capture.flags, reseetz_receipt::FLAG_TRUNCATED);
+    }
+
+    #[test]
+    fn hiding_the_system_part_still_verifies_and_the_secret_is_not_in_the_receipt() {
+        let scratch = reseetz_testkit::Scratch::new("sign-hide-system");
+        let signer = signer(scratch.path().to_path_buf(), 21);
+        let secret = "SECRET-SYSTEM-PROMPT-xyz";
+        let request =
+            format!(r#"{{"system":"{secret}","messages":[{{"role":"user","content":"hi"}},{{"role":"assistant","content":"hello"}}]}}"#);
+        let response = r#"{"id":"msg_1","type":"message","content":[{"type":"text","text":"Hi."}]}"#;
+        let mut c = capture();
+        c.request_body = request.into_bytes();
+        c.response_body = response.as_bytes().to_vec();
+
+        let path = signer.sign_capture(&c, 0).expect("signs");
+        let receipt_bytes = std::fs::read(&path).expect("receipt file");
+        let receipt = reseetz_receipt::Receipt::parse(&receipt_bytes).expect("the v3 receipt verifies");
+        assert_eq!(receipt.version, reseetz_receipt::VERSION_V3);
+        assert_eq!(receipt.body.split, reseetz_receipt::SPLIT_MESSAGES);
+        assert_eq!(receipt.body.parts.len(), 4, "system, two messages, one response block");
+        assert_eq!(
+            receipt.body.parts.iter().map(|p| p.kind).collect::<Vec<_>>(),
+            vec![
+                reseetz_receipt::PART_KIND_SYSTEM_PROMPT,
+                reseetz_receipt::PART_KIND_MESSAGE,
+                reseetz_receipt::PART_KIND_MESSAGE,
+                reseetz_receipt::PART_KIND_RESPONSE_BLOCK,
+            ]
+        );
+        assert!(!String::from_utf8_lossy(&receipt_bytes).contains(secret), "the hidden part's content is not in the receipt");
+
+        let salts = std::fs::read(scratch.join("00000000000000000000.receipt.salts")).expect("salts sidecar");
+        assert_eq!(salts.len(), 4 * reseetz_receipt::SALT_LEN, "one salt per part");
+        let system_part = format!("\"{secret}\"");
+        let expected: [(u64, &[u8]); 4] = [
+            (reseetz_receipt::PART_KIND_SYSTEM_PROMPT, system_part.as_bytes()),
+            (reseetz_receipt::PART_KIND_MESSAGE, br#"{"content":"hi","role":"user"}"#),
+            (reseetz_receipt::PART_KIND_MESSAGE, br#"{"content":"hello","role":"assistant"}"#),
+            (reseetz_receipt::PART_KIND_RESPONSE_BLOCK, br#"{"text":"Hi.","type":"text"}"#),
+        ];
+
+        // Hiding the system part: every other part discloses against the receipt's part
+        // commitments; the receipt itself still verifies (parse checked the signature).
+        for (index, (kind, content)) in expected.iter().enumerate().skip(1) {
+            assert_eq!(receipt.check_disclosed(index, *kind, &sidecar_salt(&salts, index), content), Ok(()), "disclosing part {index}");
+        }
+        // The hidden part is committed: its real content checks, a changed one does not.
+        assert_eq!(receipt.check_disclosed(0, reseetz_receipt::PART_KIND_SYSTEM_PROMPT, &sidecar_salt(&salts, 0), expected[0].1), Ok(()));
+        assert_eq!(
+            receipt.check_disclosed(0, reseetz_receipt::PART_KIND_SYSTEM_PROMPT, &sidecar_salt(&salts, 0), b"\"changed\""),
+            Err(reseetz_receipt::Error::CommitmentMismatch)
+        );
+    }
+
+    #[test]
+    fn uncuttable_and_truncated_exchanges_fall_back_to_v2_whole_bodies() {
+        let request = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
+        let response = r#"{"content":[{"type":"text","text":"Hi."}]}"#;
+        let cases: Vec<(&str, Vec<u8>, Vec<u8>, bool)> = vec![
+            ("request is not JSON", b"not json".to_vec(), response.as_bytes().to_vec(), false),
+            ("request has no messages", br#"{"model":"claude-sonnet-4-5"}"#.to_vec(), response.as_bytes().to_vec(), false),
+            (
+                "response is an error object",
+                request.as_bytes().to_vec(),
+                br#"{"type":"error","error":{"type":"x","message":"boom"}}"#.to_vec(),
+                false,
+            ),
+            (
+                "SSE error event",
+                request.as_bytes().to_vec(),
+                b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"x\",\"message\":\"boom\"}}\n\n".to_vec(),
+                false,
+            ),
+            ("truncated exchange", request.as_bytes().to_vec(), response.as_bytes().to_vec(), true),
+            ("empty cut", br#"{"messages":[]}"#.to_vec(), br#"{"content":[]}"#.to_vec(), false),
+        ];
+        for (name, request_body, response_body, truncated) in cases {
+            let scratch = reseetz_testkit::Scratch::new("sign-fallback");
+            let signer = signer(scratch.path().to_path_buf(), 22);
+            let mut c = capture();
+            c.request_body = request_body.clone();
+            c.response_body = response_body.clone();
+            c.truncated = truncated;
+            let path = signer.sign_capture(&c, 0).unwrap_or_else(|e| panic!("{name}: refused {e:?}"));
+            let receipt = reseetz_receipt::Receipt::parse(&std::fs::read(&path).expect("receipt")).expect("parses");
+            assert_eq!(receipt.version, reseetz_receipt::VERSION_V2, "{name}: v2 fallback");
+            assert_eq!(receipt.body.split, reseetz_receipt::SPLIT_WHOLE_BODIES, "{name}");
+            assert_eq!(
+                receipt.body.parts.iter().map(|p| p.kind).collect::<Vec<_>>(),
+                vec![reseetz_receipt::PART_KIND_REQUEST_BODY, reseetz_receipt::PART_KIND_RESPONSE_BODY],
+                "{name}"
+            );
+            let salts = std::fs::read(scratch.join("00000000000000000000.receipt.salts")).expect("salts");
+            assert_eq!(salts.len(), 2 * reseetz_receipt::SALT_LEN, "{name}");
+            assert_eq!(
+                receipt.check_disclosed(0, reseetz_receipt::PART_KIND_REQUEST_BODY, &sidecar_salt(&salts, 0), &request_body),
+                Ok(()),
+                "{name}: whole request body discloses"
+            );
+            assert_eq!(
+                receipt.check_disclosed(1, reseetz_receipt::PART_KIND_RESPONSE_BODY, &sidecar_salt(&salts, 1), &response_body),
+                Ok(()),
+                "{name}: whole response body discloses"
+            );
+        }
     }
 
     #[cfg(unix)]

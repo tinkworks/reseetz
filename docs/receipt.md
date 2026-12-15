@@ -1,4 +1,4 @@
-# Receipt format (versions 1 and 2)
+# Receipt format (versions 1, 2 and 3)
 
 A receipt is the signed record of one exchange the proxy handled. Three programs must agree on its
 bytes: the proxy that writes it, the CLI that verifies it offline, and mek's server that verifies it
@@ -62,18 +62,18 @@ repeated in every receipt. Keys are never reused: a field that changes meaning g
 
 ```text
 Receipt (map)
-  1  version      uint            1 in v1, 2 in v2
+  1  version      uint            1 in v1, 2 in v2, 3 in v3
   2  body         bytes           the encoded Body (below), as it is signed
   3  signer       bytes[32]       Ed25519 public key
   4  signature    bytes[64]       Ed25519 signature
 
 Body (map)
   1  capture      map             Capture
-  2  split        uint            how the capture is divided into parts; 0 in v1 and v2
+  2  split        uint            how the capture is divided into parts; 0 in v1 and v2, 1 in v3
   3  parts        array of Part   in order
-  4  seq          uint            v2 only: per-signer sequence number (see Version 2)
-  5  prev         bytes[32]       v2 only: SHA-256 of the previous receipt
-  6  refused      uint            v2 only: capture-store refusals since the previous receipt
+  4  seq          uint            v2/v3 only: per-signer sequence number (see Version 2)
+  5  prev         bytes[32]       v2/v3 only: SHA-256 of the previous receipt
+  6  refused      uint            v2/v3 only: capture-store refusals since the previous receipt
 
 Capture (map)
   1  method       text            "POST"
@@ -93,9 +93,10 @@ in the file: a verifier checks the signature before it decodes the body, and not
 and compared.
 
 Every map has exactly the keys listed, no more and no fewer. There are no optional fields in v1. A
-change that adds, removes or reinterprets a field is a new version. Version 2's body has exactly keys
-1 to 6, where a v1 body has exactly 1 to 3: the version byte selects the shape (see
-[Version 2](#version-2-chained-receipts)).
+change that adds, removes or reinterprets a field is a new version. Version 2 and 3 bodies have
+exactly keys 1 to 6, where a v1 body has exactly 1 to 3: the version byte selects the shape and the
+allowed `split` (see [Version 2](#version-2-chained-receipts) and
+[Version 3](#version-3-the-messages-cut)).
 
 ## Fields
 
@@ -180,14 +181,17 @@ How the capture is cut into parts, which decides the kind of every part.
 | Value | Meaning | Parts |
 | --- | --- | --- |
 | `0` | whole bodies | exactly two: kind 1 then kind 2 |
-| others | reserved for the Messages API cut of #16, which ships in a later version | rejected in v1 and v2 |
+| `1` | the Messages cut (v3 only) | one or more parts of kinds 3 to 7, in the order of [Version 3](#version-3-the-messages-cut) |
+| others | reserved | rejected |
 
-Any value other than `0` is a rejection in v1 and v2, not "unknown, skipped". The cut of #16 is
-introduced by a later version, which defines its rules (see [Plan for selective disclosure](#plan-for-selective-disclosure)).
+`split` 1 is rejected in v1 and v2, and any other value is rejected in every version: not "unknown,
+skipped". Version 3 requires `split` 1 (a v3 body with `split` 0 is a version/shape mismatch), and
+its rules are below.
 
 ### `body.parts` (3)
 
-An array of at most 4096 Part maps, in capture order. In split 0 it is exactly two.
+An array of at most 4096 Part maps, in capture order. In split 0 it is exactly two; split 1 has at
+least one and follows the kind rules of Version 3.
 
 ### `part.kind` (1)
 
@@ -197,14 +201,14 @@ What the part's content is.
 | --- | --- | --- |
 | 1 | the request body, whole | split 0 |
 | 2 | the response body, whole | split 0 |
-| 3 | system prompt | reserved (#16) |
-| 4 | message | reserved (#16) |
-| 5 | tool call | reserved (#16) |
-| 6 | tool result | reserved (#16) |
-| 7 | response block | reserved (#16) |
+| 3 | system prompt | split 1 (v3) |
+| 4 | message | split 1 (v3) |
+| 5 | tool call | split 1 (v3) |
+| 6 | tool result | split 1 (v3) |
+| 7 | response block | split 1 (v3) |
 
-Kinds `3` to `7` are rejected until the split that uses them is defined. A kind outside `1..=7` is
-always a rejection.
+Kinds `3` to `7` are rejected in split 0 (v1 and v2); in split 1 they must obey the kind rules of
+[Version 3](#version-3-the-messages-cut). A kind outside `1..=7` is always a rejection.
 
 ### `part.commitment` (2)
 
@@ -292,6 +296,76 @@ Chaining shows a dropped receipt **inside** a chain a verifier is given. It does
 starting a new chain, signing with a second key, or bypassing reseetz altogether (see
 [docs/threat-model.md](threat-model.md)).
 
+## Version 3: the Messages cut
+
+Version 3 is version 2 with `split` 1: the body carries the same keys 1 to 6 (including the chain
+fields `seq`, `prev` and `refused`, so v2 and v3 receipts chain together) and the parts are the
+semantic pieces of a Messages exchange — system prompt, messages, tool calls, tool results and
+response blocks — each with its own salted commitment. A part can therefore be hidden without
+breaking the signature.
+
+### A part's content
+
+The cut is defined over the **parsed JSON values** of the captured bodies, never over the captured
+bytes. A part's content is the compact JSON serialization of its value: object keys in ascending
+byte order, no whitespace, arrays in order, strings minimally escaped, numbers as serde_json
+writes the parsed i64/u64/f64. (Capture whitespace and key order are therefore not preserved; a
+holder of the bodies recomputes the same parts by parsing and cutting. A second-language
+reimplementation of this serialization is future work, not yet specified here.) The content is
+hashed into `part.commitment` exactly as in v1.
+
+### The cut
+
+The writer cuts a capture only when it can do so exactly; otherwise it writes a v2 whole-body
+receipt (the fallback, below). The cut returns nothing for a capture that is `truncated`, or whose
+bodies do not match these rules. Parts are in this order:
+
+**Request** (must parse as a JSON object with `messages` as an array):
+
+- If `system` is present (any JSON value): one part, kind 3, content is that whole value.
+- For each element of `messages` (must be an object):
+  - if its `content` is an array: one part per element, in order. An element that is an object
+    with `"type":"tool_result"` is kind 6; with `"type":"tool_use"` is kind 5; anything else is
+    kind 4. An empty array adds no parts;
+  - otherwise (a string or any other value, or no `content`): one part, kind 4, content is the
+    whole message object.
+
+**Response**, appended after the request parts, one part per content block, kind 7:
+
+- If the body parses as JSON: it must be an object with `content` as an array, and each element is
+  one part. A body that parses as JSON without a `content` array (an error shape) does not cut
+  and SSE is not tried.
+- Otherwise the body is SSE, parsed as events (`event:` and `data:` lines; multi-line data joined
+  with `\n`; a blank line ends an event; comment lines and `ping` are ignored). Blocks are
+  assembled strictly, and anything unexpected means no cut:
+  - `content_block_start` with `index` and an object `content_block`: starts a block; indices must
+    increase strictly, each used once;
+  - `content_block_delta` with a started, unstopped `index` and a `delta` object:
+    `text_delta` appends `text` to the block's `text` (a missing field starts as `""`; a non-string
+    fails), `thinking_delta` appends `thinking`, `signature_delta` appends `signature`, and
+    `input_json_delta` appends `partial_json` to the block's tool-input accumulator. Any other
+    delta type or a missing/non-string field does not cut;
+  - `content_block_stop` with a started, unstopped `index`: marks the block stopped; if its input
+    accumulator is non-empty it must parse as JSON and becomes the block's `input` value;
+  - `message_start`, `message_delta`, `message_stop` and `ping` are ignored (their data, when
+    present, must still parse as JSON); any other event type does not cut;
+  - a block still open at the end of the body does not cut.
+
+The cut yields at least one part and at most 4096; a capture with no parts (no system, no
+messages, no response blocks) does not cut.
+
+### Fallback and parsing
+
+The signer writes a v3 receipt when the cut succeeds and a v2 whole-body receipt otherwise
+(truncated, unparsable, or any shape the rules above do not state), in the same chain. Neither is
+clamped or guessed.
+
+In a v3 receipt, `split` is exactly 1, there is at least one part, every kind is in `3..=7`,
+kind 3 (system prompt) appears at most once and only at index 0, and kind 7 (response block) parts
+form a suffix (no non-7 part after the first 7). Any other shape is a rejection (rule 7). A v3
+body with `split` 0, or a v1/v2 body with `split` 1, is rejected as a version/shape mismatch.
+Chain verification ([Checking a chain](#checking-a-chain)) treats v2 and v3 receipts alike.
+
 ## Captures the format cannot encode
 
 The proxy forwards and captures any request the `http` crate accepts, and the format is narrower
@@ -345,7 +419,7 @@ Order of work: the receipt limit, then the envelope decode (nesting, lengths), t
 (rule 5), then the body decode (the same checks again), then the field rules. A field rule is
 therefore only ever applied to a body whose signature verified.
 
-The three examples are 232, 236 and 271 bytes. Size arithmetic on lengths read from a receipt uses checked
+The four examples are 232, 236, 271 and 386 bytes. Size arithmetic on lengths read from a receipt uses checked
 operations (`usize` is 32 bits on some targets).
 
 ## What a verifier must reject
@@ -362,11 +436,11 @@ reads nothing but the receipt (and, to check a disclosed part, that part): no ne
    32 bytes or the signature not 64.
 4. `version` is not a version the verifier implements (including 0).
 5. The signature does not verify over the message. This is checked before the body is decoded.
-6. The body is not exactly keys 1, 2 and 3 (v1) or 1 to 6 (v2), the capture exactly keys 1 to 6, or a part exactly keys 1 and 2,
+6. The body is not exactly keys 1, 2 and 3 (v1) or 1 to 6 (v2 and v3), the capture exactly keys 1 to 6, or a part exactly keys 1 and 2,
    or any field has the wrong type. An unknown or missing field is a failure, signed or not: a field
    the verifier doesn't know is one it can't check.
 7. A field is out of range: method, path, status, flags with a bit other than bit 0, a count over a
-   limit (the writer applies the same predicates and issues no receipt for a capture outside them: [Captures the format cannot encode](#captures-the-format-cannot-encode)), `split` other than 0, a kind that split 0 does not allow or in the wrong place, or a
+   limit (the writer applies the same predicates and issues no receipt for a capture outside them: [Captures the format cannot encode](#captures-the-format-cannot-encode)), a `split` its version does not define (only 0 in v1 and v2, only 1 in v3), a kind its split does not allow or in the wrong place (split 0: exactly kinds 1 then 2; split 1: kinds 3 to 7 under the Version 3 rules), or a
    commitment not 32 bytes.
 8. A disclosed part (see below) does not hash to the commitment at its index, or names an index
    or kind the receipt does not have.
@@ -389,28 +463,26 @@ integration. They add no field to the receipt.
 
 ## Plan for selective disclosure
 
-The receipt is shaped now so that #16 reuses its parts, but **#16 does not fit into version 1 or 2: it
-ships as a later version.** (Version 2 is chaining, above; it defines no new split or part kind.)
-Defining a `split` other than 0 or a part kind of 3 to 7 changes this page's
-rules, and any change to them is a new version ([Changing the format](#changing-the-format)). Every
-deployed verifier that does not implement that later version rejects its receipts at rule 4 (unknown version), before it reads
-anything else, and never reads one "as far as it understands". Nor can a later-version receipt be
-passed off as v1: the version is in the signed message, so rewriting it fails the signature. What
-carries over unchanged is the work: the signed message framing, the commitment function and the
-per-part commitments. Consequences:
+The receipt is shaped so that selective disclosure reuses its parts. The Messages cut landed as
+version 3 (`split` 1, above); version 2 is chaining. Redaction and the packaging of disclosures
+belong to a later change and add no field to the receipt. Any further change to the split or part
+kind rules is a new version ([Changing the format](#changing-the-format)). Every deployed verifier
+that does not implement a later version rejects its receipts at rule 4 (unknown version), before it
+reads anything else, and never reads one "as far as it understands". Nor can a later-version
+receipt be passed off as an earlier one: the version is in the signed message, so rewriting it fails
+the signature. What carries over unchanged is the signed message framing, the commitment function
+and the per-part commitments. Consequences:
 
-- A verifier that must read #16 receipts is upgraded before writers start to issue them. A writer
-  issues the version its verifiers implement (v1, or v2 for chaining) until then.
+- A verifier that must read later-version receipts is upgraded before writers start to issue them.
+  A writer issues the version its verifiers implement (v2 for chaining, v3 for the cut).
 - A verifier for a later version SHOULD keep implementing the earlier ones, so receipts already
-  issued stay checkable (as the v2 verifier keeps v1).
-- What #16 needs from v1 is already here:
-- **Commitments are already per part.** v1 has two parts (the two bodies). The signature covers the
-  list of commitments, never the content. #16 adds more parts, not a new signed structure.
-- **Part kinds 3 to 7 and `split` are reserved**, and rejected until defined. The Messages cut
-  (system prompt, messages, tool calls and results, response blocks) is a new `split` value whose rules
-  say how the bodies are cut and in what order. The cut MUST be lossless and deterministic, so that
-  the parts can be shown to add up to the captured bodies; it is a rule of that version, not a
-  field of this one.
+  issued stay checkable (as the v2/v3 verifier keeps v1).
+- What selective disclosure needs is in place:
+- **Commitments are per part.** The signature covers the list of commitments, never the content,
+  and v3 splits the exchange into semantic parts (system prompt, messages, tool calls and results,
+  response blocks) with their own salts and commitments.
+- **The cut is deterministic over parsed values** and falls back to whole bodies for anything it
+  cannot compute exactly, as specified in [Version 3](#version-3-the-messages-cut).
 - **The commitment function is final.** Domain-separated, salted per part, bound to kind and
   index. A different function, or a tree instead of a list, is a new version, not a new
   field.
@@ -434,7 +506,7 @@ per-part commitments. Consequences:
 
 ## Worked examples
 
-Three receipts are stored as lowercase hex, one line each, in
+Four receipts are stored as lowercase hex, one line each, in
 [`receipt-examples/`](receipt-examples/):
 
 | File | Bytes | What it shows |
@@ -442,16 +514,20 @@ Three receipts are stored as lowercase hex, one line each, in
 | `complete-exchange.hex` | 232 | `POST /v1/messages`, status 200, both bodies whole, `flags` 0 |
 | `truncated-exchange.hex` | 236 | the same path with a response cut short: `flags` 1 (truncated) |
 | `chained-exchange.hex` | 271 | the complete exchange as a v2 genesis receipt: `seq` 0, `prev` 32 zero bytes, `refused` 0 |
+| `cut-exchange.hex` | 386 | a v3 genesis receipt with `split` 1: system prompt, message, tool call, tool result and response block parts |
 
 All are signed with obviously fake keys (the seed is 32 bytes of `0x01` and `0x02`) and carry fixed
-salts (`0x11…`, `0x22…`; `0x33…`, `0x44…`), so they can be rebuilt exactly. Never use these seeds.
-The chained example reuses the complete exchange's inputs (the seed-`0x01` key and its salts) and
-adds only the chain fields. The inputs are in the tests, which are the working description of the
-format: `crates/reseetz-server/tests/receipt_examples.rs` reads both v1 files, decodes them with a strict
+salts (`0x11…`, `0x22…`; `0x33…`, `0x44…`; the cut example uses `0x55…` to `0x99…`), so they can
+be rebuilt exactly. Never use these seeds. The chained example reuses the complete exchange's
+inputs (the seed-`0x01` key and its salts) and adds only the chain fields; the cut example's parts
+are explicit `(kind, content)` pairs whose contents are the compact serializations listed in the
+crate test. The inputs are in the tests, which are the working description of the format:
+`crates/reseetz-server/tests/receipt_examples.rs` reads both v1 files, decodes them with a strict
 decoder of the profile, verifies the signature and the structure, rebuilds each from its inputs and
 requires the same bytes, checks a disclosed part against its commitment, and requires that flipping any one bit of any byte of the first example is rejected;
-the receipt crate's `chained_genesis_golden_parses_and_rebuilds_byte_for_byte` parses the chained
-file and rebuilds it byte for byte from its inputs.
+the receipt crate's `chained_genesis_golden_parses_and_rebuilds_byte_for_byte` and
+`cut_exchange_golden_parses_and_rebuilds_byte_for_byte` parse their files and rebuild them byte for
+byte from their inputs.
 
 The first example, cut at the fields (hex; the body is a byte string, shown decoded beneath its head):
 

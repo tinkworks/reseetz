@@ -50,10 +50,13 @@ Signing never changes or fails the exchange.
 Each receipt is two files, named by a sequence number zero-padded to 20 digits and never
 overwriting an existing file (taken numbers are skipped for later ones):
 
-- `<seq>.receipt`: the canonical chained v2 receipt bytes ([receipt.md](receipt.md)).
-- `<seq>.receipt.salts`: 64 raw bytes, the request and response salts (`salt1 || salt2`), kept
-  next to the receipt so either body can later be disclosed against its commitment. This sidecar
-  is interim storage; #16 owns how disclosures are packaged.
+- `<seq>.receipt`: the canonical chained receipt bytes ([receipt.md](receipt.md)) — version 3
+  when the exchange cut into Messages parts (system prompt, messages, tool calls and results,
+  response blocks), version 2 over the whole bodies otherwise (a truncated exchange or any shape
+  the cut does not recognize exactly).
+- `<seq>.receipt.salts`: the raw per-part salts, 32 bytes each in part order (two for a whole-body
+  v2 receipt), kept next to the receipt so a part can later be disclosed against its commitment.
+  This sidecar is interim storage; disclosures are not packaged by the proxy yet.
 
 Each receipt carries its per-signer sequence number, the SHA-256 of the previous receipt, and how
 many exchanges the capture store refused between the previous receipt and this one, so a gap

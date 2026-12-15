@@ -698,7 +698,7 @@ async fn only_receipt(dir: &Path) -> PathBuf {
 fn salt_at(salts: &[u8], index: usize) -> [u8; reseetz_receipt::SALT_LEN] {
     let start = index * reseetz_receipt::SALT_LEN;
     let mut salt = [0u8; reseetz_receipt::SALT_LEN];
-    salt.copy_from_slice(salts.get(start..start + reseetz_receipt::SALT_LEN).expect("64 salt bytes"));
+    salt.copy_from_slice(salts.get(start..start + reseetz_receipt::SALT_LEN).expect("enough salt bytes"));
     salt
 }
 
@@ -728,28 +728,37 @@ async fn an_exchange_through_the_proxy_is_signed_at_capture_time() {
     assert_eq!(c.request_body, REQUEST_BODY.as_bytes());
     assert_eq!(c.response_body, SSE_CHUNKS.concat().as_bytes());
 
-    // The receipt parses, names the key, and both stored bodies disclose against it.
+    // The receipt parses, names the key, and this Messages exchange cut into a v3 receipt:
+    // the user message and the response text block are separate parts.
     let receipt_bytes = std::fs::read(&receipt_path).expect("receipt file");
     let receipt = reseetz_receipt::Receipt::parse(&receipt_bytes).expect("receipt verifies");
     assert_eq!(receipt.signer, public);
+    assert_eq!(receipt.version, reseetz_receipt::VERSION_V3);
+    assert_eq!(receipt.body.split, reseetz_receipt::SPLIT_MESSAGES);
+    assert_eq!(
+        receipt.body.parts.iter().map(|p| p.kind).collect::<Vec<_>>(),
+        vec![reseetz_receipt::PART_KIND_MESSAGE, reseetz_receipt::PART_KIND_RESPONSE_BLOCK]
+    );
     let salts = std::fs::read(dir.join("00000000000000000000.receipt.salts")).expect("salts sidecar");
-    assert_eq!(salts.len(), 2 * reseetz_receipt::SALT_LEN);
-    assert_eq!(receipt.check_disclosed(0, reseetz_receipt::PART_KIND_REQUEST_BODY, &salt_at(&salts, 0), &c.request_body), Ok(()));
-    assert_eq!(receipt.check_disclosed(1, reseetz_receipt::PART_KIND_RESPONSE_BODY, &salt_at(&salts, 1), &c.response_body), Ok(()));
-
-    // Done when (#4): one changed byte of either stored body breaks its commitment...
-    for (index, kind, body) in [
-        (0usize, reseetz_receipt::PART_KIND_REQUEST_BODY, &c.request_body),
-        (1usize, reseetz_receipt::PART_KIND_RESPONSE_BODY, &c.response_body),
-    ] {
-        let mut changed = body.clone();
-        changed[0] ^= 0x01;
-        assert_eq!(
-            receipt.check_disclosed(index, kind, &salt_at(&salts, index), &changed),
-            Err(reseetz_receipt::Error::CommitmentMismatch),
-            "index {index}"
-        );
+    assert_eq!(salts.len(), receipt.body.parts.len() * reseetz_receipt::SALT_LEN);
+    let expected: [(usize, u64, &[u8]); 2] = [
+        (0, reseetz_receipt::PART_KIND_MESSAGE, br#"{"content":"Say hi.","role":"user"}"#),
+        (1, reseetz_receipt::PART_KIND_RESPONSE_BLOCK, br#"{"text":"Hi.","type":"text"}"#),
+    ];
+    for (index, kind, content) in expected {
+        assert_eq!(receipt.check_disclosed(index, kind, &salt_at(&salts, index), content), Ok(()), "part {index}");
     }
+
+    // Done when (#16): hiding one part (the message) still leaves the receipt verifying, and
+    // changing the hidden part's content does not match its commitment.
+    assert_eq!(
+        receipt.check_disclosed(0, reseetz_receipt::PART_KIND_MESSAGE, &salt_at(&salts, 0), br#"{"content":"changed","role":"user"}"#),
+        Err(reseetz_receipt::Error::CommitmentMismatch)
+    );
+    // A hidden part's content is not in the receipt: neither the message text nor the answer.
+    let receipt_text = String::from_utf8_lossy(&receipt_bytes);
+    assert!(!receipt_text.contains("Say hi."), "request content leaked into the receipt");
+    assert!(!receipt_text.contains("Hi."), "response content leaked into the receipt");
     // ...and one changed byte of the receipt file fails it outright.
     for at in [0, receipt_bytes.len() / 2, receipt_bytes.len() - 1] {
         let mut changed = receipt_bytes.clone();
