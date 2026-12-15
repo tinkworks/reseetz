@@ -19,6 +19,8 @@ on:
       - .github/workflows/fuzz.yml
       - crates/reseetz-tokens/src/**
       - crates/reseetz-core/src/paginator.rs
+      - crates/reseetz-receipt/Cargo.toml
+      - crates/reseetz-receipt/src/**
 
 concurrency:
   group: fuzz-${{ github.ref }}
@@ -44,6 +46,8 @@ jobs:
         target:
           - token_verify
           - cursor_decode
+          - receipt_parse
+          - receipt_verify
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

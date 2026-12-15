@@ -137,7 +137,16 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "reseetz-core",
+ "reseetz-receipt",
  "reseetz-tokens",
+]
+
+[[package]]
+name = "reseetz-receipt"
+version = "0.1.0"
+dependencies = [
+ "ring",
+ "thiserror",
 ]
 
 [[package]]

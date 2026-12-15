@@ -4,10 +4,12 @@ The parsers that read network input have coverage-guided fuzz targets (`cargo fu
 in `fuzz/`. A panic in one is a denial of service, and a fuzzer finds the inputs that hand-written
 and property tests miss.
 
-| Target          | Code                                            | Checks beyond "no panic"                         |
-|-----------------|-------------------------------------------------|--------------------------------------------------|
-| `token_verify`  | `reseetz_tokens::Hmac256::verify`                    | nothing verifies under a key that signed nothing |
-| `cursor_decode` | `reseetz_core::paginator::decode`                    | a decoded cursor re-encodes to the same value    |
+| Target           | Code                                                                  | Checks beyond "no panic"                                       |
+|------------------|-----------------------------------------------------------------------|----------------------------------------------------------------|
+| `token_verify`   | `reseetz_tokens::Hmac256::verify`                                     | nothing verifies under a key that signed nothing               |
+| `cursor_decode`  | `reseetz_core::paginator::decode`                                     | a decoded cursor re-encodes to the same value                  |
+| `receipt_parse`  | `reseetz_receipt::Receipt::parse`                                     | a parsed receipt re-encodes and re-parses equal                |
+| `receipt_verify` | `reseetz_receipt::verify_chain` and `check_disclosed`                 | a duplicated receipt is never a valid chain, reports consistent |
 
 `fuzz/` is its own workspace with its own `Cargo.lock`, on the nightly pinned in
 `fuzz/rust-toolchain.toml`; the main workspace and its CI never build it.
