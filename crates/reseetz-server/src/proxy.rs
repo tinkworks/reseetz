@@ -15,7 +15,8 @@
 //!
 //! The API key travels in `x-api-key` or `Authorization`. The proxy forwards it and never logs a
 //! header or stores one in a capture; it marks both values sensitive, so `Debug` output redacts
-//! them and HTTP/2 never indexes them.
+//! them and HTTP/2 never indexes them. Start the proxy with [`crate::serve_proxy`]: it refuses a
+//! plaintext listener on a non-loopback address, so the key never crosses a network in the clear.
 
 use crate::capture::Capturer;
 use axum::Router;

@@ -5,6 +5,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto::Builder;
 use hyper_util::server::graceful::GracefulShutdown;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpListener;
@@ -91,6 +92,43 @@ pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutd
     Ok(())
 }
 
+/// Why [`serve_proxy`] refused to start.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "refusing to serve plaintext HTTP on {addr}: the agent's API key would cross the network in the clear. \
+     Configure TLS for the listener, or bind to a loopback address such as 127.0.0.1 or [::1]"
+)]
+pub struct PlaintextRefused {
+    pub addr: SocketAddr,
+}
+
+impl From<PlaintextRefused> for std::io::Error {
+    fn from(e: PlaintextRefused) -> Self {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, e)
+    }
+}
+
+/// Plaintext is for loopback only (the listener's counterpart of `Upstream::new` refusing `http` to
+/// another host). This checks the *bound* address, never a hostname: `localhost` is resolved
+/// before binding, and an unspecified address (`0.0.0.0`, `[::]`) accepts connections from any
+/// interface, so it is not loopback. An IPv4-mapped IPv6 address counts as the IPv4 address it maps.
+pub fn check_plaintext_listener(addr: SocketAddr, tls: bool) -> Result<(), PlaintextRefused> {
+    if tls || addr.ip().to_canonical().is_loopback() { Ok(()) } else { Err(PlaintextRefused { addr }) }
+}
+
+/// [`serve`] for the proxy: refuses to start when `opts` has no TLS and the listener is bound to a
+/// non-loopback address, since an agent that reaches the proxy over a network would send its
+/// `x-api-key` in the clear. Every way of starting the proxy goes through here; there is no override.
+pub async fn serve_proxy(
+    listener: TcpListener,
+    app: Router,
+    opts: ServeOptions,
+    shutdown: impl Future<Output = ()>,
+) -> std::io::Result<()> {
+    check_plaintext_listener(listener.local_addr()?, opts.tls.is_some())?;
+    serve(listener, app, opts, shutdown).await
+}
+
 /// Resolves on Ctrl-C or SIGTERM.
 pub async fn shutdown_signal() {
     let ctrl_c = async {
@@ -110,5 +148,79 @@ pub async fn shutdown_signal() {
     tokio::select! {
         () = ctrl_c => {},
         () = term => {},
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot;
+
+    fn tls() -> Arc<reseetz_tls::rustls::ServerConfig> {
+        let ss = reseetz_tls::self_signed(&["localhost".into()]).expect("cert");
+        reseetz_tls::server_config(ss.identity, &[reseetz_tls::ALPN_HTTP11]).expect("tls")
+    }
+
+    /// Runs `serve_proxy` on `bind`: the refusal if there is one, `Ok` once a started server is told to stop.
+    async fn start(bind: &str, tls: Option<Arc<reseetz_tls::rustls::ServerConfig>>) -> std::io::Result<()> {
+        let listener = TcpListener::bind(bind).await?;
+        let (stop, rx) = oneshot::channel::<()>();
+        let opts = ServeOptions { tls, ..ServeOptions::default() };
+        let mut task = std::pin::pin!(serve_proxy(listener, Router::new(), opts, async {
+            let _ = rx.await;
+        }));
+        // A refusal is ready on the first poll; a started server is pending until told to stop.
+        tokio::select! {
+            biased;
+            r = &mut task => return r,
+            () = std::future::ready(()) => {}
+        }
+        let _ = stop.send(());
+        task.await
+    }
+
+    #[tokio::test]
+    async fn plaintext_on_a_non_loopback_address_is_refused() {
+        for bind in ["0.0.0.0:0", "[::]:0"] {
+            // Hosts without IPv6 cannot bind [::]; the address check covers it either way.
+            let Ok(probe) = TcpListener::bind(bind).await else { continue };
+            drop(probe);
+            let err = start(bind, None).await.expect_err(bind);
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput, "{bind}");
+            let msg = err.to_string();
+            let ip = bind.trim_end_matches(":0");
+            assert!(msg.contains(ip) && msg.contains("TLS") && msg.contains("loopback"), "{bind}: {msg}");
+        }
+    }
+
+    #[test]
+    fn a_routable_address_is_refused_and_named() {
+        let addr: SocketAddr = "10.0.0.5:8080".parse().expect("addr");
+        let err = check_plaintext_listener(addr, false).expect_err("refused");
+        assert!(err.to_string().contains("10.0.0.5:8080"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn plaintext_on_loopback_starts() {
+        start("127.0.0.1:0", None).await.expect("ipv4 loopback");
+        if TcpListener::bind("[::1]:0").await.is_ok() {
+            start("[::1]:0", None).await.expect("ipv6 loopback");
+        }
+    }
+
+    #[test]
+    fn loopback_is_decided_on_the_address() {
+        for ok in ["127.0.0.1:80", "127.9.9.9:80", "[::1]:80", "[::ffff:127.0.0.1]:80"] {
+            check_plaintext_listener(ok.parse().expect("addr"), false).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+        for bad in ["0.0.0.0:80", "[::]:80", "10.0.0.5:80", "192.168.1.2:80", "[fe80::1]:80", "[::ffff:10.0.0.5]:80"] {
+            assert!(check_plaintext_listener(bad.parse().expect("addr"), false).is_err(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tls_on_a_non_loopback_address_starts() {
+        start("0.0.0.0:0", Some(tls())).await.expect("0.0.0.0 with tls");
+        check_plaintext_listener("[::]:80".parse().expect("addr"), true).expect("[::] with tls");
     }
 }
