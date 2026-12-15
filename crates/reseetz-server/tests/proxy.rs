@@ -9,6 +9,8 @@ use axum::response::Response;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper_util::rt::{TokioExecutor, TokioIo};
+use reseetz_core::clock::Fake as FakeClock;
+use reseetz_server::capture::{CaptureStore, Capturer};
 use reseetz_server::proxy::{self, Upstream};
 use reseetz_server::{ServeOptions, serve};
 use std::net::SocketAddr;
@@ -130,13 +132,20 @@ struct Harness {
 
 /// A fake provider over TLS offering `alpn`, and the proxy in front of it.
 async fn harness(alpn: &[&[u8]]) -> Harness {
+    harness_with(alpn, None).await
+}
+
+async fn harness_with(alpn: &[&[u8]], capturer: Option<Capturer>) -> Harness {
     let ss = reseetz_tls::self_signed(&["127.0.0.1".into()]).expect("cert");
     let certs = ss.identity.certs.clone();
     let fake = Fake::default();
     let app = Router::new().fallback(fake_provider).with_state(fake.clone());
     let (upstream, stop_upstream) = spawn(app, Some(reseetz_tls::server_config(ss.identity, alpn).expect("tls"))).await;
     let trust = reseetz_tls::ClientOptions { trust: reseetz_tls::Trust::Custom(certs), ..Default::default() };
-    let up = Upstream::new(&format!("https://{upstream}"), trust).expect("upstream");
+    let mut up = Upstream::new(&format!("https://{upstream}"), trust).expect("upstream");
+    if let Some(c) = capturer {
+        up = up.with_capture(c);
+    }
     let (proxy, stop_proxy) = spawn(proxy::router(up), None).await;
     Harness { fake, proxy, upstream, _stop: [stop_upstream, stop_proxy] }
 }
@@ -360,4 +369,114 @@ async fn a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout() {
     let resp =
         tokio::time::timeout(Duration::from_secs(8), agent(proxy, false, req)).await.expect("502 arrives long before the OS gives up");
     assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+}
+
+/// Collects log lines so a test can read them.
+#[derive(Clone, Default)]
+struct LogBuf(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogBuf {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("lock").extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
+    type Writer = LogBuf;
+    fn make_writer(&'a self) -> LogBuf {
+        self.clone()
+    }
+}
+
+fn capturing(clock: &FakeClock) -> (CaptureStore, Capturer) {
+    let store = CaptureStore::default();
+    (store.clone(), Capturer::new(store, Arc::new(clock.clone())))
+}
+
+#[tokio::test]
+async fn a_capture_holds_the_exchange_and_never_the_key() {
+    let log = LogBuf::default();
+    let _logs = tracing::subscriber::set_default(
+        tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(log.clone()).finish(),
+    );
+    let (store, capturer) = capturing(&FakeClock::default());
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    // Every way a credential travels: the two key headers, a proxy credential, a cookie, a query.
+    let req = http::Request::post(format!("/v1/messages?beta=true&key={API_KEY}"))
+        .header("host", h.proxy.to_string())
+        .header("content-length", REQUEST_BODY.len())
+        .header("x-api-key", API_KEY)
+        .header("authorization", format!("Bearer {API_KEY}"))
+        .header("proxy-authorization", format!("Basic {API_KEY}"))
+        .header("cookie", format!("session={API_KEY}"))
+        .body(Full::new(Bytes::from_static(REQUEST_BODY.as_bytes())))
+        .expect("request");
+    h.fake.release.notify_one();
+    let resp = agent(h.proxy, false, req).await;
+    let got = resp.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(got, SSE_CHUNKS.concat().as_bytes());
+
+    let captures = store.snapshot();
+    assert_eq!(captures.len(), 1);
+    let c = &captures[0];
+    assert_eq!((c.method.as_str(), c.path.as_str(), c.status), ("POST", "/v1/messages", 200));
+    assert_eq!(c.request_body, REQUEST_BODY.as_bytes());
+    assert_eq!(c.response_body, SSE_CHUNKS.concat().as_bytes());
+    assert!(!c.truncated);
+
+    // No field, however it is rendered, and no log line carries the key.
+    let fields = [c.method.as_bytes(), c.path.as_bytes(), &c.request_body, &c.response_body, format!("{c:?}").as_bytes()].concat();
+    assert!(!String::from_utf8_lossy(&fields).contains(API_KEY));
+    let logs = String::from_utf8(log.0.lock().expect("lock").clone()).expect("utf8 log");
+    assert!(logs.contains("exchange captured"), "the capture logged nothing, so this proves little: {logs}");
+    assert!(!logs.contains(API_KEY), "{logs}");
+    // The provider still received the key: capture changed nothing in flight.
+    assert_eq!(h.fake.seen.lock().expect("lock")[0].headers["x-api-key"], API_KEY);
+}
+
+#[tokio::test]
+async fn capture_timing_comes_from_the_injected_clock() {
+    let clock = FakeClock::at_unix(1_700_000_000);
+    let (store, capturer) = capturing(&clock);
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    let resp = agent(h.proxy, false, messages_request(h.proxy, false)).await;
+    let mut body = resp.into_body();
+    let first = body.frame().await.expect("frame").expect("ok").into_data().expect("data");
+    assert_eq!(first, SSE_CHUNKS[0].as_bytes());
+    assert!(store.is_empty(), "stored before the response ended");
+    // The provider holds its tail back; only the fake clock says how long that took.
+    clock.advance(Duration::from_millis(2500));
+    h.fake.release.notify_one();
+    body.collect().await.expect("rest");
+    let c = store.snapshot().remove(0);
+    assert_eq!(c.started, Duration::from_secs(1_700_000_000));
+    assert_eq!(c.elapsed, Duration::from_millis(2500));
+}
+
+#[tokio::test]
+async fn an_error_response_is_captured_with_its_status() {
+    let (store, capturer) = capturing(&FakeClock::default());
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    let req = http::Request::post("/v1/rate-limited").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
+    agent(h.proxy, false, req).await.into_body().collect().await.expect("body");
+    let c = store.snapshot().remove(0);
+    assert_eq!((c.status, c.path.as_str()), (429, "/v1/rate-limited"));
+    assert_eq!(c.request_body, b"");
+    assert!(c.response_body.starts_with(br#"{"type":"error""#));
+    assert!(!c.truncated);
+}
+
+#[tokio::test]
+async fn an_unanswered_exchange_is_not_captured() {
+    let gone = TcpListener::bind("127.0.0.1:0").await.expect("bind").local_addr().expect("addr");
+    let (store, capturer) = capturing(&FakeClock::default());
+    let up = Upstream::new(&format!("https://{gone}"), reseetz_tls::ClientOptions::default()).expect("upstream").with_capture(capturer);
+    let (proxy, _stop) = spawn(proxy::router(up), None).await;
+    let req = http::Request::post("/v1/messages").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
+    assert_eq!(agent(proxy, false, req).await.status(), StatusCode::BAD_GATEWAY);
+    assert!(store.is_empty());
 }
