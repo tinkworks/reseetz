@@ -2,8 +2,8 @@
 
 `reseetz proxy` sits between an agent and the Anthropic API. The agent sends its requests to the
 proxy, and the proxy forwards them to the provider unchanged and streams the answers back, SSE
-included. It captures each exchange as it passes; signed receipts (#4) will be written from those
-captures.
+included. It captures each exchange as it passes and signs the capture at capture time (#4),
+writing a v1 receipt ([docs/receipt.md](receipt.md)) for it into the receipt directory.
 
 ```bash
 reseetz key new        # once: the signing key, ~/.config/reseetz/key.pk8 (docs/signing-key.md)
@@ -32,13 +32,35 @@ Every setting is checked at startup, so a bad one fails at once rather than on t
   takes its contents, so it never shows in a process list or shell history.
 - **Receipt directory.** Created with mode 0700 if it is missing. An existing one must be a
   directory you own that group and others cannot access, and is never changed: `chmod 700 <dir>`
-  fixes a refusal. Nothing is written there yet.
+  fixes a refusal. Receipts are written there as exchanges complete (next section).
 
 A refused flag (a non-loopback `--listen`) exits with 2, like any usage error; a setting that fails
 its check exits with 1. The message names the setting and how to fix it.
 
 Ctrl-C or SIGTERM stops accepting connections, gives requests in flight `--shutdown-timeout` to
 finish, and exits with 0.
+
+## Receipts
+
+When an exchange completes, the proxy signs its capture with the key from `--key-file` and writes
+the receipt into the receipt directory before anything is queued for upload, whether or not the
+in-memory capture store still had room for the capture: the receipt file is the durable record.
+Signing never changes or fails the exchange.
+
+Each receipt is two files, named by a sequence number zero-padded to 20 digits and never
+overwriting an existing file (taken numbers are skipped for later ones):
+
+- `<seq>.receipt`: the canonical v1 receipt bytes ([receipt.md](receipt.md)).
+- `<seq>.receipt.salts`: 64 raw bytes, the request and response salts (`salt1 || salt2`), kept
+  next to the receipt so either body can later be disclosed against its commitment. This sidecar
+  is interim storage; #16 owns how disclosures are packaged.
+
+A capture the format cannot encode (docs/receipt.md, "Captures the format cannot encode": a
+lower-case method, an `OPTIONS *` path, a status outside 100–599 including an unanswered
+exchange, or a time past `u64` nanoseconds) gets no receipt instead of a rewritten one. Each
+refusal is counted by reason (`method`, `path`, `status`, `time`, and the writer's own
+`flags`/`split`/`write`/`internal`) and logged with the reason and count only — never a body,
+header or key. The exchange itself was already forwarded and answered unchanged.
 
 ## Point an agent at the proxy
 

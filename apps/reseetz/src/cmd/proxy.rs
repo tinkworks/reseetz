@@ -9,6 +9,7 @@
 use anyhow::Context as _;
 use reseetz_server::capture::{CaptureStore, Capturer};
 use reseetz_server::proxy::{self, ANTHROPIC_API, Upstream};
+use reseetz_server::signing::ReceiptSigner;
 use reseetz_tls::userkey;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -85,15 +86,22 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     reseetz_tls::keyfile::private_dir(&receipt_dir)
         .with_context(|| format!("cannot use the receipt directory {}", receipt_dir.display()))?;
 
-    // Captures are held in memory until receipts are written to `receipt_dir` (#4).
+    // The key signs each capture at capture time (#4): checked once here, so a key that cannot
+    // sign fails at startup beside the other checks. The parsed pair keeps what it needs, so the
+    // loaded key's private bytes are dropped (and wiped) before serving starts.
+    let signer = ReceiptSigner::from_user_key(&key, receipt_dir.clone()).context("the signing key cannot sign receipts")?;
+    let public_hex = key.public_hex();
+    drop(key);
+
     let clock: reseetz_core::clock::SharedClock = Arc::new(reseetz_core::clock::System);
-    let app = proxy::router(upstream.with_capture(Capturer::new(CaptureStore::default(), clock)));
+    let capturer = Capturer::new(CaptureStore::default(), clock).with_signer(Arc::new(signer));
+    let app = proxy::router(upstream.with_capture(capturer));
 
     let listener = tokio::net::TcpListener::bind(a.listen).await.with_context(|| format!("cannot listen on {}", a.listen))?;
     let addr = listener.local_addr()?;
     tracing::info!(
         %addr,
-        public_key = %key.public_hex(),
+        public_key = %public_hex,
         receipt_dir = %receipt_dir.display(),
         "proxy listening on http://{addr}; point the agent's base URL here"
     );
@@ -104,7 +112,6 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     };
     let opts = reseetz_server::ServeOptions { shutdown_timeout: a.shutdown_timeout, ..Default::default() };
     reseetz_server::serve_proxy(listener, app, opts, shutdown).await?;
-    drop(key);
     tracing::info!("proxy stopped");
     Ok(())
 }
