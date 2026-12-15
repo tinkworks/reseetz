@@ -47,6 +47,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+ring.workspace = true
 tracing-subscriber.workspace = true
 
 # docs.rs: document every feature, with feature badges on gated items.

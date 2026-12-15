@@ -111,6 +111,8 @@ changelog.d/*                   -
 .claude/*.rs                    cargo
 .claude/*                       -
 docs/benchmarks.md              rust
+docs/receipt-examples      rust
+docs/receipt-examples/*         rust
 docs/verification/*             tla
 docs/*                          -
 fuzz/*.rs                       cargo # strip:fuzz
