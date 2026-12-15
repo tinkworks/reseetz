@@ -6,6 +6,14 @@ exports_files([
     "clippy.toml",
 ])
 
+# The receipt golden examples: unit tests in reseetz-receipt read them relative to the workspace
+# root, so they travel in the test's runfiles.
+filegroup(
+    name = "receipt_examples",
+    srcs = glob(["docs/receipt-examples/*.hex"]),
+    visibility = ["//visibility:public"],
+)
+
 # What the e2e tests read from the checkout: docs, scripts, workflows, every crate's sources. Named
 # one by one: these files are uploaded for a remote test, so a local secret must never match.
 filegroup(

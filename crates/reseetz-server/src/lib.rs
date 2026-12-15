@@ -6,6 +6,7 @@
 
 mod api;
 pub mod capture;
+pub(crate) mod cut;
 mod error;
 mod health;
 pub mod mcp;

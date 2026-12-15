@@ -55,7 +55,7 @@ def reseetz_library(name, deps = [], dev_deps = [], compile_data = [], crate_fea
         size = "small",
         aliases = aliases(normal_dev = True, proc_macro_dev = True),
         crate = ":" + name,
-        data = [":repo_files", "//:Cargo.toml"],
+        data = [":repo_files", "//:Cargo.toml", "//:receipt_examples"],
         env = {"CARGO_MANIFEST_DIR": native.package_name()},
         lint_config = ":lints",
         proc_macro_deps = all_crate_deps(proc_macro_dev = True),

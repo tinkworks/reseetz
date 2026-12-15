@@ -122,9 +122,10 @@ the provider said is stopped only by a provider proof.
 **Can do.** Show a different prompt than the one sent; claim the exchange happened earlier or later,
 or took longer, than it did.
 
-**Claimed.** The request body is committed in the receipt like the response (part kind 1). With a
-provider proof, the sent bytes are proven too, since the TLS transcript has both directions. Time is the
-signer's claim until a notary attests it.
+**Claimed.** The request body is committed in the receipt like the response (whole bodies as part
+kinds 1 and 2, or, in a v3 receipt, as the system prompt, message, tool call and tool result parts
+3 to 6). With a provider proof, the sent bytes are proven too, since the TLS transcript has both
+directions. Time is the signer's claim until a notary attests it.
 
 **Stopped by.**
 
@@ -145,8 +146,8 @@ so later exchanges are refused.
 whose upstream never answers a request the agent sent whole, a request an agent half-closed after
 sending it whole (not forwarded, #68), and (with #46) a capture the writer refuses, are not counted
 today; #50 is asked to count them. A cut request that got no answer is
-captured (#58). Across receipts, a dropped v2 receipt shows to a verifier given the run (sequence
-and prev link); a v1 receipt stands alone.
+captured (#58). Across receipts, a dropped chained (v2 or v3) receipt shows to a verifier given the
+run (sequence and prev link); a v1 receipt stands alone.
 
 **Stopped by.**
 
