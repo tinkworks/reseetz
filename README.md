@@ -86,6 +86,26 @@ crates will be added next to them.
 | `/ws` | WebSocket echo (HTTP/1.1 upgrade or HTTP/2 extended CONNECT) |
 | `GET /metrics` | Prometheus text: request counts and latency per route (and job counters with `--jobs`) |
 
+## Releases
+
+The release process is described in [RELEASING.md](RELEASING.md); the automation is
+[.github/workflows/release.yml](.github/workflows/release.yml).
+
+One-time setup:
+
+1. `scripts/release/setup-github.sh` creates the `release` and `crates-io` environments, deployable
+   from `main` and `v*` tags (needs `gh` with admin on the repository).
+2. Add the `HOMEBREW_TAP_TOKEN` secret in the `release` environment (fine-grained PAT, Contents:
+   read/write on `tinkworks/homebrew-tap`), or set the repository variable `HOMEBREW_TAP=false` to
+   skip the Homebrew tap.
+3. No crate publishes to crates.io today (root `publish = false`). If a crate opts in, do the first
+   publish with `scripts/release/first-publish.sh` and add its trusted publisher; see
+   [Releases → crates.io](RELEASING.md#cratesio).
+
+Then `make release VERSION=X.Y.Z` opens the release PR. Merging it publishes: the GitHub release
+(and the `vX.Y.Z` tag once published), binaries, the GHCR image, the Homebrew formula for stable
+versions, and crates.io when publishable.
+
 ## Build
 
 ```bash
