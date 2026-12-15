@@ -1742,6 +1742,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "reseetz-receipt"
+version = "0.1.0"
+dependencies = [
+ "ring",
+ "tear-pbt",
+ "thiserror",
+]
+
+[[package]]
 name = "reseetz-server"
 version = "0.1.0"
 dependencies = [

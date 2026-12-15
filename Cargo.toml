@@ -36,6 +36,7 @@ reseetz-client = { path = "crates/reseetz-client", version = "=0.1.0" }
 reseetz-telemetry = { path = "crates/reseetz-telemetry", version = "=0.1.0" }
 reseetz-db = { path = "crates/reseetz-db", version = "=0.1.0" }
 reseetz-jobs = { path = "crates/reseetz-jobs", version = "=0.1.0" }
+reseetz-receipt = { path = "crates/reseetz-receipt", version = "=0.1.0" }
 
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "query", "tokio", "ws", "matched-path"] }
