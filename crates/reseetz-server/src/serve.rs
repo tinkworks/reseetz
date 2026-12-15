@@ -1,3 +1,4 @@
+use crate::proxy::ProxyApp;
 use axum::Router;
 use axum::extract::ConnectInfo;
 use hyper::body::Incoming;
@@ -95,8 +96,8 @@ pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutd
 /// Why [`serve_proxy`] refused to start.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "refusing to serve plaintext HTTP on {addr}: the agent's API key would cross the network in the clear. \
-     Configure TLS for the listener, or bind to a loopback address such as 127.0.0.1 or [::1]"
+    "refusing plaintext http on {addr}, where the agent's API key would cross the network in the clear; \
+     configure TLS or bind to a loopback address"
 )]
 pub struct PlaintextRefused {
     pub addr: SocketAddr,
@@ -118,15 +119,18 @@ pub fn check_plaintext_listener(addr: SocketAddr, tls: bool) -> Result<(), Plain
 
 /// [`serve`] for the proxy: refuses to start when `opts` has no TLS and the listener is bound to a
 /// non-loopback address, since an agent that reaches the proxy over a network would send its
-/// `x-api-key` in the clear. Every way of starting the proxy goes through here; there is no override.
+/// `x-api-key` in the clear. [`proxy::router`](crate::proxy::router) returns a [`ProxyApp`], which
+/// only this function accepts, so the proxy cannot be served any other way and the check has no
+/// override. It looks at the bound address only: host-level forwarding the operator sets up (DNAT,
+/// a relay) is outside it.
 pub async fn serve_proxy(
     listener: TcpListener,
-    app: Router,
+    app: ProxyApp,
     opts: ServeOptions,
     shutdown: impl Future<Output = ()>,
 ) -> std::io::Result<()> {
     check_plaintext_listener(listener.local_addr()?, opts.tls.is_some())?;
-    serve(listener, app, opts, shutdown).await
+    serve(listener, app.0, opts, shutdown).await
 }
 
 /// Resolves on Ctrl-C or SIGTERM.
@@ -166,7 +170,7 @@ mod tests {
         let listener = TcpListener::bind(bind).await?;
         let (stop, rx) = oneshot::channel::<()>();
         let opts = ServeOptions { tls, ..ServeOptions::default() };
-        let mut task = std::pin::pin!(serve_proxy(listener, Router::new(), opts, async {
+        let mut task = std::pin::pin!(serve_proxy(listener, ProxyApp(Router::new()), opts, async {
             let _ = rx.await;
         }));
         // A refusal is ready on the first poll; a started server is pending until told to stop.

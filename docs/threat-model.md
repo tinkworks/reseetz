@@ -209,13 +209,16 @@ flagged, but that is not yet tested (#55).
 
 **Stopped by.**
 
-- Plaintext between the agent and the proxy only on loopback: `serve_proxy` refuses a listener bound
-  to a non-loopback address (`0.0.0.0` and `[::]` included) unless TLS is configured, and the error
-  names the address and the two fixes (`plaintext_on_a_non_loopback_address_is_refused`,
+- Plaintext between the agent and the proxy only on loopback: `proxy::router` returns a `ProxyApp`
+  that only `serve_proxy` accepts (`serve` does not compile with it), and `serve_proxy` refuses a
+  listener bound to a non-loopback address (`0.0.0.0` and `[::]` included) unless TLS is configured.
+  The error names the address and the two fixes (`plaintext_on_a_non_loopback_address_is_refused`,
   `a_routable_address_is_refused_and_named`, `loopback_is_decided_on_the_address`). Loopback without
   TLS and a non-loopback address with TLS both start (`plaintext_on_loopback_starts`,
   `tls_on_a_non_loopback_address_starts`). The check is on the bound address, not a hostname, and has
-  no override.
+  no override. `reseetz proxy` (#5) inherits this because it must call `serve_proxy`. Host-level
+  forwarding the operator sets up (DNAT with `route_localnet`, a `socat` or `ssh -R` relay) can expose
+  a loopback listener; that is outside the check.
 - TLS to the provider, on rustls with `ring`. Plain `http` only to a loopback host
   (`plain_http_is_for_loopback_only`); credentials in a base URL refused
   (`userinfo_is_refused_and_never_echoed`).
