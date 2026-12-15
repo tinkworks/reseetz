@@ -145,7 +145,8 @@ so later exchanges are refused.
 whose upstream never answers a request the agent sent whole, a request an agent half-closed after
 sending it whole (not forwarded, #68), and (with #46) a capture the writer refuses, are not counted
 today; #50 is asked to count them. A cut request that got no answer is
-captured (#58). Across receipts, nothing stops a dropped receipt today.
+captured (#58). Across receipts, a dropped v2 receipt shows to a verifier given the run (sequence
+and prev link); a v1 receipt stands alone.
 
 **Stopped by.**
 
@@ -160,8 +161,14 @@ captured (#58). Across receipts, nothing stops a dropped receipt today.
   store). A refusal still reaches the agent and provider unchanged
   (`a_refused_exchange_is_not_logged_as_captured`) and logs counts only
   (`a_refusal_logs_counts_and_nothing_of_the_exchange`).
-- The gap reaching a verifier, and a deleted receipt showing: not yet, #50 (a sequence number, the
-  previous receipt's hash and the refusal count inside the signed body). A v1 receipt stands alone.
+- The gap reaching a verifier, and a deleted receipt showing: v2 receipts chain by sequence
+  number, the previous receipt's hash and a refusal count inside the signed body (#50), and
+  `verify_chain` / `reseetz verify --chain` report a missing, repeated or reordered receipt and
+  each recorded gap. Tests: `chain_verification_reports_a_dropped_receipt_as_missing`,
+  `chain_verification_reports_swapped_receipts_as_out_of_order`,
+  `chain_verification_reports_a_replayed_receipt_as_repeated`,
+  `chain_verification_reports_a_refused_gap_without_invalidating` (receipt crate) and
+  `verify_chain_reports_a_missing_receipt_and_exits_nonzero` (CLI). A v1 receipt stands alone.
 - A truncated exchange is meant to be flagged, not hidden: `Capture::truncated` and receipt flag
   bit 0. Tested: #46's `truncated-exchange.hex` example covers the encoding of the flag, and
   `tests/proxy.rs` the proxy setting it: a response past the capture limit, a request past it, a

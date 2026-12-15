@@ -2762,4 +2762,87 @@ fn verify_help_documents_the_receipt_path_and_flag() {
     let help = String::from_utf8_lossy(&out.stdout);
     assert!(help.contains("RECEIPT"), "positional missing from:\n{help}");
     assert!(help.contains("--require-provider-proof"), "flag missing from:\n{help}");
+    assert!(help.contains("--chain"), "chain flag missing from:\n{help}");
+}
+
+/// A 3-receipt chain (seq 0, 1, 2) written as `<seq>.receipt` files into `dir`, linked by
+/// `prev`, with the given `refused` count on each receipt.
+#[cfg(unix)]
+fn verify_chain_files(dir: &std::path::Path, refused: [u64; 3]) -> Vec<std::path::PathBuf> {
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[1u8; 32]).expect("32-byte seed");
+    let mut signer = [0u8; reseetz_receipt::SIGNER_LEN];
+    signer.copy_from_slice(pair.public_key().as_ref());
+    let mut prev = [0u8; reseetz_receipt::CHAIN_HASH_LEN];
+    let mut paths = Vec::new();
+    for (seq, refused) in refused.iter().enumerate() {
+        let seq = u64::try_from(seq).expect("small seq");
+        let body = reseetz_receipt::Body {
+            capture: reseetz_receipt::Capture {
+                method: "POST".into(),
+                path: "/v1/messages".into(),
+                status: 200,
+                started_ns: 0,
+                elapsed_ns: 0,
+                flags: 0,
+            },
+            split: 0,
+            parts: vec![
+                reseetz_receipt::Part { kind: reseetz_receipt::PART_KIND_REQUEST_BODY, commitment: [0u8; 32] },
+                reseetz_receipt::Part { kind: reseetz_receipt::PART_KIND_RESPONSE_BODY, commitment: [0u8; 32] },
+            ],
+            chain: Some(reseetz_receipt::ChainFields { seq, prev, refused: *refused }),
+        };
+        let receipt = reseetz_receipt::Receipt::build(&body, signer, |m| {
+            let mut signature = [0u8; 64];
+            signature.copy_from_slice(pair.sign(m).as_ref());
+            signature
+        })
+        .expect("chain receipt builds");
+        prev = receipt.chain_hash();
+        paths.push(verify_receipt_file(dir, &format!("{seq:020}.receipt"), &receipt.encode()));
+    }
+    paths
+}
+
+/// `verify --chain` on a 3-chain whose last receipt records 2 refusals exits 0 and reports
+/// the gap of 2 after seq 1.
+#[cfg(unix)]
+#[test]
+fn verify_chain_reports_a_recorded_gap_and_exits_zero() {
+    let dir = scratch("verify-chain-gap");
+    verify_chain_files(dir.path(), [0, 0, 2]);
+    let out = verify_command(&["--chain".as_ref(), dir.path().as_os_str()]);
+    let text = verify_output_text(&out);
+    assert!(out.status.success(), "recorded gaps alone exit 0: {text}");
+    for want in ["gap after seq 1: refused 2", "total refused: 2", "valid"] {
+        assert!(text.contains(want), "{want:?} missing from:\n{text}");
+    }
+}
+
+/// Deleting the middle receipt makes `verify --chain` exit non-zero and report the missing
+/// seq and the broken link.
+#[cfg(unix)]
+#[test]
+fn verify_chain_reports_a_missing_receipt_and_exits_nonzero() {
+    let dir = scratch("verify-chain-missing");
+    let paths = verify_chain_files(dir.path(), [0, 0, 0]);
+    std::fs::remove_file(&paths[1]).expect("delete the middle receipt");
+    let out = verify_command(&["--chain".as_ref(), dir.path().as_os_str()]);
+    let text = verify_output_text(&out);
+    assert!(!out.status.success(), "a dropped receipt must fail: {text}");
+    for want in ["missing seq 1", "broken prev link at seq 2"] {
+        assert!(text.contains(want), "{want:?} missing from:\n{text}");
+    }
+}
+
+/// `--chain` together with the positional receipt is a usage error.
+#[cfg(unix)]
+#[test]
+fn verify_chain_with_a_positional_receipt_is_a_usage_error() {
+    let dir = scratch("verify-chain-conflict");
+    let paths = verify_chain_files(dir.path(), [0, 0, 0]);
+    let out = verify_command(&[paths[0].as_os_str(), "--chain".as_ref(), dir.path().as_os_str()]);
+    let text = verify_output_text(&out);
+    assert!(!out.status.success(), "--chain plus a positional receipt must fail: {text}");
 }

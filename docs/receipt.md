@@ -1,4 +1,4 @@
-# Receipt format (version 1)
+# Receipt format (versions 1 and 2)
 
 A receipt is the signed record of one exchange the proxy handled. Three programs must agree on its
 bytes: the proxy that writes it, the CLI that verifies it offline, and mek's server that verifies it
@@ -62,15 +62,18 @@ repeated in every receipt. Keys are never reused: a field that changes meaning g
 
 ```text
 Receipt (map)
-  1  version      uint            1
+  1  version      uint            1 in v1, 2 in v2
   2  body         bytes           the encoded Body (below), as it is signed
   3  signer       bytes[32]       Ed25519 public key
   4  signature    bytes[64]       Ed25519 signature
 
 Body (map)
   1  capture      map             Capture
-  2  split        uint            how the capture is divided into parts; 0 in v1
+  2  split        uint            how the capture is divided into parts; 0 in v1 and v2
   3  parts        array of Part   in order
+  4  seq          uint            v2 only: per-signer sequence number (see Version 2)
+  5  prev         bytes[32]       v2 only: SHA-256 of the previous receipt
+  6  refused      uint            v2 only: capture-store refusals since the previous receipt
 
 Capture (map)
   1  method       text            "POST"
@@ -90,13 +93,15 @@ in the file: a verifier checks the signature before it decodes the body, and not
 and compared.
 
 Every map has exactly the keys listed, no more and no fewer. There are no optional fields in v1. A
-change that adds, removes or reinterprets a field is a new version.
+change that adds, removes or reinterprets a field is a new version. Version 2's body has exactly keys
+1 to 6, where a v1 body has exactly 1 to 3: the version byte selects the shape (see
+[Version 2](#version-2-chained-receipts)).
 
 ## Fields
 
 ### `version` (receipt key 1)
 
-An unsigned integer; `1` for this page. It is the first field written, so a reader can tell a
+An unsigned integer; `1` in v1 and `2` in v2. It is the first field written, so a reader can tell a
 version it doesn't know before it reads anything else. A verifier MUST reject any value it does not
 implement, including `0` and every higher number: it never reads a newer receipt "as far as it
 understands". The version is signed (it is part of the signed message below), so it can't be
@@ -125,7 +130,7 @@ A 64-byte Ed25519 signature (RFC 8032, pure Ed25519, not Ed25519ph) over this **
 "reseetz-receipt" 0x00  ||  cbor(version)  ||  body
 ```
 
-where `cbor(version)` is the one byte `01` in v1 and `body` is the bytes of key 2. The text prefix
+where `cbor(version)` is the one byte `01` in v1 (`02` in v2) and `body` is the bytes of key 2. The text prefix
 separates this key's receipt signatures from anything else it might sign (an attestation, a
 token). Because the message includes the version, a signature made for version 1 never verifies as
 another version. Ed25519 is deterministic, so a receipt has one valid signature per key and body, and
@@ -175,10 +180,10 @@ How the capture is cut into parts, which decides the kind of every part.
 | Value | Meaning | Parts |
 | --- | --- | --- |
 | `0` | whole bodies | exactly two: kind 1 then kind 2 |
-| others | reserved for the Messages API cut of #16, which ships as version 2 | rejected in v1 |
+| others | reserved for the Messages API cut of #16, which ships in a later version | rejected in v1 and v2 |
 
-Any value other than `0` is a rejection in v1, not "unknown, skipped". The cut of #16 is
-introduced by version 2, which defines its rules (see [Plan for selective disclosure](#plan-for-selective-disclosure)).
+Any value other than `0` is a rejection in v1 and v2, not "unknown, skipped". The cut of #16 is
+introduced by a later version, which defines its rules (see [Plan for selective disclosure](#plan-for-selective-disclosure)).
 
 ### `body.parts` (3)
 
@@ -222,6 +227,70 @@ The array is encoded in the profile (an array of an unsigned integer, an unsigne
 strings), so the hashed bytes are unique. The salt and the content are **not** in the receipt. The proxy
 keeps them next to it, and only whoever holds the content and the salt can show that a part matches its
 commitment.
+
+## Version 2: chained receipts
+
+Version 1 receipts stand alone: nothing in one shows whether another receipt was dropped. Version 2
+chains each receipt to its signer's previous receipt, so a verifier given a run of receipts can
+report a missing, repeated or reordered receipt, and each gap the writer itself recorded. The v2
+body is the v1 body plus exactly keys 4, 5 and 6; everything else is identical to v1 (split is
+still exactly 0, parts are still exactly kinds 1 then 2, the signed message framing is unchanged
+apart from the version byte, and the size limits and nesting are the same):
+
+| Key | Field | Type | Meaning |
+| --- | --- | --- | --- |
+| 4 | `seq` | uint | per-signer sequence number: `0` for the first receipt a signer ever writes, then `+1` per receipt |
+| 5 | `prev` | bytes[32] | SHA-256 of the previous receipt's canonical encoding (the whole envelope, as written to its file); 32 zero bytes at genesis (`seq` 0) |
+| 6 | `refused` | uint | capture-store refusals between the previous receipt and this one, by snapshot semantics (below) |
+
+Parsing dispatches on the version: version 1 requires a body of exactly keys 1 to 3 and carries
+no chain fields; version 2 requires exactly keys 1 to 6 with `prev` 32 bytes (`seq` and `refused`
+are any `u64` at parse; whether they are continuous is a chain-level check, not a body-level one).
+Any other version is rejected as in v1. A v2 verifier keeps implementing v1, so receipts already
+issued stay checkable; a v1 verifier rejects v2 at rule 4, before reading anything else.
+
+### Refused, by snapshot semantics
+
+`refused` is not counted at the receipt that caused it. The writer samples the capture store's
+monotonic refused total (across all takes) **before** signing a capture — before that capture's own
+push to the store — and records `sample − sample taken for the previous receipt`. A refusal caused
+by this capture's own push therefore lands in the **next** receipt's field. For a signer's first
+receipt, `refused = sample − 0`: the refusals since this store/process began. A restarted signer
+cannot know a dead process's refusals, so across a restart the field counts only refusals since
+the new process began; its `prev` is seeded from the SHA-256 of the highest-sequence existing
+receipt file in the directory (hashing its bytes as-is), or the genesis zeros when there is none,
+and its sequence continues from that same scan. Dropping a receipt file still shows (a missing
+`seq` and a broken `prev` link), but store refusals that fell across a restart before the new
+process's first receipt are recorded only from the new process's own sample.
+
+### Checking a chain
+
+Chain verification takes receipts **in the caller's order** and never sorts them. A run is valid
+iff all of these hold:
+
+- every receipt has the same signer;
+- every receipt is version 2 (a v1 receipt in a run is a problem, reported as unchained);
+- `seq` increases by exactly 1 at each step;
+- each `prev` equals SHA-256 of the previous receipt-in-slice's canonical encoding; and
+- if the first receipt has `seq` 0, its `prev` is the 32 genesis zero bytes.
+
+A run starting at `seq > 0` is a **window**: its first `prev` cannot be checked against a receipt
+that was not given, and that alone is not a problem. (A verifier that wants the whole history
+asks for the run from genesis; a window proves continuity only inside itself.)
+
+The verifier reports, it does not just answer yes or no. Problems name what is wrong: a missing
+`seq` (the expected and found numbers), a repeated `seq`, an out-of-order `seq`, a broken `prev`
+link (with the `seq` whose link is broken), mixed signers, and unchained (v1) entries. Linkage,
+sequence and signer problems invalidate the run. Separately, each receipt with `refused > 0` is
+reported as a recorded gap after the previous `seq` (for a run's first receipt, after `seq − 1`,
+or before genesis at `seq` 0), with a total across the run. Recorded gaps are reported, not
+invalidating: they are the writer's own honest account of exchanges the store refused, and a run
+carrying them is still a chain. The library's `verify_chain` returns this report; `reseetz
+verify --chain <dir>` reads a directory's `*.receipt` files in file-name order and prints it.
+
+Chaining shows a dropped receipt **inside** a chain a verifier is given. It does not stop a user
+starting a new chain, signing with a second key, or bypassing reseetz altogether (see
+[docs/threat-model.md](threat-model.md)).
 
 ## Captures the format cannot encode
 
@@ -276,7 +345,7 @@ Order of work: the receipt limit, then the envelope decode (nesting, lengths), t
 (rule 5), then the body decode (the same checks again), then the field rules. A field rule is
 therefore only ever applied to a body whose signature verified.
 
-The two examples are 232 and 236 bytes. Size arithmetic on lengths read from a receipt uses checked
+The three examples are 232, 236 and 271 bytes. Size arithmetic on lengths read from a receipt uses checked
 operations (`usize` is 32 bits on some targets).
 
 ## What a verifier must reject
@@ -293,7 +362,7 @@ reads nothing but the receipt (and, to check a disclosed part, that part): no ne
    32 bytes or the signature not 64.
 4. `version` is not a version the verifier implements (including 0).
 5. The signature does not verify over the message. This is checked before the body is decoded.
-6. The body is not exactly keys 1, 2 and 3, the capture exactly keys 1 to 6, or a part exactly keys 1 and 2,
+6. The body is not exactly keys 1, 2 and 3 (v1) or 1 to 6 (v2), the capture exactly keys 1 to 6, or a part exactly keys 1 and 2,
    or any field has the wrong type. An unknown or missing field is a failure, signed or not: a field
    the verifier doesn't know is one it can't check.
 7. A field is out of range: method, path, status, flags with a bit other than bit 0, a count over a
@@ -301,8 +370,8 @@ reads nothing but the receipt (and, to check a disclosed part, that part): no ne
    commitment not 32 bytes.
 8. A disclosed part (see below) does not hash to the commitment at its index, or names an index
    or kind the receipt does not have.
-9. The caller asks for a **provider proof** (mek's server does) and the receipt has none. A v1 receipt
-   never has one, so it fails that policy.
+9. The caller asks for a **provider proof** (mek's server does) and the receipt has none. Neither a v1 nor
+   a v2 receipt has one yet, so both fail that policy.
 
 The verifier never panics on any input, and every parser of receipts has a fuzz target.
 
@@ -320,18 +389,20 @@ integration. They add no field to the receipt.
 
 ## Plan for selective disclosure
 
-The receipt is shaped now so that #16 reuses its parts, but **#16 does not fit into version 1: it
-ships as version 2.** Defining a `split` other than 0 or a part kind of 3 to 7 changes this page's
+The receipt is shaped now so that #16 reuses its parts, but **#16 does not fit into version 1 or 2: it
+ships as a later version.** (Version 2 is chaining, above; it defines no new split or part kind.)
+Defining a `split` other than 0 or a part kind of 3 to 7 changes this page's
 rules, and any change to them is a new version ([Changing the format](#changing-the-format)). Every
-deployed v1 verifier rejects a version 2 receipt at rule 4 (unknown version), before it reads
-anything else, and a v1 verifier never reads one "as far as it understands". Nor can a v2 receipt be
+deployed verifier that does not implement that later version rejects its receipts at rule 4 (unknown version), before it reads
+anything else, and never reads one "as far as it understands". Nor can a later-version receipt be
 passed off as v1: the version is in the signed message, so rewriting it fails the signature. What
 carries over unchanged is the work: the signed message framing, the commitment function and the
 per-part commitments. Consequences:
 
 - A verifier that must read #16 receipts is upgraded before writers start to issue them. A writer
-  issues v1 until the verifiers that matter to its user (the CLI, mek's server) implement v2.
-- A v2 verifier SHOULD keep implementing v1, so receipts already issued stay checkable.
+  issues the version its verifiers implement (v1, or v2 for chaining) until then.
+- A verifier for a later version SHOULD keep implementing the earlier ones, so receipts already
+  issued stay checkable (as the v2 verifier keeps v1).
 - What #16 needs from v1 is already here:
 - **Commitments are already per part.** v1 has two parts (the two bodies). The signature covers the
   list of commitments, never the content. #16 adds more parts, not a new signed structure.
@@ -363,20 +434,24 @@ per-part commitments. Consequences:
 
 ## Worked examples
 
-Two receipts are stored as lowercase hex, one line each, in
+Three receipts are stored as lowercase hex, one line each, in
 [`receipt-examples/`](receipt-examples/):
 
 | File | Bytes | What it shows |
 | --- | --- | --- |
 | `complete-exchange.hex` | 232 | `POST /v1/messages`, status 200, both bodies whole, `flags` 0 |
 | `truncated-exchange.hex` | 236 | the same path with a response cut short: `flags` 1 (truncated) |
+| `chained-exchange.hex` | 271 | the complete exchange as a v2 genesis receipt: `seq` 0, `prev` 32 zero bytes, `refused` 0 |
 
-Both are signed with obviously fake keys (the seed is 32 bytes of `0x01` and `0x02`) and carry fixed
+All are signed with obviously fake keys (the seed is 32 bytes of `0x01` and `0x02`) and carry fixed
 salts (`0x11…`, `0x22…`; `0x33…`, `0x44…`), so they can be rebuilt exactly. Never use these seeds.
-The inputs are in the test, which is the working description of the format:
-`crates/reseetz-server/tests/receipt_examples.rs` reads both files, decodes them with a strict
+The chained example reuses the complete exchange's inputs (the seed-`0x01` key and its salts) and
+adds only the chain fields. The inputs are in the tests, which are the working description of the
+format: `crates/reseetz-server/tests/receipt_examples.rs` reads both v1 files, decodes them with a strict
 decoder of the profile, verifies the signature and the structure, rebuilds each from its inputs and
-requires the same bytes, checks a disclosed part against its commitment, and requires that flipping any one bit of any byte of the first example is rejected.
+requires the same bytes, checks a disclosed part against its commitment, and requires that flipping any one bit of any byte of the first example is rejected;
+the receipt crate's `chained_genesis_golden_parses_and_rebuilds_byte_for_byte` parses the chained
+file and rebuilds it byte for byte from its inputs.
 
 The first example, cut at the fields (hex; the body is a byte string, shown decoded beneath its head):
 

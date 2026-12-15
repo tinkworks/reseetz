@@ -60,7 +60,7 @@ crates will be added next to them.
 | Command | |
 | --- | --- |
 | `reseetz proxy` | the pass-through proxy an agent points its base URL at ([docs/proxy.md](docs/proxy.md)) |
-| `reseetz verify` | verify a v1 receipt offline and report what was checked and what was not |
+| `reseetz verify` | verify a receipt offline, or a directory as a chain (`--chain`), and report what was checked and what was not |
 | `reseetz serve` | the template's API server |
 | `reseetz get`, `reseetz ws`, `reseetz loadgen` | HTTP and WebSocket clients, load generator |
 | `reseetz call`, `reseetz mcp` | the capability table from the command line, or as an MCP server |

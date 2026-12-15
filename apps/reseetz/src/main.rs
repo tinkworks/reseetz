@@ -47,7 +47,7 @@ enum Command {
     /// The signing key: create it, show its public key.
     #[command(subcommand)]
     Key(cmd::key::Command),
-    /// Verify a v1 receipt offline and report what was checked and what was not.
+    /// Verify a receipt offline, or a directory of receipts as a chain, and report what was checked and what was not.
     Verify(cmd::verify::Args),
     /// Background jobs: enqueue, counts, run workers.
     #[command(subcommand)]
