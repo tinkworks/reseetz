@@ -240,7 +240,16 @@ does not match its commitment.
 - Trust in the signer is the verifier's policy, never the receipt's: a valid signature by an unknown
   key proves nothing about who it is (receipt spec, "signer").
 - A receipt moved to another change: not yet, #24.
-- A disclosure that does not match: rule 8 of the spec; redaction that tries to forge: #19.
+- A disclosure that does not match: rule 8 of the spec. Redaction that tries to forge — changing a
+  disclosed part's content, salt or kind, moving or swapping disclosures, omitting a part and
+  claiming fabricated content, editing the signed body under the old signature, breaking a chain
+  with an edited copy, or changing any single bit — fails verification: tests
+  `replace_content_salt_and_kind_fail_verification`,
+  `reorder_moved_and_swapped_disclosures_fail_verification`,
+  `swapping_disclosures_of_identical_content_parts_fails`,
+  `hide_omitted_disclosure_parses_but_a_fabricated_claim_fails`,
+  `hide_edited_body_with_reused_signature_fails_parse`, `redacted_copy_breaks_chain_link` and
+  `any_single_bit_change_fails_parse` (#19).
 
 ### Someone who steals the user's key
 
@@ -361,8 +370,14 @@ host that chains to the verifier's roots.
   path, status, times and flags in the clear, and that a part exists, its kind and its position are
   visible. In a TLS proof the transcript's length is visible, and whether the length of a hidden range
   is too depends on the commitment scheme; #18 has to check it. Redaction is only as good as what erk
-  marks (#17), and a redacted receipt verifies only if the hidden parts were committed before hiding
-  (#19). Proof survival under redaction is #18.
+  marks (#17), and a redacted receipt verifies only if the hidden parts were committed before hiding:
+  forging by replacing, reordering or hiding a part fails verification
+  (`replace_content_salt_and_kind_fail_verification`,
+  `reorder_moved_and_swapped_disclosures_fail_verification`,
+  `swapping_disclosures_of_identical_content_parts_fails`,
+  `hide_omitted_disclosure_parses_but_a_fabricated_claim_fails`,
+  `hide_edited_body_with_reused_signature_fails_parse`, `redacted_copy_breaks_chain_link`) (#19).
+  Proof survival under redaction is #18.
 - **That the API key was valid or the account in good standing.** An error response (for example 401
   or 429) is captured with its status like any other (`an_error_response_is_captured_with_its_status`).
 

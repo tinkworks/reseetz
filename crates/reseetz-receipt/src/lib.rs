@@ -935,6 +935,65 @@ mod tests {
         sign_raw(&encode_raw_chained(split, kinds), version, &keypair(1))
     }
 
+    /// Wraps `body_bytes` in an envelope carrying an existing signature. Used to show that a
+    /// body edited after signing (a redacted or reordered copy) is rejected under the old
+    /// signature.
+    fn envelope(version: u64, body_bytes: &[u8], signer: &[u8; SIGNER_LEN], signature: &[u8; SIGNATURE_LEN]) -> Vec<u8> {
+        let mut out = Vec::new();
+        cbor::write_head(&mut out, cbor::MAP_BASE, 4);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_uint(&mut out, version);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_bytes(&mut out, body_bytes);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+        cbor::write_bytes(&mut out, signer);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 4);
+        cbor::write_bytes(&mut out, signature);
+        out
+    }
+
+    /// Encodes a body without the writer's checks, for tests that build the signed bytes of an
+    /// edited body (parts removed, replaced or reordered) that the writer would refuse.
+    fn encode_body_unchecked(body: &Body) -> Vec<u8> {
+        let capture = &body.capture;
+        let mut out = Vec::new();
+        cbor::write_head(&mut out, cbor::MAP_BASE, if body.chain.is_some() { 6 } else { 3 });
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_head(&mut out, cbor::MAP_BASE, 6);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_text(&mut out, &capture.method);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_text(&mut out, &capture.path);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+        cbor::write_uint(&mut out, capture.status);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 4);
+        cbor::write_uint(&mut out, capture.started_ns);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 5);
+        cbor::write_uint(&mut out, capture.elapsed_ns);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 6);
+        cbor::write_uint(&mut out, capture.flags);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_uint(&mut out, body.split);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+        cbor::write_head(&mut out, cbor::ARRAY_BASE, cbor::len64(body.parts.len()));
+        for part in &body.parts {
+            cbor::write_head(&mut out, cbor::MAP_BASE, 2);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+            cbor::write_uint(&mut out, part.kind);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+            cbor::write_bytes(&mut out, &part.commitment);
+        }
+        if let Some(chain) = &body.chain {
+            cbor::write_head(&mut out, cbor::UINT_BASE, 4);
+            cbor::write_uint(&mut out, chain.seq);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 5);
+            cbor::write_bytes(&mut out, &chain.prev);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 6);
+            cbor::write_uint(&mut out, chain.refused);
+        }
+        out
+    }
+
     struct Example {
         file: &'static str,
         seed: u8,
@@ -1539,6 +1598,28 @@ mod tests {
             .check();
         }
 
+        /// A kind sequence obeying split 1's rules: optional kind 3 first, request kinds
+        /// (4/5/6), then a suffix of kind 7s; never empty.
+        fn v3_kinds(has_system: bool, choices: &[u8], responses: u8) -> Vec<u64> {
+            let mut kinds: Vec<u64> = Vec::new();
+            if has_system {
+                kinds.push(PART_KIND_SYSTEM_PROMPT);
+            }
+            for choice in choices {
+                kinds.push(match choice {
+                    0 => PART_KIND_MESSAGE,
+                    1 => PART_KIND_TOOL_CALL,
+                    _ => PART_KIND_TOOL_RESULT,
+                });
+            }
+            let responses = usize::from(responses);
+            kinds.extend(std::iter::repeat_n(PART_KIND_RESPONSE_BLOCK, responses));
+            if kinds.is_empty() {
+                kinds.push(PART_KIND_MESSAGE);
+            }
+            kinds
+        }
+
         fn valid_v3_bodies() -> Gen<Body> {
             // `gens::tuple` tops out at arity 8, so related fields travel as nested tuples.
             gens::tuple((
@@ -1562,24 +1643,7 @@ mod tests {
                     commitments,
                     (seq, prev, refused),
                 )| {
-                    // A kind sequence obeying split 1's rules: optional kind 3 first, request
-                    // kinds (4/5/6), then a suffix of kind 7s; never empty.
-                    let mut kinds: Vec<u64> = Vec::new();
-                    if has_system {
-                        kinds.push(PART_KIND_SYSTEM_PROMPT);
-                    }
-                    for choice in choices {
-                        kinds.push(match choice {
-                            0 => PART_KIND_MESSAGE,
-                            1 => PART_KIND_TOOL_CALL,
-                            _ => PART_KIND_TOOL_RESULT,
-                        });
-                    }
-                    let responses = usize::from(responses);
-                    kinds.extend(std::iter::repeat_n(PART_KIND_RESPONSE_BLOCK, responses));
-                    if kinds.is_empty() {
-                        kinds.push(PART_KIND_MESSAGE);
-                    }
+                    let kinds = v3_kinds(has_system, &choices, responses);
                     let parts = kinds
                         .iter()
                         .enumerate()
@@ -1660,6 +1724,423 @@ mod tests {
                 let gap_total = report.gaps.iter().fold(0u64, |acc, gap| acc.saturating_add(gap.refused));
                 prop_assert_eq!(gap_total, expected_total);
             })
+            .check();
+        }
+
+        #[derive(Clone, Debug)]
+        struct Secret {
+            salt: [u8; SALT_LEN],
+            content: Vec<u8>,
+        }
+
+        #[derive(Clone, Debug)]
+        struct Disclosed {
+            body: Body,
+            secrets: Vec<Secret>,
+        }
+
+        fn salt32() -> Gen<[u8; SALT_LEN]> {
+            gens::bytes().min_len(SALT_LEN).max_len(SALT_LEN).map(|v: Vec<u8>| v.try_into().unwrap_or([0u8; SALT_LEN]))
+        }
+
+        fn secret() -> Gen<Secret> {
+            gens::tuple((salt32(), gens::bytes().min_len(0).max_len(64))).map(|(salt, content)| Secret { salt, content })
+        }
+
+        fn disclosed_whole_bodies() -> Gen<Disclosed> {
+            gens::tuple((
+                method(),
+                path(),
+                gens::u64_range(STATUS_MIN..=STATUS_MAX),
+                gens::tuple((gens::u64_range(0..=u64::MAX), gens::u64_range(0..=u64::MAX))),
+                gens::bool(),
+                gens::tuple((secret(), secret())),
+                chain_fields(),
+            ))
+            .map(|(method, path, status, (started_ns, elapsed_ns), truncated, (first, second), chain)| {
+                let secrets = vec![first, second];
+                let kinds = [PART_KIND_REQUEST_BODY, PART_KIND_RESPONSE_BODY];
+                let parts = kinds
+                    .iter()
+                    .zip(secrets.iter())
+                    .enumerate()
+                    .map(|(i, (kind, secret))| Part {
+                        kind: *kind,
+                        commitment: commitment(*kind, u64::try_from(i).unwrap_or(u64::MAX), &secret.salt, &secret.content),
+                    })
+                    .collect();
+                Disclosed {
+                    body: Body {
+                        capture: Capture { method, path, status, started_ns, elapsed_ns, flags: u64::from(truncated) },
+                        split: SPLIT_WHOLE_BODIES,
+                        parts,
+                        chain,
+                    },
+                    secrets,
+                }
+            })
+        }
+
+        fn disclosed_v2_bodies() -> Gen<Disclosed> {
+            disclosed_whole_bodies().map(|mut disclosed| {
+                if disclosed.body.chain.is_none() {
+                    disclosed.body.chain = Some(ChainFields { seq: 0, prev: [0u8; CHAIN_HASH_LEN], refused: 0 });
+                }
+                disclosed
+            })
+        }
+
+        fn disclosed_v3_bodies() -> Gen<Disclosed> {
+            gens::tuple((
+                method(),
+                path(),
+                gens::u64_range(STATUS_MIN..=STATUS_MAX),
+                gens::tuple((gens::u64_range(0..=u64::MAX), gens::u64_range(0..=u64::MAX))),
+                gens::tuple((gens::bool(), gens::bool())),
+                gens::tuple((gens::vec(gens::u8_range(0..=2), 0..=8), gens::u8_range(0..=8))),
+                gens::vec(secret(), 0..=16),
+                gens::tuple((gens::u64_range(0..=u64::MAX), commitment32(), gens::u64_range(0..=u64::MAX))),
+            ))
+            .map(
+                |(
+                    method,
+                    path,
+                    status,
+                    (started_ns, elapsed_ns),
+                    (truncated, has_system),
+                    (choices, responses),
+                    raw_secrets,
+                    (seq, prev, refused),
+                )| {
+                    let kinds = v3_kinds(has_system, &choices, responses);
+                    let mut secrets = Vec::with_capacity(kinds.len());
+                    let mut parts = Vec::with_capacity(kinds.len());
+                    for (i, kind) in kinds.iter().enumerate() {
+                        let index = u64::try_from(i).unwrap_or(u64::MAX);
+                        let fallback =
+                            || Secret { salt: [u8::try_from(i).unwrap_or(0); SALT_LEN], content: vec![u8::try_from(i).unwrap_or(0)] };
+                        let secret = raw_secrets.get(i).cloned().unwrap_or_else(fallback);
+                        parts.push(Part { kind: *kind, commitment: commitment(*kind, index, &secret.salt, &secret.content) });
+                        secrets.push(secret);
+                    }
+                    Disclosed {
+                        body: Body {
+                            capture: Capture { method, path, status, started_ns, elapsed_ns, flags: u64::from(truncated) },
+                            split: SPLIT_MESSAGES,
+                            parts,
+                            chain: Some(ChainFields { seq, prev, refused }),
+                        },
+                        secrets,
+                    }
+                },
+            )
+        }
+
+        fn any_disclosed_bodies() -> Gen<Disclosed> {
+            gens::tuple((gens::bool(), disclosed_whole_bodies(), disclosed_v3_bodies()))
+                .map(|(v3, whole, cut)| if v3 { cut } else { whole })
+        }
+
+        fn disclosed_chained_bodies() -> Gen<Disclosed> {
+            gens::tuple((gens::bool(), disclosed_v2_bodies(), disclosed_v3_bodies())).map(|(v3, whole, cut)| if v3 { cut } else { whole })
+        }
+
+        fn build_disclosed(disclosed: &Disclosed, seed: u8) -> Receipt {
+            build_signed(&disclosed.body, seed)
+        }
+
+        fn changed_content(content: &[u8]) -> Vec<u8> {
+            let mut changed = content.to_vec();
+            if let Some(first) = changed.first_mut() {
+                *first ^= 1;
+            } else {
+                changed.push(1);
+            }
+            changed
+        }
+
+        fn changed_salt(salt: &[u8; SALT_LEN]) -> [u8; SALT_LEN] {
+            let mut changed = *salt;
+            changed[0] ^= 1;
+            changed
+        }
+
+        /// (#19 replace) For arbitrary valid receipts with real disclosures, disclosing a part
+        /// with changed content, a changed salt under the same kind and index, or a changed kind
+        /// fails rule 8.
+        #[test]
+        fn replace_content_salt_and_kind_fail_verification() {
+            property((any_disclosed_bodies(), gens::usize_range(0..=usize::MAX)), |_cx, (disclosed, at): (Disclosed, usize)| {
+                let receipt = build_disclosed(&disclosed, 13);
+                let parsed = Receipt::parse(&receipt.encode()).expect("valid disclosed receipt verifies");
+                let count = parsed.body.parts.len();
+                prop_assert!(count > 0);
+                let index = at % count;
+                let part = parsed.body.parts.get(index).expect("in range");
+                let secret = disclosed.secrets.get(index).expect("one secret per part");
+                prop_assert_eq!(
+                    parsed.check_disclosed(index, part.kind, &secret.salt, &secret.content),
+                    Ok(()),
+                    "the honest disclosure verifies"
+                );
+                let bad_content = changed_content(&secret.content);
+                prop_assert_ne!(bad_content, secret.content);
+                prop_assert_eq!(
+                    parsed.check_disclosed(index, part.kind, &secret.salt, &bad_content),
+                    Err(Error::CommitmentMismatch),
+                    "changed content"
+                );
+                let bad_salt = changed_salt(&secret.salt);
+                prop_assert_ne!(bad_salt, secret.salt);
+                prop_assert_eq!(
+                    parsed.check_disclosed(index, part.kind, &bad_salt, &secret.content),
+                    Err(Error::CommitmentMismatch),
+                    "changed salt"
+                );
+                let other_kind = if part.kind == PART_KIND_REQUEST_BODY { PART_KIND_RESPONSE_BODY } else { PART_KIND_REQUEST_BODY };
+                prop_assert_ne!(other_kind, part.kind);
+                prop_assert_eq!(
+                    parsed.check_disclosed(index, other_kind, &secret.salt, &secret.content),
+                    Err(Error::DisclosureKindMismatch),
+                    "changed kind"
+                );
+            })
+            .check();
+        }
+
+        /// (#19 reorder) Moving a disclosure to another index, swapping two parts' disclosures
+        /// in either direction, and disclosing an out-of-range index all fail rule 8.
+        #[test]
+        fn reorder_moved_and_swapped_disclosures_fail_verification() {
+            property(
+                (any_disclosed_bodies(), gens::usize_range(0..=usize::MAX), gens::usize_range(0..=usize::MAX)),
+                |_cx, (disclosed, at, bt): (Disclosed, usize, usize)| {
+                    let receipt = build_disclosed(&disclosed, 14);
+                    let parsed = Receipt::parse(&receipt.encode()).expect("valid disclosed receipt verifies");
+                    let count = parsed.body.parts.len();
+                    prop_assert!(count > 0);
+                    let first_part = parsed.body.parts.first().expect("non-empty");
+                    let first_secret = disclosed.secrets.first().expect("one secret per part");
+                    prop_assert_eq!(
+                        parsed.check_disclosed(count, first_part.kind, &first_secret.salt, &first_secret.content),
+                        Err(Error::DisclosureIndexOutOfRange(count)),
+                        "out-of-range index"
+                    );
+                    if count < 2 {
+                        return;
+                    }
+                    let i = at % count;
+                    let offset = bt % count.saturating_sub(1);
+                    let j = i.wrapping_add(offset).wrapping_add(1) % count;
+                    prop_assert_ne!(i, j);
+                    let part_i = parsed.body.parts.get(i).expect("in range");
+                    let part_j = parsed.body.parts.get(j).expect("in range");
+                    let secret_i = disclosed.secrets.get(i).expect("one secret per part");
+                    let secret_j = disclosed.secrets.get(j).expect("one secret per part");
+                    prop_assert_eq!(
+                        parsed.check_disclosed(j, part_j.kind, &secret_i.salt, &secret_i.content),
+                        Err(Error::CommitmentMismatch),
+                        "moving part {i}'s disclosure to index {j}"
+                    );
+                    prop_assert_eq!(
+                        parsed.check_disclosed(i, part_i.kind, &secret_j.salt, &secret_j.content),
+                        Err(Error::CommitmentMismatch),
+                        "moving part {j}'s disclosure to index {i}"
+                    );
+                },
+            )
+            .check();
+        }
+
+        /// (#19 reorder) Two parts with identical content and distinct salts still cannot have
+        /// their disclosures swapped or re-salted.
+        #[test]
+        fn swapping_disclosures_of_identical_content_parts_fails() {
+            property(
+                gens::tuple((salt32(), salt32(), gens::bytes().min_len(0).max_len(64))),
+                |_cx, (salt_a, mut salt_b, content): ([u8; SALT_LEN], [u8; SALT_LEN], Vec<u8>)| {
+                    if salt_b == salt_a {
+                        salt_b[0] ^= 1;
+                    }
+                    prop_assert_ne!(salt_a, salt_b);
+                    let secrets = vec![Secret { salt: salt_a, content: content.clone() }, Secret { salt: salt_b, content }];
+                    let parts = secrets
+                        .iter()
+                        .enumerate()
+                        .map(|(i, secret)| Part {
+                            kind: PART_KIND_MESSAGE,
+                            commitment: commitment(PART_KIND_MESSAGE, u64::try_from(i).unwrap_or(u64::MAX), &secret.salt, &secret.content),
+                        })
+                        .collect();
+                    let disclosed = Disclosed {
+                        body: Body {
+                            capture: Capture {
+                                method: "POST".into(),
+                                path: "/v1/messages".into(),
+                                status: 200,
+                                started_ns: 0,
+                                elapsed_ns: 0,
+                                flags: 0,
+                            },
+                            split: SPLIT_MESSAGES,
+                            parts,
+                            chain: Some(ChainFields { seq: 0, prev: [0u8; CHAIN_HASH_LEN], refused: 0 }),
+                        },
+                        secrets,
+                    };
+                    let receipt = build_disclosed(&disclosed, 15);
+                    let parsed = Receipt::parse(&receipt.encode()).expect("valid v3 receipt verifies");
+                    let first = disclosed.secrets.first().expect("part 0");
+                    let second = disclosed.secrets.get(1).expect("part 1");
+                    prop_assert_eq!(&first.content, &second.content);
+                    prop_assert_eq!(parsed.check_disclosed(0, PART_KIND_MESSAGE, &first.salt, &first.content), Ok(()));
+                    prop_assert_eq!(parsed.check_disclosed(1, PART_KIND_MESSAGE, &second.salt, &second.content), Ok(()));
+                    prop_assert_eq!(
+                        parsed.check_disclosed(0, PART_KIND_MESSAGE, &second.salt, &first.content),
+                        Err(Error::CommitmentMismatch),
+                        "swapped salt under identical content at index 0"
+                    );
+                    prop_assert_eq!(
+                        parsed.check_disclosed(1, PART_KIND_MESSAGE, &first.salt, &second.content),
+                        Err(Error::CommitmentMismatch),
+                        "swapped salt under identical content at index 1"
+                    );
+                },
+            )
+            .check();
+        }
+
+        /// (#19 hide) Omitting a disclosure leaves the receipt itself verifying, but a later
+        /// fabricated content or salt claim for the hidden index fails rule 8.
+        #[test]
+        fn hide_omitted_disclosure_parses_but_a_fabricated_claim_fails() {
+            property((disclosed_chained_bodies(), gens::usize_range(0..=usize::MAX)), |_cx, (disclosed, at): (Disclosed, usize)| {
+                let receipt = build_disclosed(&disclosed, 16);
+                let parsed = Receipt::parse(&receipt.encode()).expect("omitting every disclosure still parses");
+                prop_assert_eq!(&parsed, &receipt);
+                let count = parsed.body.parts.len();
+                prop_assert!(count > 0);
+                let hidden = at % count;
+                let hidden_part = parsed.body.parts.get(hidden).expect("in range");
+                let hidden_secret = disclosed.secrets.get(hidden).expect("one secret per part");
+                for (i, (part, secret)) in parsed.body.parts.iter().zip(disclosed.secrets.iter()).enumerate() {
+                    if i == hidden {
+                        continue;
+                    }
+                    prop_assert_eq!(parsed.check_disclosed(i, part.kind, &secret.salt, &secret.content), Ok(()));
+                }
+                let fake_salt = changed_salt(&hidden_secret.salt);
+                let fake_content = changed_content(&hidden_secret.content);
+                prop_assert_eq!(
+                    parsed.check_disclosed(hidden, hidden_part.kind, &fake_salt, &hidden_secret.content),
+                    Err(Error::CommitmentMismatch),
+                    "fabricated salt for hidden part"
+                );
+                prop_assert_eq!(
+                    parsed.check_disclosed(hidden, hidden_part.kind, &hidden_secret.salt, &fake_content),
+                    Err(Error::CommitmentMismatch),
+                    "fabricated content for hidden part"
+                );
+                prop_assert_eq!(
+                    parsed.check_disclosed(hidden, hidden_part.kind, &fake_salt, &fake_content),
+                    Err(Error::CommitmentMismatch),
+                    "fabricated salt and content for hidden part"
+                );
+            })
+            .check();
+        }
+
+        /// (#19 hide) A body edited after signing (part removed, replaced or reordered) under
+        /// the old envelope signature fails parse, for v2 whole-body and v3 cut receipts.
+        #[test]
+        fn hide_edited_body_with_reused_signature_fails_parse() {
+            property(disclosed_chained_bodies(), |_cx, disclosed: Disclosed| {
+                let receipt = build_disclosed(&disclosed, 17);
+                let original_bytes = receipt.body_bytes().to_vec();
+                let mut attempts: Vec<(&str, Body)> = Vec::new();
+                let mut removed = receipt.body.clone();
+                removed.parts.pop();
+                attempts.push(("removed", removed));
+                let mut replaced = receipt.body.clone();
+                if let Some(part) = replaced.parts.first_mut() {
+                    part.commitment[0] ^= 1;
+                }
+                attempts.push(("replaced", replaced));
+                if let Some(pos) = receipt.body.parts.len().checked_sub(2) {
+                    let mut reordered = receipt.body.clone();
+                    if let Some(next) = pos.checked_add(1) {
+                        reordered.parts.swap(pos, next);
+                    }
+                    attempts.push(("reordered", reordered));
+                }
+                for (what, body) in attempts {
+                    let edited_bytes = encode_body_unchecked(&body);
+                    if what == "reordered" && edited_bytes == original_bytes {
+                        continue;
+                    }
+                    prop_assert_ne!(edited_bytes, original_bytes, "{what} body bytes changed");
+                    let forged = envelope(receipt.version, &edited_bytes, &receipt.signer, &receipt.signature);
+                    prop_assert_eq!(Receipt::parse(&forged), Err(Error::BadSignature), "{what}");
+                }
+            })
+            .check();
+        }
+
+        /// (#19 hide) In a two-receipt chain, a redacted copy of the first receipt (body edited,
+        /// old signature) fails parse and breaks the chain link to the second.
+        #[test]
+        fn redacted_copy_breaks_chain_link() {
+            property(gens::tuple((disclosed_v2_bodies(), disclosed_v3_bodies())), |_cx, (v2, v3): (Disclosed, Disclosed)| {
+                for (first_disclosed, second_disclosed) in [(v2.clone(), v3.clone()), (v3, v2)] {
+                    let mut first_body = first_disclosed.body.clone();
+                    first_body.chain = Some(ChainFields { seq: 0, prev: [0u8; CHAIN_HASH_LEN], refused: 0 });
+                    let first = build_signed(&first_body, 18);
+                    let mut second_body = second_disclosed.body.clone();
+                    second_body.chain = Some(ChainFields { seq: 1, prev: first.chain_hash(), refused: 0 });
+                    let second = build_signed(&second_body, 18);
+                    prop_assert_eq!(Receipt::parse(&first.encode()), Ok(first.clone()));
+                    prop_assert_eq!(Receipt::parse(&second.encode()), Ok(second.clone()));
+                    prop_assert!(verify_chain(&[first.clone(), second.clone()]).is_valid());
+                    let mut edited_body = first.body.clone();
+                    edited_body.parts.pop();
+                    let edited_bytes = encode_body_unchecked(&edited_body);
+                    prop_assert_ne!(edited_bytes.as_slice(), first.body_bytes());
+                    let edited = Receipt {
+                        version: first.version,
+                        body: edited_body,
+                        signer: first.signer,
+                        signature: first.signature,
+                        body_bytes: edited_bytes,
+                    };
+                    prop_assert_eq!(Receipt::parse(&edited.encode()), Err(Error::BadSignature));
+                    let report = verify_chain(&[edited, second]);
+                    prop_assert!(!report.is_valid());
+                    prop_assert!(report.problems.contains(&ChainProblem::BrokenPrevLink { seq: 1 }), "{report:?}");
+                }
+            })
+            .check();
+        }
+
+        /// (#19 / #26) For arbitrary valid v1, v2 and v3 receipts (including non-empty chain
+        /// fields), flipping any single bit at any byte index makes parse fail.
+        #[test]
+        fn any_single_bit_change_fails_parse() {
+            property(
+                (gens::bool(), valid_bodies(), valid_v3_bodies(), gens::usize_range(0..=usize::MAX), gens::u8_range(0..=7)),
+                |_cx, (use_v3, mut whole, mut cut, at, bit): (bool, Body, Body, usize, u8)| {
+                    let body = if use_v3 { &mut cut } else { &mut whole };
+                    let pair = keypair(19);
+                    let receipt = Receipt::build(body, pubkey_array(&pair), |m| sig_array(&pair, m)).expect("valid body builds");
+                    let bytes = receipt.encode();
+                    prop_assert!(Receipt::parse(&bytes).is_ok());
+                    let index = at % bytes.len();
+                    let mut bad = bytes.clone();
+                    let mask = 1u8.wrapping_shl(u32::from(bit));
+                    prop_assert_ne!(mask, 0);
+                    bad[index] ^= mask;
+                    prop_assert!(Receipt::parse(&bad).is_err(), "flipping bit {bit} of byte {index} was accepted");
+                },
+            )
             .check();
         }
     }
