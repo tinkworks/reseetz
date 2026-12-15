@@ -420,7 +420,7 @@ async fn a_capture_holds_the_exchange_and_never_the_key() {
     let got = resp.into_body().collect().await.expect("body").to_bytes();
     assert_eq!(got, SSE_CHUNKS.concat().as_bytes());
 
-    let captures = store.snapshot();
+    let captures = store.take().captures;
     assert_eq!(captures.len(), 1);
     let c = &captures[0];
     assert_eq!((c.method.as_str(), c.path.as_str(), c.status), ("POST", "/v1/messages", 200));
@@ -452,7 +452,7 @@ async fn capture_timing_comes_from_the_injected_clock() {
     clock.advance(Duration::from_millis(2500));
     h.fake.release.notify_one();
     body.collect().await.expect("rest");
-    let c = store.snapshot().remove(0);
+    let c = store.take().captures.remove(0);
     assert_eq!(c.started, Duration::from_secs(1_700_000_000));
     assert_eq!(c.elapsed, Duration::from_millis(2500));
 }
@@ -463,7 +463,7 @@ async fn an_error_response_is_captured_with_its_status() {
     let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
     let req = http::Request::post("/v1/rate-limited").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
     agent(h.proxy, false, req).await.into_body().collect().await.expect("body");
-    let c = store.snapshot().remove(0);
+    let c = store.take().captures.remove(0);
     assert_eq!((c.status, c.path.as_str()), (429, "/v1/rate-limited"));
     assert_eq!(c.request_body, b"");
     assert!(c.response_body.starts_with(br#"{"type":"error""#));
