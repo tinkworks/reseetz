@@ -16,6 +16,6 @@ e5c5fdfbb6bbc0c29db1d1f8d2ce792232e79368658cb7f873e6c674a7406aea  release-plan-x
 42f52f10ef5cea33f67f2e6228ae37bce487c1eb624527e78d6c0d6701677475  repo-rules-x86_64-unknown-linux-musl-v0.2.0.tar.gz
 4684adf75d36a98a2f575eb9b340419bf3bb218525ab0ea78dda5dfbc03ac21d  repo-rules-aarch64-unknown-linux-musl-v0.2.0.tar.gz
 509ec6bc9a7fffb67f7fad8dfb7965f4f378cd33ac124999cf5755c87bfa57e9  repo-rules-aarch64-apple-darwin-v0.2.0.tar.gz
-f6451408ee26911f20f864b809b99f3819af7a2041cdd9e720a84daa2f92e74f  ci-setup-x86_64-unknown-linux-musl-v0.3.8.tar.gz
-b3d58707a5f46ae53374008dd9cdf4fa6530fce00200928ca723f76381ec9126  ci-setup-aarch64-unknown-linux-musl-v0.3.8.tar.gz
-30bc93c19f64342a3a2da457f84c8b5b5cb01a5c39fc94909839d1ccc8ce5e09  ci-setup-aarch64-apple-darwin-v0.3.8.tar.gz
+daac0c6d68a4926f28cea43aaf1a6c3250f43538998b4d9016b2a6d678afc5ab  ci-setup-x86_64-unknown-linux-musl-v0.3.9.tar.gz
+fa9de1fdec659e6665991adbbb8d75f9dcee2bf969f7c053724a55060b7b9225  ci-setup-aarch64-unknown-linux-musl-v0.3.9.tar.gz
+d3b2ca5a6bb4f261983a006d3fd3d432f9b61ed42c0fae0f3986c4322cb77458  ci-setup-aarch64-apple-darwin-v0.3.9.tar.gz
