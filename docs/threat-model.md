@@ -27,8 +27,35 @@ line marked "not yet" is a requirement on the work that issue tracks, not a prop
    when one is required: each is a failure.
 5. **A gap from a full store is not silent.** An exchange the proxy handled but the store refused is
    counted where the next reader of the captures sees it. Two kinds of gap are not counted today: an
-   exchange whose upstream never answers (the proxy returns 502 and records nothing), and, once #46
-   lands, a capture its writer refuses because the format cannot encode it. #50 is asked to count both.
+   exchange whose upstream never answers although the agent sent its request whole (the proxy
+   returns 502 and records nothing), and, once #46 lands, a capture its writer refuses because the
+   format cannot encode it. #50 is asked to count both.
+
+### What is and is not captured when an exchange is cut
+
+The capture copies each body as it passes, up to `MAX_BODY_BYTES` per body, and stores each exchange
+at most once. Every capture goes to the store by the same path (`ExchangeShared::store` in
+`capture.rs`), whole or cut; there is no redaction or encryption step in the proxy today, so none is
+skipped for a cut one.
+
+| Exchange | Captured | Tests (`tests/proxy.rs`) |
+|---|---|---|
+| Whole request, whole response | Both bodies, the status, `truncated` unset | `a_complete_exchange_is_captured_unchanged` |
+| A body past `MAX_BODY_BYTES` | Its first `MAX_BODY_BYTES` bytes, `truncated` set | `a_response_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit`, `a_request_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit` |
+| Response cut or short | The response bytes that passed, `truncated` set | `a_response_cut_mid_stream_is_flagged_and_keeps_what_passed`, `a_response_shorter_than_its_content_length_is_flagged` |
+| Request cut, the provider answers before it ends | The request bytes received by the time the response ended, the whole response, `truncated` set | `a_request_cut_mid_body_is_flagged` |
+| Request cut (the agent stops sending or hangs up), no answer | The request bytes received, no response body, status `NO_RESPONSE` (0), `truncated` set | `a_cut_request_the_provider_never_answers_is_captured_with_its_prefix` |
+| Whole request, no answer (upstream unreachable or the request failed) | Nothing: no provider said anything and the agent did nothing a capture could show | `an_unanswered_exchange_is_not_captured` |
+
+Not captured in any case: headers, the query string, request bytes that arrive after the response
+ended (the capture is already stored), and an exchange still waiting: a provider that never answers
+an agent that keeps its connection open holds the exchange as long as it did before #58, with no
+timeout added and nothing stored. A capture with status `NO_RESPONSE` cannot be written as a v1
+receipt (status `100..=599`, docs/receipt.md), so once a writer exists it refuses it like any other
+capture the format cannot encode (#46, #50). The unit tests in `capture.rs` check that whichever side
+finishes first, a cut exchange is stored once
+(`a_cut_request_never_answered_is_stored_once_whichever_side_finishes_first`,
+`an_answer_before_the_request_ends_keeps_its_prefix_and_a_later_cut_stores_nothing_more`).
 
 ## Assets and trust
 
@@ -93,8 +120,9 @@ signer's claim until a notary attests it.
 so later exchanges are refused.
 
 **Claimed.** A refusal by a full store is counted, so it is not silent inside the proxy. An exchange
-whose upstream never answers, and (with #46) a capture the writer refuses, are not counted today; #50
-is asked to count them. Across receipts, nothing stops a dropped receipt today.
+whose upstream never answers a request the agent sent whole, and (with #46) a capture the writer
+refuses, are not counted today; #50 is asked to count them. A cut request that got no answer is
+captured (#58). Across receipts, nothing stops a dropped receipt today.
 
 **Stopped by.**
 
@@ -115,8 +143,10 @@ is asked to count them. Across receipts, nothing stops a dropped receipt today.
   bit 0. Tested: #46's `truncated-exchange.hex` example covers the encoding of the flag, and
   `tests/proxy.rs` the proxy setting it: a response past the capture limit, a request past it, a
   response cut mid-stream, a response shorter than its `content-length` and a request cut mid-body
-  are flagged, and a body exactly at the limit is not (#55). The request-cut test has the provider
-  answer early; a cut request the provider never answers is an unanswered exchange (below).
+  are flagged, and a body exactly at the limit is not (#55). A request cut before an early answer
+  keeps the prefix received, and a cut request the provider never answers is captured with its
+  prefix and status `NO_RESPONSE` (#58; see
+  [What is and is not captured](#what-is-and-is-not-captured-when-an-exchange-is-cut)).
 - Not stopped even after #50: a user who starts a new chain, uses a second key, or sends requests
   without reseetz. See [What is not shown](#what-a-receipt-and-a-proof-do-not-show). A notary that
   keeps its own log per key (#15) could narrow this for proven exchanges; that is a design option, not
@@ -239,11 +269,13 @@ the key crosses a network only under TLS: see the first item below. A cut exchan
   `an_absolute_form_uri_to_another_host_still_goes_to_the_upstream`,
   `a_host_header_naming_another_host_is_ignored`, `a_double_slash_path_is_a_path_not_a_host`,
   `an_at_sign_in_the_path_is_a_path_not_userinfo`.
-- Dropping and delaying: an unanswered exchange is not captured, since no provider said anything
-  (`an_unanswered_exchange_is_not_captured`,
+- Dropping and delaying: an unanswered exchange whose request came whole is not captured, since no
+  provider said anything (`an_unanswered_exchange_is_not_captured`,
   `a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout`). It is also not counted, so it
   leaves no gap a reader can see; #50 is asked to count it. A body cut mid-stream is captured with
-  `truncated` set (`a_response_cut_mid_stream_is_flagged_and_keeps_what_passed`, #55).
+  `truncated` set (`a_response_cut_mid_stream_is_flagged_and_keeps_what_passed`, #55), and so is a
+  cut request that got no answer, with status `NO_RESPONSE`
+  (`a_cut_request_the_provider_never_answers_is_captured_with_its_prefix`, #58).
 - Injected bytes: TLS record authentication, and under MPC-TLS the notary's share of the keys.
 - TLS 1.2: TLSNotary proves only TLS 1.2 sessions today, and api.anthropic.com accepts both 1.2 and
   1.3 (probe in #41). Forcing 1.2 for a proven session is a downgrade, recorded as a cost; #42 tracks

@@ -11,7 +11,9 @@
 //! The proxy is the TLS client to the provider, so the upstream connection stays in reseetz's
 //! hands. Capture (#2, [`crate::capture`]) and signing (#4) hook in at [`forward`]: when the
 //! upstream was given a [`Capturer`] with [`Upstream::with_capture`], both bodies are copied as
-//! they stream through, and the copy is stored when the response ends.
+//! they stream through, and the copy is stored when the response ends. A request the agent cut
+//! short that got no response is stored with the prefix received, once both the upstream request
+//! has failed and the request body has (see [`crate::capture`]); nothing waits or is spawned for it.
 //!
 //! The API key travels in `x-api-key` or `Authorization`. The proxy forwards it and never logs a
 //! header or stores one in a capture; it marks both values sensitive, so `Debug` output redacts

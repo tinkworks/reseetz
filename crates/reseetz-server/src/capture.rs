@@ -8,9 +8,16 @@
 //!
 //! Capture is a tee: bodies reach the agent and the provider frame by frame, unchanged and
 //! unbuffered, and a copy is kept on the side. The capture is stored when the response body ends
-//! or is dropped (the agent hung up), with timing read from the injected [`SharedClock`]. An
-//! exchange the upstream never answered is not captured: no provider said anything. The store is
-//! bounded ([`Limits`]) and is emptied by [`CaptureStore::take`].
+//! or is dropped (the agent hung up), with timing read from the injected [`SharedClock`]. The
+//! request copy is kept as it arrives, so a provider that answers before the request ends leaves
+//! a capture holding the prefix received by then.
+//!
+//! An exchange the upstream never answered is captured only when the agent cut its request
+//! short (the request body failed: the agent stopped sending, or hung up, before the length it
+//! promised): the capture holds the prefix received, status [`NO_RESPONSE`] and no response body,
+//! and is flagged truncated. One the agent sent whole is not captured: no provider said anything,
+//! and the agent did nothing a capture could show. Every exchange is stored at most once. The
+//! store is bounded ([`Limits`]) and is emptied by [`CaptureStore::take`].
 
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
@@ -25,6 +32,10 @@ use std::time::{Duration, Instant};
 /// rather than growing without bound; the bytes still pass through to their destination.
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 
+/// [`Capture::status`] of an exchange no response came for: the agent cut its request short and
+/// the upstream request failed. Not an HTTP status, so a receipt writer cannot mistake it for one.
+pub const NO_RESPONSE: u16 = 0;
+
 /// One request and the response it got.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capture {
@@ -34,13 +45,14 @@ pub struct Capture {
     pub path: String,
     pub request_body: Vec<u8>,
     pub response_body: Vec<u8>,
+    /// The upstream response status, or [`NO_RESPONSE`] when none came.
     pub status: u16,
     /// When the request arrived: wall time since the Unix epoch, from the injected clock.
     pub started: Duration,
     /// From the request's arrival to the end of the response body, on the clock's monotonic time.
     pub elapsed: Duration,
     /// `false` when both bodies are here in full; `true` when one hit [`MAX_BODY_BYTES`] or ended
-    /// early (a hang-up, a body error).
+    /// early (a hang-up, a body error), or when no response came ([`NO_RESPONSE`]).
     pub truncated: bool,
 }
 
@@ -264,12 +276,15 @@ impl Capturer {
     /// Starts an exchange: reads the clock now and keeps only the method and path.
     pub(crate) fn begin(&self, method: &http::Method, uri: &http::Uri) -> Exchange {
         Exchange {
-            capturer: self.clone(),
-            method: method.as_str().to_string(),
-            path: uri.path().to_string(),
-            started: self.clock.unix(),
-            started_at: self.clock.now(),
-            request: Arc::new(Mutex::new(Copy::default())),
+            shared: Arc::new(ExchangeShared {
+                capturer: self.clone(),
+                method: method.as_str().to_string(),
+                path: uri.path().to_string(),
+                started: self.clock.unix(),
+                started_at: self.clock.now(),
+                progress: Mutex::default(),
+            }),
+            answered: false,
         }
     }
 }
@@ -292,71 +307,164 @@ impl Copy {
     }
 }
 
-/// An exchange in progress.
+/// An exchange in progress. Dropped without [`Exchange::response_body`], it was never answered.
 pub(crate) struct Exchange {
+    shared: Arc<ExchangeShared>,
+    answered: bool,
+}
+
+/// What the request side, the response side and [`forward`](crate::proxy::forward) share.
+struct ExchangeShared {
     capturer: Capturer,
     method: String,
     path: String,
     started: Duration,
     started_at: Instant,
-    request: Arc<Mutex<Copy>>,
+    progress: Mutex<Progress>,
+}
+
+/// How far the exchange has got. Whoever completes it stores the one capture, under this lock.
+#[derive(Default)]
+struct Progress {
+    /// The request body received so far, added frame by frame so an answer that comes before the
+    /// request ends still finds its prefix.
+    request: Copy,
+    /// The request body ended with an error: the agent stopped sending before the end.
+    request_cut: bool,
+    /// No response came: the upstream request failed, or `forward` was dropped before one did.
+    unanswered: bool,
+    /// The capture was handed to the store (stored or refused). Nothing is added or stored after.
+    stored: bool,
 }
 
 impl Exchange {
     /// Tees the request body into the capture.
     pub(crate) fn request_body<B: Body>(&self, body: B) -> Tee<B> {
-        Tee { inner: body, copy: Copy::default(), sink: Sink::Request(self.request.clone()), done: false }
+        Tee { inner: body, copy: Copy::default(), sink: Sink::Request(self.shared.clone()), done: false }
     }
 
     /// Tees the response body; the capture is stored when it ends or is dropped.
-    pub(crate) fn response_body<B: Body>(self, status: u16, body: B) -> Tee<B> {
+    pub(crate) fn response_body<B: Body>(mut self, status: u16, body: B) -> Tee<B> {
+        self.answered = true;
         Tee { inner: body, copy: Copy::default(), sink: Sink::Response(Box::new((self, status))), done: false }
     }
 }
 
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        if !self.answered {
+            self.shared.unanswered();
+        }
+    }
+}
+
+impl ExchangeShared {
+    /// Request bytes as they pass, up to [`MAX_BODY_BYTES`]; none once the capture is stored.
+    fn add_request(&self, data: &[u8]) {
+        let mut p = lock(&self.progress);
+        if !p.stored {
+            p.request.add(data);
+        }
+    }
+
+    /// The request body ended: cleanly, or (`cut`) with an error. A cut request that already
+    /// went unanswered is stored now.
+    fn request_finished(&self, ended: bool, cut: bool) {
+        let request = {
+            let mut p = lock(&self.progress);
+            p.request.ended = ended;
+            p.request_cut |= cut;
+            if !(p.request_cut && p.unanswered) || std::mem::replace(&mut p.stored, true) {
+                return;
+            }
+            std::mem::take(&mut p.request)
+        };
+        self.store(None, request, Copy::default());
+    }
+
+    /// No response will come. A cut request is stored now, or when its body finishes failing.
+    /// An unanswered request the agent sent whole is not captured: no provider said anything.
+    fn unanswered(&self) {
+        let request = {
+            let mut p = lock(&self.progress);
+            p.unanswered = true;
+            if !p.request_cut || std::mem::replace(&mut p.stored, true) {
+                return;
+            }
+            std::mem::take(&mut p.request)
+        };
+        self.store(None, request, Copy::default());
+    }
+
+    /// The response body ended or was dropped: stores it with the request received so far.
+    fn answered(&self, status: u16, response: Copy) {
+        let request = {
+            let mut p = lock(&self.progress);
+            if std::mem::replace(&mut p.stored, true) {
+                return;
+            }
+            std::mem::take(&mut p.request)
+        };
+        self.store(Some(status), request, response);
+    }
+
+    /// The one way a capture reaches the store. `status` is `None` when no response came.
+    fn store(&self, status: Option<u16>, request: Copy, response: Copy) {
+        let capture = Capture {
+            method: self.method.clone(),
+            path: self.path.clone(),
+            truncated: status.is_none() || !(request.ended && response.ended) || request.overflowed || response.overflowed,
+            request_body: request.bytes,
+            response_body: response.bytes,
+            status: status.unwrap_or(NO_RESPONSE),
+            started: self.started,
+            elapsed: self.capturer.clock.now().saturating_duration_since(self.started_at),
+        };
+        let (truncated, status) = (capture.truncated, capture.status);
+        if self.capturer.store.push(capture) {
+            // Method and path only: no header, body or query.
+            tracing::debug!(method = %self.method, path = %self.path, status, truncated, "exchange captured");
+        } else {
+            // The store counted and logged it; this only marks the exchange.
+            tracing::debug!(status, "exchange not captured: store refusing");
+        }
+    }
+}
+
 enum Sink {
-    Request(Arc<Mutex<Copy>>),
+    Request(Arc<ExchangeShared>),
     Response(Box<(Exchange, u16)>),
 }
 
 /// A body that passes every frame through untouched and keeps a copy.
 pub(crate) struct Tee<B: Body> {
     inner: B,
+    /// The response copy. The request copy lives in the exchange, so the response side sees it.
     copy: Copy,
     sink: Sink,
     done: bool,
 }
 
 impl<B: Body> Tee<B> {
-    fn finish(&mut self, ended: bool) {
+    fn add(&mut self, data: &[u8]) {
+        match &self.sink {
+            Sink::Request(shared) => shared.add_request(data),
+            Sink::Response(_) => self.copy.add(data),
+        }
+    }
+
+    /// The body ended (`ended`), failed (`failed`), or was dropped before either.
+    fn finish(&mut self, ended: bool, failed: bool) {
         if std::mem::replace(&mut self.done, true) {
             return;
         }
-        self.copy.ended = ended;
-        let copy = std::mem::take(&mut self.copy);
         match &self.sink {
-            Sink::Request(shared) => *lock(shared) = copy,
+            Sink::Request(shared) => shared.request_finished(ended, failed),
             Sink::Response(boxed) => {
                 let (ex, status) = &**boxed;
-                let request = std::mem::take(&mut *lock(&ex.request));
-                let capture = Capture {
-                    method: ex.method.clone(),
-                    path: ex.path.clone(),
-                    truncated: !(request.ended && copy.ended) || request.overflowed || copy.overflowed,
-                    request_body: request.bytes,
-                    response_body: copy.bytes,
-                    status: *status,
-                    started: ex.started,
-                    elapsed: ex.capturer.clock.now().saturating_duration_since(ex.started_at),
-                };
-                let truncated = capture.truncated;
-                if ex.capturer.store.push(capture) {
-                    // Method and path only: no header, body or query.
-                    tracing::debug!(method = %ex.method, path = %ex.path, status = *status, truncated, "exchange captured");
-                } else {
-                    // The store counted and logged it; this only marks the exchange.
-                    tracing::debug!(status = *status, "exchange not captured: store refusing");
-                }
+                let mut copy = std::mem::take(&mut self.copy);
+                copy.ended = ended;
+                ex.shared.answered(*status, copy);
             }
         }
     }
@@ -372,15 +480,15 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Tee<B> {
         match &polled {
             Poll::Ready(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
-                    this.copy.add(data);
+                    this.add(data);
                 }
             }
-            Poll::Ready(Some(Err(_))) => this.finish(false),
-            Poll::Ready(None) => this.finish(true),
+            Poll::Ready(Some(Err(_))) => this.finish(false, true),
+            Poll::Ready(None) => this.finish(true, false),
             Poll::Pending => {}
         }
         if this.inner.is_end_stream() {
-            this.finish(true);
+            this.finish(true, false);
         }
         polled
     }
@@ -397,7 +505,7 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Tee<B> {
 impl<B: Body> Drop for Tee<B> {
     fn drop(&mut self) {
         // A body hyper never polled to its end (an empty one) still counts as complete.
-        self.finish(self.inner.is_end_stream());
+        self.finish(self.inner.is_end_stream(), false);
     }
 }
 
@@ -617,6 +725,119 @@ mod tests {
         let held = &t.captures[0];
         assert_eq!(held.request_body.capacity(), held.request_body.len());
         assert_eq!(held.response_body.capacity(), held.response_body.len());
+    }
+
+    /// A body of `chunks`, then an error when `fail` is set (the agent stopped sending).
+    fn body(chunks: &[&[u8]], fail: bool) -> impl Body<Data = Bytes, Error = std::io::Error> + Unpin + use<> {
+        let mut frames: Vec<Result<Frame<Bytes>, std::io::Error>> =
+            chunks.iter().map(|c| Ok(Frame::data(Bytes::copy_from_slice(c)))).collect();
+        if fail {
+            frames.push(Err(std::io::Error::other("agent stopped sending")));
+        }
+        http_body_util::StreamBody::new(futures_util::stream::iter(frames))
+    }
+
+    /// Polls `body` to its end or first error.
+    fn drain<B: Body<Data = Bytes> + Unpin>(body: &mut B) {
+        use futures_util::FutureExt;
+        use http_body_util::BodyExt;
+        while let Some(frame) = body.frame().now_or_never().expect("ready") {
+            if frame.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn exchange() -> (CaptureStore, Exchange) {
+        let store = CaptureStore::default();
+        let capturer = Capturer::new(store.clone(), Arc::new(reseetz_core::clock::Fake::default()));
+        let ex = capturer.begin(&http::Method::POST, &"/v1/messages?key=x".parse().expect("uri"));
+        (store, ex)
+    }
+
+    #[test]
+    fn a_cut_request_never_answered_is_stored_once_whichever_side_finishes_first() {
+        for request_first in [true, false] {
+            let (store, ex) = exchange();
+            let mut request = ex.request_body(body(&[b"ab", b"cd"], true));
+            if request_first {
+                drain(&mut request);
+                drop(ex);
+            } else {
+                drop(ex);
+                drain(&mut request);
+            }
+            drop(request);
+            let t = store.take();
+            assert_eq!(t.captures.len(), 1, "request first: {request_first}");
+            let c = &t.captures[0];
+            assert_eq!((c.request_body.as_slice(), c.status, c.truncated), (&b"abcd"[..], NO_RESPONSE, true));
+            assert_eq!((c.path.as_str(), c.response_body.len()), ("/v1/messages", 0));
+        }
+    }
+
+    #[test]
+    fn an_unanswered_request_the_agent_sent_whole_or_was_never_read_is_not_stored() {
+        for (fail, poll) in [(false, true), (false, false)] {
+            let (store, ex) = exchange();
+            let mut request = ex.request_body(body(&[b"ab"], fail));
+            if poll {
+                drain(&mut request);
+            }
+            drop(ex);
+            drop(request);
+            assert!(store.is_empty(), "fail {fail}, poll {poll}");
+        }
+    }
+
+    #[test]
+    fn an_answer_before_the_request_ends_keeps_its_prefix_and_a_later_cut_stores_nothing_more() {
+        let (store, ex) = exchange();
+        let mut request = ex.request_body(body(&[b"ab", b"cd"], true));
+        {
+            use futures_util::FutureExt;
+            use http_body_util::BodyExt;
+            let first = request.frame().now_or_never().expect("ready").expect("frame").expect("ok");
+            assert_eq!(first.into_data().expect("data"), &b"ab"[..]);
+        }
+        let mut response = ex.response_body(200, body(&[b"early"], false));
+        drain(&mut response);
+        drop(response);
+        // The rest of the request arrives and then breaks, after the capture was stored.
+        drain(&mut request);
+        drop(request);
+        let t = store.take();
+        assert_eq!(t.captures.len(), 1, "stored once");
+        let c = &t.captures[0];
+        assert_eq!((c.request_body.as_slice(), c.response_body.as_slice()), (&b"ab"[..], &b"early"[..]));
+        assert_eq!((c.status, c.truncated), (200, true));
+    }
+
+    #[test]
+    fn a_whole_exchange_is_stored_once_and_not_flagged() {
+        let (store, ex) = exchange();
+        let mut request = ex.request_body(body(&[b"ab", b"cd"], false));
+        drain(&mut request);
+        drop(request);
+        let mut response = ex.response_body(200, body(&[b"ok"], false));
+        drain(&mut response);
+        drop(response);
+        let t = store.take();
+        assert_eq!(t.captures.len(), 1);
+        let c = &t.captures[0];
+        assert_eq!((c.request_body.as_slice(), c.response_body.as_slice(), c.truncated), (&b"abcd"[..], &b"ok"[..], false));
+    }
+
+    #[test]
+    fn a_cut_request_keeps_at_most_the_body_cap() {
+        let (store, ex) = exchange();
+        let big = vec![7u8; MAX_BODY_BYTES + 1];
+        let mut request = ex.request_body(body(&[&big], true));
+        drain(&mut request);
+        drop(ex);
+        drop(request);
+        let c = store.take().captures.remove(0);
+        assert_eq!((c.request_body.len(), c.truncated), (MAX_BODY_BYTES, true));
     }
 
     #[test]

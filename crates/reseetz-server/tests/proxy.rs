@@ -63,7 +63,7 @@ struct Fake {
 const EARLY_PREFIX_LEN: usize = 200;
 
 /// The first `n` bytes of `body` (fewer if it ends or fails first).
-async fn read_prefix(mut body: Body, n: usize) -> Bytes {
+async fn read_prefix(body: &mut Body, n: usize) -> Bytes {
     let mut got = Vec::new();
     while got.len() < n {
         match body.frame().await {
@@ -116,12 +116,22 @@ fn held_then(release: Arc<Notify>, end: Option<std::io::Error>) -> Response {
 }
 
 async fn fake_provider(State(fake): State<Fake>, req: Request) -> Response {
-    let (parts, body) = req.into_parts();
-    // `/v1/early` answers once it has a prefix of the request, while the rest is still coming.
-    let body = if parts.uri.path() == "/v1/early" {
-        read_prefix(body, EARLY_PREFIX_LEN).await
-    } else {
-        body.collect().await.expect("request body").to_bytes()
+    let (parts, mut request) = req.into_parts();
+    let body = match parts.uri.path() {
+        // `/v1/early` answers once it has a prefix of the request, while the rest is still coming.
+        // It keeps the request open until released, so its answer ends before the request does.
+        "/v1/early" => {
+            let prefix = read_prefix(&mut request, EARLY_PREFIX_LEN).await;
+            let release = fake.release.clone();
+            tokio::spawn(async move {
+                let _open = request;
+                release.notified().await;
+            });
+            prefix
+        }
+        // `/v1/silent` reads what it can, to the end or a break, and never answers.
+        "/v1/silent" => read_prefix(&mut request, usize::MAX).await,
+        _ => request.collect().await.expect("request body").to_bytes(),
     };
     let authority =
         parts.uri.authority().map(ToString::to_string).or_else(|| parts.headers.get("host").map(|h| h.to_str().expect("host").to_string()));
@@ -134,6 +144,9 @@ async fn fake_provider(State(fake): State<Fake>, req: Request) -> Response {
         headers: parts.headers,
         body,
     });
+    if path_and_query == "/v1/silent" {
+        std::future::pending::<()>().await;
+    }
     let mut resp = match path_and_query.as_str() {
         "/v1/rate-limited" => {
             let mut r = Response::new(Body::from(r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}"#));
@@ -392,9 +405,32 @@ async fn unreachable_upstream_is_a_bad_gateway_in_the_anthropic_error_shape() {
 /// Sends `head` raw over HTTP/1.1 to the proxy, so a request line `hyper`'s client would not
 /// build (absolute-form, `//host`) reaches it as written. Returns the response.
 async fn raw(proxy: SocketAddr, head: &str) -> String {
+    raw_bytes(proxy, head.as_bytes(), Agent::ReadToClose).await
+}
+
+/// What a raw agent does once it has sent its bytes.
+#[derive(Clone, Copy)]
+enum Agent {
+    /// Reads the response until the proxy closes the connection.
+    ReadToClose,
+    /// Half-closes (sends nothing more), then reads until the proxy closes.
+    StopSending,
+    /// Keeps sending open and reads until the response ends with these bytes.
+    ReadUntil(&'static [u8]),
+    /// Closes the connection at once and reads nothing.
+    HangUp,
+}
+
+/// Sends `bytes` raw over HTTP/1.1 to the proxy, then does what `then` says. Returns the response.
+async fn raw_bytes(proxy: SocketAddr, bytes: &[u8], then: Agent) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut s = TcpStream::connect(proxy).await.expect("connect");
-    s.write_all(head.as_bytes()).await.expect("write");
+    s.write_all(bytes).await.expect("write");
+    match then {
+        Agent::StopSending => s.shutdown().await.expect("half-close"),
+        Agent::HangUp => return String::new(),
+        Agent::ReadToClose | Agent::ReadUntil(_) => {}
+    }
     let mut out = Vec::new();
     let mut buf = [0u8; 4096];
     // `connection: close` ends the response; the cap only guards a hang.
@@ -403,6 +439,11 @@ async fn raw(proxy: SocketAddr, head: &str) -> String {
             match s.read(&mut buf).await {
                 Ok(0) | Err(_) => break,
                 Ok(n) => out.extend_from_slice(&buf[..n]),
+            }
+            if let Agent::ReadUntil(end) = then
+                && out.ends_with(end)
+            {
+                break;
             }
         }
     })
@@ -747,16 +788,71 @@ async fn a_request_cut_mid_body_is_flagged() {
     let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
     // The agent promises 1000 bytes, sends the prefix the provider reads, and goes quiet: the
     // provider answers early, and the rest of the request never arrives.
-    let prefix: Vec<u8> = (0..EARLY_PREFIX_LEN).map(|i| b'a' + u8::try_from(i % 26).expect("below 26")).collect();
+    let prefix = letters(EARLY_PREFIX_LEN);
     let mut head =
         format!("POST /v1/early HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n")
             .into_bytes();
     head.extend_from_slice(&prefix);
-    let resp = raw(h.proxy, &String::from_utf8(head).expect("ascii")).await;
+    // The agent keeps its side open: the request is still arriving when the answer ends.
+    let resp = raw_bytes(h.proxy, &head, Agent::ReadUntil(b"early")).await;
     assert!(resp.starts_with("HTTP/1.1 200") && resp.ends_with("early"), "{resp}");
     let c = only_capture(&store).await;
     assert!(c.truncated, "a request cut mid-body was not flagged");
     assert_eq!(c.response_body, b"early");
+    // The answer came while the request was still arriving: the capture keeps what had passed (#58).
+    assert!(c.request_body == prefix, "the capture lost the request prefix: {:?}", String::from_utf8_lossy(&c.request_body));
     // What the agent sent before the cut reached the provider unchanged.
     assert_eq!(h.fake.seen.lock().expect("lock")[0].body, Bytes::from(prefix));
+    h.fake.release.notify_one();
+}
+
+/// `n` bytes of `a..z` repeated: a request prefix whose every byte is checked.
+fn letters(n: usize) -> Vec<u8> {
+    (0..n).map(|i| b'a' + u8::try_from(i % 26).expect("below 26")).collect()
+}
+
+#[tokio::test]
+async fn a_cut_request_the_provider_never_answers_is_captured_with_its_prefix() {
+    // The agent promises 1000 bytes, sends 200 and stops sending (it still reads, and gets a 502)
+    // or hangs up; the provider waits for the rest and never answers.
+    for then in [Agent::StopSending, Agent::HangUp] {
+        unanswered_cut_request(then).await;
+    }
+}
+
+async fn unanswered_cut_request(then: Agent) {
+    let (store, capturer) = capturing(&FakeClock::default());
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    let prefix = letters(EARLY_PREFIX_LEN);
+    let mut req =
+        format!("POST /v1/silent HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n")
+            .into_bytes();
+    req.extend_from_slice(&prefix);
+    let resp = raw_bytes(h.proxy, &req, then).await;
+    if matches!(then, Agent::StopSending) {
+        assert!(resp.starts_with("HTTP/1.1 502"), "{resp}");
+    }
+    let c = only_capture(&store).await;
+    assert!(c.truncated, "an unanswered cut request was not flagged");
+    assert_eq!((c.method.as_str(), c.path.as_str()), ("POST", "/v1/silent"));
+    assert!(c.request_body == prefix, "not exactly the prefix received: {:?}", String::from_utf8_lossy(&c.request_body));
+    assert_eq!((c.status, c.response_body.as_slice()), (0, &b""[..]), "no provider said anything");
+    assert!(!String::from_utf8_lossy(format!("{c:?}").as_bytes()).contains(API_KEY));
+}
+
+#[tokio::test]
+async fn a_complete_exchange_is_captured_unchanged() {
+    for h2_agent in [false, true] {
+        let (store, capturer) = capturing(&FakeClock::default());
+        let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+        h.fake.release.notify_one();
+        let resp = agent(h.proxy, h2_agent, messages_request(h.proxy, h2_agent)).await;
+        let got = resp.into_body().collect().await.expect("body").to_bytes();
+        assert_eq!(got, SSE_CHUNKS.concat().as_bytes());
+        let c = only_capture(&store).await;
+        assert_eq!((c.method.as_str(), c.path.as_str(), c.status), ("POST", "/v1/messages", 200));
+        assert_eq!(c.request_body, REQUEST_BODY.as_bytes(), "h2 agent: {h2_agent}");
+        assert_eq!(c.response_body, SSE_CHUNKS.concat().as_bytes(), "h2 agent: {h2_agent}");
+        assert!(!c.truncated, "a whole exchange was flagged (h2 agent: {h2_agent})");
+    }
 }
