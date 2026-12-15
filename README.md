@@ -41,7 +41,7 @@ crates will be added next to them.
 | `crates/reseetz-core` | Clock, id generators, retry, rate limiter and other small building blocks. |
 | `crates/reseetz-tokens` | HS256 tokens on `ring`. |
 | `crates/reseetz-attest` | Ed25519 signed attestations and a signer allowlist ([docs/attest.md](docs/attest.md)). |
-| `crates/reseetz-tls` | rustls configs on the `ring` provider. |
+| `crates/reseetz-tls` | rustls configs on the `ring` provider; the user signing key ([docs/signing-key.md](docs/signing-key.md)). |
 | `crates/reseetz-server` | axum app and serve loop. |
 | `crates/reseetz-db` | Postgres and Valkey backends. |
 | `crates/reseetz-jobs` | Background jobs. |
@@ -60,6 +60,7 @@ crates will be added next to them.
 | `reseetz get`, `reseetz ws`, `reseetz loadgen` | HTTP and WebSocket clients, load generator |
 | `reseetz call`, `reseetz mcp` | the capability table from the command line, or as an MCP server |
 | `reseetz token`, `reseetz cert`, `reseetz env` | tokens, self-signed certificates, `.env` presets |
+| `reseetz key` | the signing key: create it, show its public key |
 | `reseetz migrate`, `reseetz jobs`, `reseetz admin` | schema migrations, background jobs, server inspection |
 | `reseetz devup`, `reseetz scaffold`, `reseetz inspect` | local stack, code generator, event-bus demo |
 

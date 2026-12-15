@@ -11,3 +11,8 @@ pub(super) fn mode(_path: &Path) -> Result<u32, Error> {
 pub(super) fn set_mode(_path: &Path, _mode: u32) -> Result<(), Error> {
     Err(Error::Unavailable("restricting key file permissions"))
 }
+
+/// Nothing is written: a key file that can't be restricted must not be created.
+pub(super) fn create_new(_path: &Path, _bytes: &[u8], _mode: u32) -> Result<(), Error> {
+    Err(Error::Unavailable("creating a private key file"))
+}

@@ -32,6 +32,13 @@ pub fn restrict(path: &Path) -> Result<(), Error> {
     sys::set_mode(path, KEY_MODE)
 }
 
+/// Writes `bytes` to a new file only its owner can read, with that mode from the first byte
+/// (no window where the file is wider). An existing file is never replaced: the error's
+/// [`std::io::ErrorKind`] is `AlreadyExists`.
+pub fn create_new(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    sys::create_new(path, bytes, KEY_MODE)
+}
+
 /// The file's permission bits when group or others can access it, `None` when only the owner can.
 pub fn exposed(path: &Path) -> Result<Option<u32>, Error> {
     let mode = sys::mode(path)? & 0o777;
@@ -69,11 +76,25 @@ mod tests {
         assert!(matches!(missing, Error::Io { .. }), "{missing}");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn create_new_writes_owner_only_and_never_replaces() {
+        let dir = reseetz_testkit::Scratch::new("tls-keyfile-new");
+        let key = dir.join("key.pk8");
+        create_new(&key, b"first").expect("create");
+        assert_eq!(exposed(&key).expect("mode"), None);
+        assert_eq!(sys::mode(&key).expect("mode") & 0o777, KEY_MODE);
+        let again = create_new(&key, b"second").expect_err("exists");
+        assert!(matches!(&again, Error::Io { source, .. } if source.kind() == std::io::ErrorKind::AlreadyExists), "{again}");
+        assert_eq!(std::fs::read(&key).expect("read"), b"first");
+    }
+
     #[cfg(not(unix))]
     #[test]
     fn other_hosts_report_unavailable() {
         let path = Path::new("key.pem");
         assert!(matches!(restrict(path), Err(Error::Unavailable(_))));
         assert!(matches!(exposed(path), Err(Error::Unavailable(_))));
+        assert!(matches!(create_new(path, b"x"), Err(Error::Unavailable(_))));
     }
 }

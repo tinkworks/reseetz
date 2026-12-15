@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub mod keyfile;
+pub mod userkey;
 
 pub use rustls;
 pub use rustls_pki_types as pki;
@@ -34,6 +35,12 @@ pub enum Error {
     Verifier(#[from] rustls::server::VerifierBuilderError),
     #[error("no certificates in {0}")]
     NoCerts(String),
+    #[error("{0} already exists; a key is never overwritten (see docs/signing-key.md to rotate)")]
+    KeyExists(String),
+    #[error("{path} is accessible to others (mode {mode:o}); run `chmod 600 {path}` or make a new key")]
+    KeyExposed { path: String, mode: u32 },
+    #[error("{0} is not a PKCS#8 Ed25519 key")]
+    KeyInvalid(String),
     #[error("{0} is not supported on this platform")]
     Unavailable(&'static str),
 }

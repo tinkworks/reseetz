@@ -1789,6 +1789,7 @@ name = "reseetz-tls"
 version = "0.1.0"
 dependencies = [
  "rcgen",
+ "reseetz-attest",
  "reseetz-testkit",
  "rustls",
  "rustls-pki-types",

@@ -17,6 +17,7 @@ doctest = false
 workspace = true
 
 [dependencies]
+reseetz-attest.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true

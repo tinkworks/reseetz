@@ -42,6 +42,9 @@ enum Command {
     Env(cmd::env::Args),
     /// Schema migrations (golang-migrate compatible; `--fake` needs no database).
     Migrate(cmd::migrate::Args),
+    /// The signing key: create it, show its public key.
+    #[command(subcommand)]
+    Key(cmd::key::Command),
     /// Background jobs: enqueue, counts, run workers.
     #[command(subcommand)]
     Jobs(cmd::jobs::Command),
@@ -69,10 +72,14 @@ fn main() -> anyhow::Result<()> {
     };
 
     // Synchronous commands skip building a runtime entirely (and never export traces).
-    if matches!(cli.command, Command::Cert(_) | Command::Token(_) | Command::Env(_) | Command::Devup(_) | Command::Scaffold(_)) {
+    if matches!(
+        cli.command,
+        Command::Cert(_) | Command::Key(_) | Command::Token(_) | Command::Env(_) | Command::Devup(_) | Command::Scaffold(_)
+    ) {
         let _guard = reseetz_telemetry::init(&reseetz_telemetry::Config { otlp_endpoint: None, ..telemetry })?;
         return match cli.command {
             Command::Cert(a) => cmd::cert::run(a),
+            Command::Key(c) => cmd::key::run(c),
             Command::Token(c) => cmd::token::run(c),
             Command::Env(a) => cmd::env::run(a),
             Command::Devup(a) => cmd::devup::run(a),
@@ -96,7 +103,7 @@ fn main() -> anyhow::Result<()> {
             Command::Call(a) => cmd::call::run(a).await,
             Command::Mcp(a) => cmd::mcp::run(a).await,
             Command::Inspect(a) => cmd::inspect::run(a).await,
-            Command::Cert(_) | Command::Token(_) | Command::Env(_) | Command::Devup(_) | Command::Scaffold(_) => {
+            Command::Cert(_) | Command::Key(_) | Command::Token(_) | Command::Env(_) | Command::Devup(_) | Command::Scaffold(_) => {
                 unreachable!("handled above")
             }
         }

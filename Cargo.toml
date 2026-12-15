@@ -26,6 +26,7 @@ publish = false
 # Internal crates carry an exact `=X.Y.Z` pin: crates.io resolves a published crate's internal deps
 # by it. scripts/release/set-version.sh (run by bump.sh) rewrites the pins with the version.
 [workspace.dependencies]
+reseetz-attest = { path = "crates/reseetz-attest", version = "=0.1.0" }
 reseetz-core = { path = "crates/reseetz-core", version = "=0.1.0" }
 reseetz-tokens = { path = "crates/reseetz-tokens", version = "=0.1.0" }
 reseetz-testkit = { path = "crates/reseetz-testkit", version = "=0.1.0" }

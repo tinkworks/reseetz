@@ -6,6 +6,7 @@ pub(crate) mod env;
 pub(crate) mod get;
 pub(crate) mod inspect;
 pub(crate) mod jobs;
+pub(crate) mod key;
 pub(crate) mod loadgen;
 pub(crate) mod mcp;
 pub(crate) mod migrate;
