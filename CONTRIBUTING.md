@@ -35,5 +35,5 @@ Open an issue with a form (bug or feature). A feature issue says why, the steps,
 done; the PR template asks how you checked that. Security reports go through
 [SECURITY.md](SECURITY.md), never a public issue.
 
-By contributing you agree that your contribution is dual licensed under MIT OR Apache-2.0, as in
+By contributing you agree that your contribution is licensed under FSL-1.1-ALv2, as in
 the [README](README.md#license).

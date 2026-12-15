@@ -1893,8 +1893,7 @@ fn binstall_metadata_names_the_packaged_archive() {
     let target = "x86_64-unknown-linux-gnu";
     write(&dir.join(format!("target/{target}/dist/reseetz")), "rb");
     write(&dir.join("README.md"), "readme");
-    write(&dir.join("LICENSE-MIT"), "license");
-    write(&dir.join("LICENSE-APACHE"), "license");
+    write(&dir.join("LICENSE-FSL.md"), "license");
     let (code, _, err) = release_script(&dir, "package-cli.sh", &["0.2.0", target], &[]);
     assert_eq!(code, Some(0), "{err}");
 
@@ -1935,7 +1934,8 @@ fn license_is_one_choice_everywhere() {
         "MIT OR Apache-2.0" => vec!["LICENSE-MIT", "LICENSE-APACHE"],
         "MIT" => vec!["LICENSE-MIT"],
         "Apache-2.0" => vec!["LICENSE-APACHE"],
-        other => panic!("license {other:?}: init.py --license knows MIT, Apache-2.0 and MIT OR Apache-2.0"),
+        "FSL-1.1-ALv2" => vec!["LICENSE-FSL.md"],
+        other => panic!("license {other:?}: this test knows MIT, Apache-2.0, MIT OR Apache-2.0 and FSL-1.1-ALv2"),
     };
 
     let tracked = git(&root, &["ls-files"]);
@@ -1961,14 +1961,16 @@ fn license_is_one_choice_everywhere() {
     let readme = repo_file("README.md");
     let section = readme.split("\n## License\n").nth(1).expect("README has a License section");
     let section = section.split("\n## ").next().unwrap_or(section);
-    for name in ["LICENSE-MIT", "LICENSE-APACHE"] {
+    for name in ["LICENSE-MIT", "LICENSE-APACHE", "LICENSE-FSL.md"] {
         let linked = section.contains(&format!("]({name})"));
         assert_eq!(linked, files.contains(&name), "README's License section and {name} for {spdx}");
     }
     let contributing = repo_file("CONTRIBUTING.md").replace('\n', " ");
     assert!(contributing.contains(&format!("licensed under {spdx}, as in")), "CONTRIBUTING.md names {spdx}");
     let deny = repo_file("deny.toml");
-    for id in spdx.split(" OR ") {
+    // FSL-1.1-ALv2 is never an allowed dependency license: reseetz's own crates are private to cargo-deny.
+    let allowed = if spdx == "FSL-1.1-ALv2" { vec![] } else { spdx.split(" OR ").collect() };
+    for id in allowed {
         assert!(deny.contains(&format!("\"{id}\",")), "deny.toml's license allow list lacks {id}");
     }
 

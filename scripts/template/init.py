@@ -2,7 +2,7 @@
 """Rename this template to your project: crate prefix, binary, repository and owner.
 
     scripts/template/init.py --name acme [--bin acme] --repo you/acme-tools [--dry-run] [--strict]
-        [--no-cargo] [--license mit|apache|dual]
+        [--no-cargo] [--license fsl|mit|apache|dual]
     scripts/template/init.py --filter --name acme [--bin acme] --repo you/acme-tools < in > out
 
 --name is the crate prefix (rb-core -> acme-core, rb_core:: -> acme_core::, RB_* -> ACME_*).
@@ -13,7 +13,7 @@ Rewrites every tracked text file and renames tracked paths (crates/rb-core -> cr
 apps/rb -> apps/acme), then lists anything that still names the template. Refuses a dirty tree, so
 `git diff` shows exactly what it did; --dry-run only reports; --strict fails (exit 1) if anything
 still names the template or a re-lock fails; --no-cargo skips the re-lock and rustfmt (no toolchain
-or network: a rename check only). --license picks the project's license: `dual` (MIT OR
+or network: a rename check only). --license picks the project's license: `fsl` (FSL-1.1-ALv2, this repo's), `dual` (MIT OR
 Apache-2.0, the template's), `mit` or `apache`; it sets every manifest's `license`, removes the
 other license file and its links, and rewrites the README's License section and CONTRIBUTING's
 line (omitted: left as it is). Running it again is a no-op. It writes .template.toml (the
@@ -52,6 +52,13 @@ KEEP = re.compile(r"(?:kaeawc|tinkworks)/(golang-build|simee|auto-mobile|waaagh|
 # --license: the SPDX expression, the license files it keeps, and the README's License section.
 CONTRIB = "Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you"
 LICENSES = {
+    "fsl": (
+        "FSL-1.1-ALv2",
+        ("LICENSE-FSL.md",),
+        "Licensed under the [Functional Source License, Version 1.1, ALv2 Future License](LICENSE-FSL.md) "
+        "(FSL-1.1-ALv2): the source is available, you may use it for anything except a competing service, and "
+        f"each version becomes Apache-2.0 two years after its release. {CONTRIB} is licensed the same way.",
+    ),
     "dual": (
         "MIT OR Apache-2.0",
         ("LICENSE-MIT", "LICENSE-APACHE"),
@@ -72,7 +79,7 @@ LICENSES = {
         "Apache-2.0 license, shall be licensed as above, without any additional terms or conditions.",
     ),
 }
-LICENSE_FILES = ("LICENSE-MIT", "LICENSE-APACHE")
+LICENSE_FILES = ("LICENSE-MIT", "LICENSE-APACHE", "LICENSE-FSL.md")
 MANIFEST_LICENSE = re.compile(r'(?m)^license = "[^"]*"$')
 README_LICENSE = re.compile(r"(?ms)^## License\n\n.*?(?=^## |\Z)")
 CONTRIBUTING_LICENSE = re.compile(
@@ -237,7 +244,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--strict", action="store_true", help="exit 1 if anything still names the template")
     ap.add_argument("--no-cargo", action="store_true", help="skip the Cargo.lock re-lock and rustfmt")
-    ap.add_argument("--license", choices=sorted(LICENSES), help="mit, apache or dual (MIT OR Apache-2.0); omitted: unchanged")
+    ap.add_argument("--license", choices=sorted(LICENSES), help="fsl, mit, apache or dual (MIT OR Apache-2.0); omitted: unchanged")
     ap.add_argument("--filter", action="store_true", help="rename stdin to stdout (update.sh --patch) and exit")
     a = ap.parse_args()
     bin_ = a.bin or a.name

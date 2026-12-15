@@ -38,6 +38,11 @@ exceptions = [
     { crate = "xxhash-rust", allow = ["BSL-1.0"] },
 ]
 
+# reseetz's own crates are FSL-1.1-ALv2, which isn't in `allow`: they set `publish = false`, so they are
+# private and skipped here. Every dependency is still checked against `allow`.
+[licenses.private]
+ignore = true
+
 [bans]
 # One version of every crate. A second copy of a crate means compiling it (and usually its whole
 # subtree) twice, on every clean build and in CI. When a bump would duplicate a crate that a

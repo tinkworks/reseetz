@@ -7,7 +7,7 @@ name = "ci-spikes"
 version = "0.0.0"
 edition = "2024"
 publish = false
-license = "MIT OR Apache-2.0"
+license = "FSL-1.1-ALv2"
 
 [dependencies]
 # The root workspace's version (TLS stays on ring: Ed25519 and SHA-256 come from it too).
