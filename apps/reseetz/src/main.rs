@@ -25,6 +25,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Run the pass-through proxy an agent points its base URL at (loopback only).
+    Proxy(cmd::proxy::Args),
     /// Run the API + WebSocket server (HTTP/1.1 + HTTP/2, optional TLS).
     Serve(cmd::serve::Args),
     /// Make an HTTP request and print the response.
@@ -93,6 +95,7 @@ fn main() -> anyhow::Result<()> {
         // Inside the runtime: the OTLP exporter sends spans on it. The guard flushes on exit.
         let _guard = reseetz_telemetry::init(&telemetry)?;
         match cli.command {
+            Command::Proxy(a) => cmd::proxy::run(a).await,
             Command::Serve(a) => cmd::serve::run(a).await,
             Command::Get(a) => cmd::get::run(a).await,
             Command::Ws(a) => cmd::ws::run(a).await,

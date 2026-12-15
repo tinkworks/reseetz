@@ -2193,3 +2193,285 @@ fn key_new_refuses_to_overwrite_and_show_refuses_an_open_key() {
     assert!(String::from_utf8_lossy(&open.stderr).contains("accessible to others"));
     assert_eq!(open.stdout, b"");
 }
+
+// `reseetz proxy` (#5): the built binary, pointed at a fake provider on loopback.
+
+/// What the fake provider got: each request's `x-api-key`, path and body.
+#[cfg(unix)]
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String, Vec<u8>)>>>;
+
+/// The answer the fake provider gives every request.
+#[cfg(unix)]
+const FAKE_MESSAGE: &str =
+    r#"{"id":"msg_01","type":"message","role":"assistant","content":[{"type":"text","text":"Hi."}],"stop_reason":"end_turn"}"#;
+
+/// A stand-in Messages API on `http://127.0.0.1:<port>`, on its own runtime, so the tests that drive
+/// the binary stay plain blocking code. Stops when dropped.
+#[cfg(unix)]
+struct FakeProvider {
+    url: String,
+    seen: Seen,
+    _stop: oneshot::Sender<()>,
+    _rt: tokio::runtime::Runtime,
+}
+
+#[cfg(unix)]
+impl FakeProvider {
+    fn start() -> FakeProvider {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
+        let seen = Seen::default();
+        let record = seen.clone();
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let record = record.clone();
+            async move {
+                let key = req.headers().get("x-api-key").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+                let path = req.uri().path().to_owned();
+                let body = axum::body::to_bytes(req.into_body(), 1 << 20).await.expect("request body");
+                record.lock().expect("seen").push((key, path, body.to_vec()));
+                (
+                    [(http::header::CONTENT_TYPE, "application/json"), (http::HeaderName::from_static("request-id"), "req_fake")],
+                    FAKE_MESSAGE,
+                )
+            }
+        });
+        let listener = rt.block_on(TcpListener::bind("127.0.0.1:0")).expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let (stop, rx) = oneshot::channel::<()>();
+        rt.spawn(reseetz_server::serve(listener, app, ServeOptions::default(), async {
+            let _ = rx.await;
+        }));
+        FakeProvider { url, seen, _stop: stop, _rt: rt }
+    }
+}
+
+/// `reseetz proxy` with `args`, reading nothing from the host: `HOME` is `home` and no `RESEETZ_*`
+/// or XDG variable is inherited.
+#[cfg(unix)]
+fn proxy_command(home: &std::path::Path, args: &[&std::ffi::OsStr]) -> std::process::Command {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"));
+    cmd.arg("proxy").args(args).args(["--log-format", "json"]).env("HOME", home);
+    for var in
+        ["RESEETZ_LISTEN", "RESEETZ_UPSTREAM", "RESEETZ_KEY_FILE", "RESEETZ_RECEIPT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "RUST_LOG"]
+    {
+        cmd.env_remove(var);
+    }
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd
+}
+
+/// Makes a signing key with `reseetz key new` in `dir/keys` and returns its path.
+#[cfg(unix)]
+fn proxy_key(dir: &std::path::Path) -> std::path::PathBuf {
+    let file = dir.join("keys").join("key.pk8");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"))
+        .args(["key", "new", "--file"])
+        .arg(&file)
+        .env_remove("RESEETZ_KEY_FILE")
+        .output()
+        .expect("reseetz key new");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    file
+}
+
+/// Waits for `child` to exit, for at most a generous cap (it is killed past it), and returns its
+/// output. A proxy that should have refused but started instead fails here rather than hanging.
+#[cfg(unix)]
+fn wait_capped(child: reseetz_testkit::GroupChild, what: &str) -> std::process::Output {
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let out = rx.recv_timeout(Duration::from_secs(60));
+    if out.is_err() {
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+    }
+    waiter.join().expect("waiter");
+    out.unwrap_or_else(|_| panic!("{what}: still running after 60 s")).expect("wait")
+}
+
+/// Runs `reseetz proxy` expecting it to refuse at startup: its exit code and stderr.
+#[cfg(unix)]
+fn proxy_refusal(home: &std::path::Path, args: &[&std::ffi::OsStr]) -> (Option<i32>, String) {
+    let child = reseetz_testkit::spawn_group(&mut proxy_command(home, args)).expect("spawn reseetz proxy");
+    let out = wait_capped(child, "a proxy that should refuse");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!stderr.contains("proxy listening"), "it refused before listening: {stderr}");
+    (out.status.code(), stderr)
+}
+
+/// Sends one `POST /v1/messages` to `addr` over HTTP/1.1 and returns the raw response.
+#[cfg(unix)]
+fn agent_request(addr: SocketAddr, api_key: &str, body: &str) -> String {
+    use std::io::{Read as _, Write as _};
+    let mut tcp = std::net::TcpStream::connect(addr).expect("connect to the proxy");
+    tcp.set_read_timeout(Some(Duration::from_secs(60))).expect("read timeout");
+    let head = format!(
+        "POST /v1/messages HTTP/1.1\r\nhost: {addr}\r\nx-api-key: {api_key}\r\nanthropic-version: 2023-06-01\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    tcp.write_all(head.as_bytes()).and_then(|()| tcp.write_all(body.as_bytes())).expect("send");
+    let mut resp = String::new();
+    tcp.read_to_string(&mut resp).expect("read the response");
+    resp
+}
+
+/// The proxy starts on a free loopback port, forwards an agent's request to the provider and its
+/// answer back unchanged, sets up the receipt directory owner-only, and stops cleanly on SIGTERM.
+#[cfg(unix)]
+#[test]
+fn proxy_forwards_an_agent_request_and_stops_cleanly_on_sigterm() {
+    use std::io::BufRead as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("proxy-run");
+    let key = proxy_key(&dir);
+    let receipts = dir.join("data").join("receipts");
+    let provider = FakeProvider::start();
+    let mut child = reseetz_testkit::spawn_group(&mut proxy_command(
+        &dir,
+        &[
+            "--listen".as_ref(),
+            "127.0.0.1:0".as_ref(),
+            "--upstream".as_ref(),
+            provider.url.as_ref(),
+            "--key-file".as_ref(),
+            key.as_ref(),
+            "--receipt-dir".as_ref(),
+            receipts.as_ref(),
+        ],
+    ))
+    .expect("spawn reseetz proxy");
+
+    // Every stderr line goes to the channel; the test waits on the "listening" line for the port.
+    let stderr = child.child().stderr.take().expect("stderr");
+    let (tx, lines) = std::sync::mpsc::channel::<String>();
+    let reader = std::thread::spawn(move || {
+        for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = tx.send(line);
+        }
+    });
+    let mut log = Vec::new();
+    let addr: SocketAddr = loop {
+        let line = lines.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| panic!("no listening line ({e}): {log:#?}"));
+        log.push(line.clone());
+        let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("stderr line isn't JSON ({e}): {line}"));
+        if v["message"].as_str().is_some_and(|m| m.starts_with("proxy listening")) {
+            break v["addr"].as_str().expect("addr field").parse().expect("socket address");
+        }
+    };
+    assert!(addr.ip().is_loopback() && addr.port() != 0, "{addr}");
+    assert_eq!(std::fs::metadata(&receipts).expect("receipt dir").permissions().mode() & 0o777, 0o700);
+
+    let body = r#"{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"Say hi."}]}"#;
+    let api_key = "sk-ant-api03-e2e-not-real";
+    let resp = agent_request(addr, api_key, body);
+    assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+    assert!(resp.to_ascii_lowercase().contains("request-id: req_fake"), "{resp}");
+    assert!(resp.ends_with(FAKE_MESSAGE), "the provider's body arrives unchanged: {resp}");
+    let seen = provider.seen.lock().expect("seen").clone();
+    assert_eq!(seen, [(api_key.to_owned(), "/v1/messages".to_owned(), body.as_bytes().to_vec())]);
+
+    let pid = child.id().to_string();
+    let killed = std::process::Command::new("kill").args(["-TERM", &pid]).status().expect("kill -TERM");
+    assert!(killed.success());
+    let out = wait_capped(child, "the proxy after SIGTERM");
+    reader.join().expect("reader");
+    log.extend(lines.try_iter());
+    assert!(out.status.success(), "a SIGTERM stops the proxy with exit 0: {:?}\n{log:#?}", out.status);
+    assert!(log.iter().any(|l| l.contains("proxy stopped")), "{log:#?}");
+    let all = log.join("\n");
+    assert!(!all.contains(api_key), "the API key is never logged");
+    let private = std::fs::read(&key).expect("key");
+    assert!(!all.contains(&private.iter().map(|b| format!("{b:02x}")).collect::<String>()), "the private key is never logged");
+}
+
+/// Each bad setting is refused before the proxy listens, with a message that names it: exit 2 for a
+/// usage error (clap's), 1 for a setting that fails its check.
+#[cfg(unix)]
+#[test]
+fn proxy_refuses_bad_settings_before_it_listens() {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("proxy-refuse");
+    let key = proxy_key(&dir);
+    let receipts = dir.join("receipts");
+    let provider = FakeProvider::start();
+    let args = |listen: &str, upstream: &str, key: &std::path::Path, receipts: &std::path::Path| -> Vec<std::ffi::OsString> {
+        [
+            "--listen".as_ref(),
+            OsStr::new(listen),
+            "--upstream".as_ref(),
+            OsStr::new(upstream),
+            "--key-file".as_ref(),
+            key.as_os_str(),
+            "--receipt-dir".as_ref(),
+            receipts.as_os_str(),
+        ]
+        .iter()
+        .map(|s| s.to_os_string())
+        .collect()
+    };
+    let refuse = |a: Vec<std::ffi::OsString>| proxy_refusal(&dir, &a.iter().map(std::ffi::OsString::as_os_str).collect::<Vec<_>>());
+
+    // A missing key, with a hint to make one.
+    let missing = dir.join("keys").join("missing.pk8");
+    let (code, err) = refuse(args("127.0.0.1:0", &provider.url, &missing, &receipts));
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("missing.pk8") && err.contains("reseetz key new"), "{err}");
+
+    // A key others can read.
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let (code, err) = refuse(args("127.0.0.1:0", &provider.url, &key, &receipts));
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("accessible to others"), "{err}");
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+
+    // An upstream `Upstream::new` refuses: plain http off loopback, and not a URL at all.
+    for bad in ["http://example.com", "not a url"] {
+        let (code, err) = refuse(args("127.0.0.1:0", bad, &key, &receipts));
+        assert_eq!(code, Some(1), "{bad}: {err}");
+        assert!(err.contains("--upstream"), "{bad}: {err}");
+    }
+
+    // A non-loopback listen address, refused by name.
+    for bad in ["0.0.0.0:0", "[::]:0", "10.0.0.5:8080"] {
+        let (code, err) = refuse(args(bad, &provider.url, &key, &receipts));
+        assert_eq!(code, Some(2), "{bad}: {err}");
+        assert!(err.contains("not a loopback address") && err.contains("loopback only"), "{bad}: {err}");
+    }
+
+    // A receipt directory others can enter, left as it was.
+    let open = dir.join("open-receipts");
+    std::fs::create_dir(&open).expect("mkdir");
+    std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let (code, err) = refuse(args("127.0.0.1:0", &provider.url, &key, &open));
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("open-receipts") && err.contains("mode 755"), "{err}");
+    assert_eq!(std::fs::metadata(&open).expect("meta").permissions().mode() & 0o777, 0o755);
+    assert!(provider.seen.lock().expect("seen").is_empty(), "nothing was forwarded");
+}
+
+/// `reseetz proxy --help` lists every flag and its variable, and no flag takes the key itself.
+#[test]
+fn proxy_help_lists_every_flag() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz")).args(["proxy", "--help"]).output().expect("reseetz proxy --help");
+    assert!(out.status.success());
+    let help = String::from_utf8_lossy(&out.stdout);
+    for want in [
+        "--listen",
+        "RESEETZ_LISTEN",
+        "127.0.0.1:8080",
+        "--upstream",
+        "RESEETZ_UPSTREAM",
+        "https://api.anthropic.com",
+        "--key-file",
+        "RESEETZ_KEY_FILE",
+        "--receipt-dir",
+        "RESEETZ_RECEIPT_DIR",
+        "--shutdown-timeout",
+    ] {
+        assert!(help.contains(want), "{want} missing from:\n{help}");
+    }
+    let key_flags: Vec<&str> = help.split_whitespace().filter(|w| w.starts_with("--key")).collect();
+    assert!(key_flags.iter().all(|f| *f == "--key-file"), "the key is passed as a file only: {key_flags:?}");
+}

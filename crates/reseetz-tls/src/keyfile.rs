@@ -42,6 +42,19 @@ pub fn dir_problem(mode: u32, owned_by_me: bool) -> Option<&'static str> {
     }
 }
 
+/// Why a private directory (one that will hold the user's receipts) is not trusted, or `None`:
+/// someone else owns it, or group or others can read, enter or write it. Stricter than
+/// [`dir_problem`], which only asks that a key directory be closed to writers.
+pub fn private_dir_problem(mode: u32, owned_by_me: bool) -> Option<String> {
+    if !owned_by_me {
+        Some("is not owned by you".to_string())
+    } else if too_open(mode) {
+        Some(format!("is open to group or others (mode {:o})", mode & 0o777))
+    } else {
+        None
+    }
+}
+
 /// Creates `dir` and missing parents owner-only ([`KEY_DIR_MODE`]); an existing one is untouched.
 pub fn create_dir(dir: &Path) -> Result<(), Error> {
     sys::create_dir(dir, KEY_DIR_MODE)
@@ -51,6 +64,21 @@ pub fn create_dir(dir: &Path) -> Result<(), Error> {
 pub fn check_dir(dir: &Path) -> Result<(), Error> {
     match sys::dir_problem(dir)? {
         Some(why) => Err(Error::KeyDirUnsafe { path: dir.display().to_string(), why }),
+        None => Ok(()),
+    }
+}
+
+/// Creates `dir` owner-only if it is missing, then refuses it unless it is a directory owned by this
+/// user that group and others cannot access ([`private_dir_problem`]). An existing directory is
+/// checked, never changed.
+pub fn private_dir(dir: &Path) -> Result<(), Error> {
+    create_dir(dir)?;
+    let why = match sys::dir_owner_mode(dir)? {
+        None => Some("is not a directory".to_string()),
+        Some((mode, owned_by_me)) => private_dir_problem(mode, owned_by_me),
+    };
+    match why {
+        Some(why) => Err(Error::PrivateDirUnsafe { path: dir.display().to_string(), why }),
         None => Ok(()),
     }
 }
@@ -123,6 +151,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_private_directory_must_be_ours_and_closed_to_everyone_else() {
+        assert_eq!(private_dir_problem(0o700, true), None);
+        assert_eq!(private_dir_problem(0o40_700, true), None);
+        assert_eq!(private_dir_problem(0o700, false).as_deref(), Some("is not owned by you"));
+        for mode in [0o750, 0o705, 0o755, 0o710, 0o701, 0o770, 0o777] {
+            let why = private_dir_problem(mode, true).unwrap_or_else(|| panic!("{mode:o} is refused"));
+            assert!(why.contains(&format!("{mode:o}")), "{why}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_creates_an_owner_only_directory_and_refuses_an_open_one() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = reseetz_testkit::Scratch::new("tls-private-dir");
+        let dir = scratch.join("a").join("receipts");
+        private_dir(&dir).expect("created");
+        assert_eq!(sys::mode(&dir).expect("mode") & 0o777, KEY_DIR_MODE);
+        private_dir(&dir).expect("an existing private directory passes");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).expect("chmod");
+        let open = private_dir(&dir).expect_err("refused");
+        assert!(matches!(&open, Error::PrivateDirUnsafe { why, .. } if why.contains("750")), "{open}");
+        assert_eq!(sys::mode(&dir).expect("mode") & 0o777, 0o750, "an existing directory is never changed");
+        let file = scratch.join("file");
+        std::fs::write(&file, b"x").expect("write");
+        let not_dir = private_dir(&file).expect_err("a file is refused");
+        assert!(matches!(&not_dir, Error::Io { .. } | Error::PrivateDirUnsafe { .. }), "{not_dir}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn create_new_writes_owner_only_and_never_replaces() {
@@ -145,6 +203,7 @@ mod tests {
         assert!(matches!(create_new(path, b"x"), Err(Error::Unavailable(_))));
         assert!(matches!(create_dir(path), Err(Error::Unavailable(_))));
         assert!(matches!(check_dir(path), Err(Error::Unavailable(_))));
+        assert!(matches!(private_dir(path), Err(Error::Unavailable(_))));
         assert!(matches!(read_private(path), Err(Error::Unavailable(_))));
     }
 }

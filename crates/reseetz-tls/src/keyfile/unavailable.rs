@@ -21,6 +21,10 @@ pub(super) fn dir_problem(_dir: &Path) -> Result<Option<&'static str>, Error> {
     Err(Error::Unavailable("checking a key directory"))
 }
 
+pub(super) fn dir_owner_mode(_dir: &Path) -> Result<Option<(u32, bool)>, Error> {
+    Err(Error::Unavailable("checking a private directory"))
+}
+
 /// Nothing is written: a key file that can't be restricted must not be created.
 pub(super) fn create_new(_path: &Path, _bytes: &[u8], _mode: u32) -> Result<(), Error> {
     Err(Error::Unavailable("creating a private key file"))
