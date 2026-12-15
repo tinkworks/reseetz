@@ -41,6 +41,8 @@ pub enum Error {
     KeyExposed { path: String, mode: u32 },
     #[error("the key directory {path} {why}; fix it (`chmod 700 {path}`) or use another directory")]
     KeyDirUnsafe { path: String, why: &'static str },
+    #[error("the directory {path} {why}; fix it (`chmod 700 {path}`) or use another directory")]
+    PrivateDirUnsafe { path: String, why: String },
     #[error("{0} is not owned by you; refusing to use it as your key")]
     KeyNotOwned(String),
     #[error(

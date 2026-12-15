@@ -35,6 +35,13 @@ pub(super) fn dir_problem(dir: &Path) -> Result<Option<&'static str>, Error> {
     Ok(super::dir_problem(meta.mode(), meta.uid() == me()))
 }
 
+/// The mode of `dir` and whether this user owns it, asked through one handle; `None` when it is not a
+/// directory.
+pub(super) fn dir_owner_mode(dir: &Path) -> Result<Option<(u32, bool)>, Error> {
+    let meta = std::fs::File::open(dir).and_then(|f| f.metadata()).map_err(|source| io(dir, source))?;
+    Ok(meta.is_dir().then(|| (meta.mode(), meta.uid() == me())))
+}
+
 /// Writes `bytes` to a new file at `path`, all or nothing, and never over an existing file.
 ///
 /// The bytes go to a hidden file beside `path`, created with `mode` and `O_EXCL`, and are fsynced.

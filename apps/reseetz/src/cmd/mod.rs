@@ -10,6 +10,7 @@ pub(crate) mod key;
 pub(crate) mod loadgen;
 pub(crate) mod mcp;
 pub(crate) mod migrate;
+pub(crate) mod proxy;
 pub(crate) mod scaffold;
 pub(crate) mod serve;
 pub(crate) mod token;
