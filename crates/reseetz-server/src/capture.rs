@@ -25,6 +25,7 @@
 //! Every exchange is stored at most once. The store is bounded ([`Limits`]) and is emptied by
 //! [`CaptureStore::take`].
 
+pub use crate::signing::ReceiptSigner;
 use bytes::Bytes;
 use http_body::{Body, Frame, SizeHint};
 use reseetz_core::clock::{SharedClock, lock};
@@ -272,11 +273,23 @@ impl CaptureStore {
 pub struct Capturer {
     store: CaptureStore,
     clock: SharedClock,
+    signer: Option<Arc<ReceiptSigner>>,
 }
 
 impl Capturer {
+    /// A capturer with no signer: captures are stored in memory exactly as before, and nothing
+    /// is written anywhere.
     pub fn new(store: CaptureStore, clock: SharedClock) -> Self {
-        Capturer { store, clock }
+        Capturer { store, clock, signer: None }
+    }
+
+    /// Also signs each completed capture into a receipt (see [`crate::signing`], #4). Signing
+    /// happens at capture time, before and independent of whether the store accepts the
+    /// capture, and never changes or fails the exchange.
+    #[must_use]
+    pub fn with_signer(mut self, signer: Arc<ReceiptSigner>) -> Self {
+        self.signer = Some(signer);
+        self
     }
 
     /// Starts an exchange: reads the clock now and keeps only the method and path.
@@ -476,6 +489,12 @@ impl ExchangeShared {
             elapsed: self.capturer.clock.now().saturating_duration_since(self.started_at),
         };
         let (truncated, status) = (capture.truncated, capture.status);
+        if let Some(signer) = &self.capturer.signer {
+            // Sign at capture time, before and independent of the store push below: the receipt
+            // file is the durable record even when the store refuses this capture. A refusal is
+            // counted and logged inside the signer; it never changes or fails the exchange.
+            let _ = signer.sign_capture(&capture);
+        }
         if self.capturer.store.push(capture) {
             // Method and path only: no header, body or query.
             tracing::debug!(method = %self.method, path = %self.path, status, truncated, "exchange captured");
@@ -994,6 +1013,52 @@ mod tests {
         drop(request);
         let c = store.take().captures.remove(0);
         assert_eq!((c.request_body.len(), c.truncated), (MAX_BODY_BYTES, true));
+    }
+
+    #[test]
+    fn a_capturer_without_a_signer_writes_no_receipts() {
+        // No signer is today's behaviour byte for byte: nothing is created anywhere.
+        let scratch = reseetz_testkit::Scratch::new("capture-nosigner");
+        let receipt_dir = scratch.path().join("receipts");
+        let (store, ex) = exchange();
+        let mut request = ex.request_body(body(&[b"ab"], false));
+        drain(&mut request);
+        drop(request);
+        let mut response = ex.response_body(200, body(&[b"ok"], false));
+        drain(&mut response);
+        drop(response);
+        assert_eq!(store.take().captures.len(), 1);
+        assert!(!receipt_dir.exists(), "a signerless capturer created a receipt directory");
+    }
+
+    #[test]
+    fn a_signed_exchange_writes_a_receipt_even_when_the_store_refuses_it() {
+        use ring::signature::{Ed25519KeyPair, KeyPair as _};
+        let scratch = reseetz_testkit::Scratch::new("capture-signed-refused");
+        let dir = scratch.path().join("receipts");
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).expect("32-byte seed");
+        let mut signer_pubkey = [0u8; reseetz_receipt::SIGNER_LEN];
+        signer_pubkey.copy_from_slice(pair.public_key().as_ref());
+        let signer = Arc::new(ReceiptSigner::new(pair, signer_pubkey, dir.clone()));
+        // A store that refuses everything: the receipt file is still the durable record (#4).
+        let store = CaptureStore::with_limits(Limits { max_captures: 0, max_bytes: MIN_MAX_BYTES }).expect("limits");
+        let capturer = Capturer::new(store.clone(), Arc::new(reseetz_core::clock::Fake::default())).with_signer(signer);
+        let ex = capturer.begin(&http::Method::POST, &"/v1/messages?key=x".parse().expect("uri"));
+        let mut request = ex.request_body(body(&[b"ab", b"cd"], false));
+        drain(&mut request);
+        drop(request);
+        let mut response = ex.response_body(200, body(&[b"ok"], false));
+        drain(&mut response);
+        drop(response);
+
+        let t = store.take();
+        assert_eq!((t.captures.len(), t.refused_after), (0, 1), "the store refused the push");
+        let receipt_path = dir.join("00000000000000000000.receipt");
+        let receipt = reseetz_receipt::Receipt::parse(&std::fs::read(&receipt_path).expect("receipt was written")).expect("parses");
+        let salts = std::fs::read(dir.join("00000000000000000000.receipt.salts")).expect("salts sidecar");
+        let mut req_salt = [0u8; reseetz_receipt::SALT_LEN];
+        req_salt.copy_from_slice(&salts[..reseetz_receipt::SALT_LEN]);
+        assert_eq!(receipt.check_disclosed(0, reseetz_receipt::PART_KIND_REQUEST_BODY, &req_salt, b"abcd"), Ok(()));
     }
 
     #[test]

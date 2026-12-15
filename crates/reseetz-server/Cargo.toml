@@ -33,9 +33,11 @@ reseetz-client.workspace = true
 reseetz-core.workspace = true
 reseetz-db.workspace = true
 reseetz-jobs.workspace = true
+reseetz-receipt.workspace = true
 reseetz-telemetry.workspace = true
 reseetz-tls.workspace = true
 reseetz-tokens.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -47,6 +49,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+reseetz-testkit.workspace = true
 ring.workspace = true
 tracing-subscriber.workspace = true
 
