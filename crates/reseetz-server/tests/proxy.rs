@@ -63,6 +63,17 @@ struct Fake {
     request_started: Arc<Notify>,
     /// `/v1/early-held` has read the rest of the request, to its end or a break.
     request_done: Arc<Notify>,
+    /// `/v1/waiting` has dropped its handler: the connection or stream it was served on closed.
+    dropped: Arc<Notify>,
+}
+
+/// Tells `Notify` the handler holding it is gone (finished or dropped by the server).
+struct NotifyOnDrop(Arc<Notify>);
+
+impl Drop for NotifyOnDrop {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
 }
 
 /// How much of a request the fake provider reads before it answers `/v1/early`.
@@ -119,6 +130,15 @@ fn held_then(release: Arc<Notify>, end: Option<std::io::Error>) -> Response {
         }
     });
     Response::new(Body::from_stream(stream))
+}
+
+/// `/v1/waiting` reads the whole request, never answers, and says when its handler is dropped: the
+/// server drops it when the connection closes or the stream is reset.
+async fn waiting(State(fake): State<Fake>, request: Request) -> Response {
+    let _gone = NotifyOnDrop(fake.dropped.clone());
+    request.into_body().collect().await.expect("request body");
+    fake.prefix_read.notify_one();
+    std::future::pending().await
 }
 
 async fn fake_provider(State(fake): State<Fake>, req: Request) -> Response {
@@ -271,7 +291,7 @@ async fn harness_with(alpn: &[&[u8]], capturer: Option<Capturer>) -> Harness {
     let ss = reseetz_tls::self_signed(&["127.0.0.1".into()]).expect("cert");
     let certs = ss.identity.certs.clone();
     let fake = Fake::default();
-    let app = Router::new().fallback(fake_provider).with_state(fake.clone());
+    let app = Router::new().route("/v1/waiting", axum::routing::post(waiting)).fallback(fake_provider).with_state(fake.clone());
     let (upstream, stop_upstream) = spawn(app, Some(reseetz_tls::server_config(ss.identity, alpn).expect("tls"))).await;
     let trust = reseetz_tls::ClientOptions { trust: reseetz_tls::Trust::Custom(certs), ..Default::default() };
     let mut up = Upstream::new(&format!("https://{upstream}"), trust).expect("upstream");
@@ -1301,5 +1321,136 @@ async fn an_h2_agent_cut_before_the_upstream_reads_its_body_is_not_captured() {
         agent.cut(how);
         settled(&log, before).await;
         assert!(store.is_empty(), "{what}: stored a request the upstream never read: {:?}", store.take().captures);
+    }
+}
+
+// A hang-up while a request waits for its answer cancels the provider's request, and a half-close
+// is read as a hang-up (#68). `half_close` stays off in `serve`: with it on, the server could not
+// tell the two apart, and an agent that left would no longer cancel what it asked for.
+
+/// How an agent ends its connection once its request is sent.
+#[derive(Clone, Copy, Debug)]
+enum Leave {
+    /// Closes the connection cleanly (FIN).
+    Fin,
+    /// Closes it with a reset (RST), by dropping it with a zero linger.
+    Rst,
+}
+
+/// Sets `stream` to send an RST, not a FIN, when dropped.
+fn reset_on_drop(stream: &TcpStream) {
+    #[expect(deprecated, reason = "a zero linger never blocks: the close is an RST")]
+    stream.set_linger(Some(Duration::ZERO)).expect("linger");
+}
+
+/// Waits until the provider has dropped its `/v1/waiting` handler: it saw the connection or stream close.
+async fn provider_saw_close(fake: &Fake, what: &str) {
+    tokio::time::timeout(Duration::from_secs(30), fake.dropped.notified())
+        .await
+        .unwrap_or_else(|_| panic!("{what}: the provider never saw a close"));
+}
+
+fn waiting_request(len: usize) -> Vec<u8> {
+    let mut req =
+        format!("POST /v1/waiting HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: {len}\r\n\r\n").into_bytes();
+    req.extend_from_slice(&letters(len));
+    req
+}
+
+#[tokio::test]
+async fn an_http1_agent_that_hangs_up_while_its_request_waits_cancels_the_provider_request() {
+    use tokio::io::AsyncWriteExt;
+    let log = collect_logs();
+    for (up, alpn) in UPSTREAMS {
+        for leave in [Leave::Fin, Leave::Rst] {
+            let what = format!("{up}, {leave:?}");
+            let (store, capturer) = capturing(&FakeClock::default());
+            let h = harness_with(alpn, Some(capturer)).await;
+            let before = unanswered(&log);
+            let mut s = TcpStream::connect(h.proxy).await.expect("connect");
+            s.write_all(&waiting_request(200)).await.expect("write");
+            // The provider has the whole request and is waiting to answer it.
+            h.fake.prefix_read.notified().await;
+            if matches!(leave, Leave::Rst) {
+                reset_on_drop(&s);
+            }
+            drop(s);
+            provider_saw_close(&h.fake, &what).await;
+            settled(&log, before).await;
+            assert!(store.is_empty(), "{what}: stored an exchange nobody answered: {:?}", store.take().captures);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_h2_agent_that_leaves_while_its_request_waits_cancels_the_provider_request() {
+    // The agent closes its connection (FIN), or resets the stream (`RST_STREAM`), after the provider
+    // has read the whole request. (hyper's client keeps the socket open for a stream in flight, so a
+    // TCP reset cannot be sent from the client's side; the HTTP/1.1 test covers one.)
+    let log = collect_logs();
+    for (up, alpn) in UPSTREAMS {
+        for fin in [true, false] {
+            let what = format!("{up}, {}", if fin { "fin" } else { "stream reset" });
+            let (store, capturer) = capturing(&FakeClock::default());
+            let h = harness_with(alpn, Some(capturer)).await;
+            let before = unanswered(&log);
+            let tcp = TcpStream::connect(h.proxy).await.expect("connect");
+            let std_tcp = tcp.into_std().expect("std");
+            let closer = std_tcp.try_clone().expect("clone");
+            let tcp = TcpStream::from_std(std_tcp).expect("tokio");
+            let (mut send, conn) =
+                hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(tcp)).await.expect("h2 handshake");
+            let conn = tokio::spawn(conn);
+            let req = http::Request::post(format!("http://{}/v1/waiting", h.proxy))
+                .header("x-api-key", API_KEY)
+                .body(Full::new(Bytes::from(letters(200))))
+                .expect("request");
+            let response = tokio::spawn(send.send_request(req));
+            // The provider has the whole request and is waiting to answer it.
+            h.fake.prefix_read.notified().await;
+            if fin {
+                closer.shutdown(std::net::Shutdown::Both).expect("shutdown");
+            } else {
+                // Dropping the response future cancels the stream: the client sends `RST_STREAM`.
+                response.abort();
+                let _ = response.await;
+            }
+            provider_saw_close(&h.fake, &what).await;
+            settled(&log, before).await;
+            assert!(store.is_empty(), "{what}: stored an exchange nobody answered: {:?}", store.take().captures);
+            drop((conn, send, closer));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_http1_agent_that_half_closes_after_a_whole_request_gets_an_empty_reply_and_nothing_is_captured() {
+    // With `half_close` on, this request would be forwarded and answered (#69, closed). It is off, so
+    // the proxy reads the end of the agent's stream as a hang-up and closes without forwarding.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let log = collect_logs();
+    for (up, alpn) in UPSTREAMS {
+        let (store, capturer) = capturing(&FakeClock::default());
+        let h = harness_with(alpn, Some(capturer)).await;
+        h.fake.release.notify_one();
+        let (before, begun_before) = (unanswered(&log), begun(&log));
+        let mut s = TcpStream::connect(h.proxy).await.expect("connect");
+        let req = format!(
+            "POST /v1/messages HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: {}\r\n\r\n{REQUEST_BODY}",
+            REQUEST_BODY.len()
+        );
+        // One write, then the half-close: the proxy can read the request and the end together.
+        s.write_all(req.as_bytes()).await.expect("write");
+        s.shutdown().await.expect("half-close");
+        let mut reply = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut reply)).await.expect("the proxy closes");
+        assert!(reply.is_empty(), "{up}: a reply to a half-closed request: {:?} ({read:?})", String::from_utf8_lossy(&reply));
+        // The handler may have been polled once before the proxy read the end of the stream; if so it
+        // is dropped at once (the upstream connection is not open yet). Wait for that, then look.
+        if begun(&log) > begun_before {
+            settled(&log, before).await;
+        }
+        assert!(h.fake.seen.lock().expect("lock").is_empty(), "{up}: the provider saw a half-closed request");
+        assert!(store.is_empty(), "{up}: captured a half-closed request: {:?}", store.take().captures);
     }
 }
