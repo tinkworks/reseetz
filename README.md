@@ -30,6 +30,8 @@ reseetz is one part of a platform of separate repositories:
   after that redaction.
 
 reseetz is not a scrubber and it does not judge whether a model was right. It shows what was said.
+[docs/threat-model.md](docs/threat-model.md) lists who a receipt and a provider proof defend against,
+what stops each attack, and what they do not show.
 
 ## Layout today
 
