@@ -1645,6 +1645,7 @@ dependencies = [
  "reseetz-core",
  "reseetz-db",
  "reseetz-jobs",
+ "reseetz-receipt",
  "reseetz-server",
  "reseetz-telemetry",
  "reseetz-testkit",
