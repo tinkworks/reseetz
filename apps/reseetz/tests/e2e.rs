@@ -2151,3 +2151,45 @@ fn leak_check_fails_a_run_that_leaves_a_dir_or_a_process() {
     assert_eq!(code, Some(3), "{err}");
     assert!(err.contains("sleep 600"), "{err}");
 }
+
+/// `reseetz key new` writes an owner-only key and prints only its public half; a second run
+/// refuses; `key show` refuses a key that group or others can read.
+#[cfg(unix)]
+#[test]
+fn key_new_refuses_to_overwrite_and_show_refuses_an_open_key() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = reseetz_testkit::Scratch::new("e2e-key");
+    let file = dir.join("key.pk8");
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"))
+            .args(args)
+            .arg("--file")
+            .arg(&file)
+            .env_remove("RESEETZ_KEY_FILE")
+            .output()
+            .expect("reseetz key")
+    };
+    let made = run(&["key", "new"]);
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let public = String::from_utf8_lossy(&made.stdout).trim().to_owned();
+    assert_eq!(public.len(), 64, "{public}");
+    assert_eq!(std::fs::metadata(&file).expect("meta").permissions().mode() & 0o777, 0o600);
+    let private = std::fs::read(&file).expect("read");
+    let private_hex = private.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert!(!String::from_utf8_lossy(&made.stdout).contains(&private_hex));
+    assert!(!String::from_utf8_lossy(&made.stderr).contains(&private_hex));
+
+    let again = run(&["key", "new"]);
+    assert!(!again.status.success());
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already exists"));
+    assert_eq!(std::fs::read(&file).expect("read"), private, "the key is untouched");
+
+    let shown = run(&["key", "show"]);
+    assert_eq!(String::from_utf8_lossy(&shown.stdout).trim(), public);
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+    let open = run(&["key", "show"]);
+    assert!(!open.status.success());
+    assert!(String::from_utf8_lossy(&open.stderr).contains("accessible to others"));
+    assert_eq!(open.stdout, b"");
+}
