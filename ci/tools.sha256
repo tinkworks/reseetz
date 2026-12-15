@@ -10,9 +10,9 @@ aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f  actionlint_1.7
 b7e01d70b917f8b283366576d8bd2366f6c9b856bf1ce96d7c641b825c27a422  lock-rules-x86_64-unknown-linux-musl-v0.2.0.tar.gz
 25d58b233b1ad5f8377a0aeb483e83ef4e2ca3535414cb31010c5a772d5f3a5c  lock-rules-aarch64-unknown-linux-musl-v0.2.0.tar.gz
 7b36cc10984abd6a197cd7e99f748d7ecb4076def10dfaa7862f0a91b0cd564c  lock-rules-aarch64-apple-darwin-v0.2.0.tar.gz
-e5c5fdfbb6bbc0c29db1d1f8d2ce792232e79368658cb7f873e6c674a7406aea  release-plan-x86_64-unknown-linux-musl-v0.2.0.tar.gz
-605597d39cb1b64cab7ef6a57279eee4322009e9f4c15cde91a195d3c58dffde  release-plan-aarch64-unknown-linux-musl-v0.2.0.tar.gz
-4db43c1cf170a70e78ddf6db80f9df7598813dcac55441953052cb927f4e77b2  release-plan-aarch64-apple-darwin-v0.2.0.tar.gz
+c50785c0142936abf2dce40b4c1bcd7e8365450620b6ae61cec592894bfbfc2b  release-plan-x86_64-unknown-linux-musl-v0.4.5.tar.gz
+13f12298309ce19570653c46f9f04bb5a7cea34c2d23d26ff620736e4869aeef  release-plan-aarch64-unknown-linux-musl-v0.4.5.tar.gz
+eaee1fdd2005c84301be1af870b39753cb2e991196d64c12c395c0616989ce2d  release-plan-aarch64-apple-darwin-v0.4.5.tar.gz
 42f52f10ef5cea33f67f2e6228ae37bce487c1eb624527e78d6c0d6701677475  repo-rules-x86_64-unknown-linux-musl-v0.2.0.tar.gz
 4684adf75d36a98a2f575eb9b340419bf3bb218525ab0ea78dda5dfbc03ac21d  repo-rules-aarch64-unknown-linux-musl-v0.2.0.tar.gz
 509ec6bc9a7fffb67f7fad8dfb7965f4f378cd33ac124999cf5755c87bfa57e9  repo-rules-aarch64-apple-darwin-v0.2.0.tar.gz

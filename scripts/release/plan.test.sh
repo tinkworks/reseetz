@@ -38,9 +38,9 @@ asks() {
   [[ "$(tail -n1 "$tmp/calls")" == "$want" ]] || fail "$*: asked $(tail -n1 "$tmp/calls")"
 }
 asks "tag v1.2.0" EVENT=push REF_TYPE=tag REF_NAME=v1.2.0
-asks "push --before abc" EVENT=push REF_TYPE=branch REF_NAME=main BEFORE=abc
+asks "push --before abc --untagged" EVENT=push REF_TYPE=branch REF_NAME=main BEFORE=abc
 asks "manual" EVENT=workflow_dispatch REF_TYPE=branch REF_NAME=x
-asks "pr --branch fix --base HEAD^1 --build-path .github/workflows/release.yml --build-path scripts/release/ --build-path ci/Dockerfile --build-path .dockerignore" \
+asks "pr --branch fix --base HEAD^1 --untagged --build-path .github/workflows/release.yml --build-path scripts/release/ --build-path ci/Dockerfile --build-path .dockerignore" \
   EVENT=pull_request REF_TYPE=branch HEAD_REF=fix
 
 has() { grep -qxF -- "$2" <<<"$1" || fail "no $2 in: $1"; }
