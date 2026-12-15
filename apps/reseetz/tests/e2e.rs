@@ -2763,6 +2763,7 @@ fn verify_help_documents_the_receipt_path_and_flag() {
     assert!(help.contains("RECEIPT"), "positional missing from:\n{help}");
     assert!(help.contains("--require-provider-proof"), "flag missing from:\n{help}");
     assert!(help.contains("--chain"), "chain flag missing from:\n{help}");
+    assert!(help.contains("--json"), "json flag missing from:\n{help}");
 }
 
 /// A 3-receipt chain (seq 0, 1, 2) written as `<seq>.receipt` files into `dir`, linked by
@@ -2845,4 +2846,159 @@ fn verify_chain_with_a_positional_receipt_is_a_usage_error() {
     let out = verify_command(&[paths[0].as_os_str(), "--chain".as_ref(), dir.path().as_os_str()]);
     let text = verify_output_text(&out);
     assert!(!out.status.success(), "--chain plus a positional receipt must fail: {text}");
+}
+
+/// Parses the JSON object `reseetz verify --json` prints on stdout.
+#[cfg(unix)]
+fn verify_json_stdout(out: &std::process::Output) -> serde_json::Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("stdout is not one JSON object ({e}):\n{}", verify_output_text(out)))
+}
+
+/// `verify <complete> --json` prints the full receipt object: capture fields, two parts, no
+/// chain, and the checked/not-checked lists.
+#[cfg(unix)]
+#[test]
+fn verify_json_reports_complete_receipt_fields() {
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    let dir = scratch("verify-json-complete");
+    let path = verify_receipt_file(&dir, "complete-exchange.receipt", &golden_receipt_bytes("complete-exchange.hex"));
+    let out = verify_command(&[path.as_os_str(), "--json".as_ref()]);
+    assert!(out.status.success(), "{}", verify_output_text(&out));
+    let value = verify_json_stdout(&out);
+    assert_eq!(value["valid"], true);
+    assert_eq!(value["mode"], "receipt");
+    assert_eq!(value["path"], path.display().to_string());
+    assert_eq!(value["version"], 1);
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[1u8; 32]).expect("32-byte seed");
+    let signer_hex: String = pair.public_key().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(value["signer"], signer_hex);
+    assert_eq!(value["capture"]["method"], "POST");
+    assert_eq!(value["capture"]["path"], "/v1/messages");
+    assert_eq!(value["capture"]["status"], 200);
+    assert_eq!(value["capture"]["truncated"], false);
+    assert!(value["capture"]["started_ns"].as_u64().is_some());
+    assert!(value["capture"]["elapsed_ns"].as_u64().is_some());
+    assert_eq!(value["capture"]["flags"], 0);
+    let parts = value["parts"].as_array().expect("parts array");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0]["index"], 0);
+    assert_eq!(parts[0]["kind"], 1);
+    assert_eq!(parts[0]["kind_name"], "request body");
+    assert_eq!(parts[0]["commitment"].as_str().expect("commitment").len(), 64);
+    assert_eq!(parts[1]["index"], 1);
+    assert_eq!(parts[1]["kind"], 2);
+    assert_eq!(parts[1]["kind_name"], "response body");
+    assert!(value["chain"].is_null(), "v1 chain must be null: {}", value["chain"]);
+    let checked = value["checked"].as_array().expect("checked array");
+    assert!(checked.iter().any(|v| v == "signature and structure verified"));
+    assert!(checked.iter().any(|v| v == "version, field rules and field ranges verified"));
+    let not_checked = value["not_checked"].as_array().expect("not_checked array");
+    assert_eq!(not_checked.len(), 4);
+    assert!(not_checked.iter().any(|v| v.as_str().is_some_and(|s| s.contains("signer trust"))));
+    assert!(not_checked.iter().any(|v| v.as_str().is_some_and(|s| s.contains("provider proof"))));
+}
+
+/// `verify <truncated> --json` reports the truncated flag in capture.
+#[cfg(unix)]
+#[test]
+fn verify_json_reports_truncated_capture() {
+    let dir = scratch("verify-json-truncated");
+    let path = verify_receipt_file(&dir, "truncated-exchange.receipt", &golden_receipt_bytes("truncated-exchange.hex"));
+    let out = verify_command(&[path.as_os_str(), "--json".as_ref()]);
+    assert!(out.status.success(), "{}", verify_output_text(&out));
+    let value = verify_json_stdout(&out);
+    assert_eq!(value["valid"], true);
+    assert_eq!(value["capture"]["truncated"], true);
+    assert_eq!(value["capture"]["flags"], 1);
+}
+
+/// `verify <flipped> --json` fails non-zero and prints `valid: false` with the crate's reason.
+#[cfg(unix)]
+#[test]
+fn verify_json_reports_rejection_reason() {
+    let dir = scratch("verify-json-flipped");
+    let mut bytes = golden_receipt_bytes("complete-exchange.hex");
+    let last = bytes.len().saturating_sub(1);
+    bytes[last] ^= 0x01;
+    let expected = reseetz_receipt::Receipt::parse(&bytes).expect_err("the crate rejects these bytes").to_string();
+    let path = verify_receipt_file(&dir, "flipped.receipt", &bytes);
+    let out = verify_command(&[path.as_os_str(), "--json".as_ref()]);
+    assert!(!out.status.success(), "a flipped receipt must fail: {}", verify_output_text(&out));
+    let value = verify_json_stdout(&out);
+    assert_eq!(value["valid"], false);
+    let error = value["error"].as_str().expect("error string");
+    assert!(error.contains(&expected), "reason {expected:?} missing from {error:?}");
+}
+
+/// `verify <missing> --json` fails non-zero and prints the path in the error.
+#[cfg(unix)]
+#[test]
+fn verify_json_missing_file_reports_error() {
+    let dir = scratch("verify-json-missing");
+    let missing = dir.join("no-such-receipt.bin");
+    let out = verify_command(&[missing.as_os_str(), "--json".as_ref()]);
+    assert!(!out.status.success(), "a missing file must fail: {}", verify_output_text(&out));
+    let value = verify_json_stdout(&out);
+    assert_eq!(value["valid"], false);
+    let error = value["error"].as_str().expect("error string");
+    assert!(error.contains("no-such-receipt.bin"), "path missing from {error:?}");
+}
+
+/// `verify <good> --json --require-provider-proof` fails non-zero with the provider-proof error.
+#[cfg(unix)]
+#[test]
+fn verify_json_require_provider_proof_reports_error() {
+    let dir = scratch("verify-json-proof");
+    let path = verify_receipt_file(&dir, "complete-exchange.receipt", &golden_receipt_bytes("complete-exchange.hex"));
+    let out = verify_command(&[path.as_os_str(), "--json".as_ref(), "--require-provider-proof".as_ref()]);
+    assert!(!out.status.success(), "provider proof must fail: {}", verify_output_text(&out));
+    let value = verify_json_stdout(&out);
+    assert_eq!(value["valid"], false);
+    let error = value["error"].as_str().expect("error string");
+    assert!(error.contains("provider proof"), "provider proof missing from {error:?}");
+}
+
+/// `verify --chain <dir> --json` on a gap chain exits 0 and reports the receipts, files, gap
+/// and total refused.
+#[cfg(unix)]
+#[test]
+fn verify_json_chain_reports_gap_and_exits_zero() {
+    let dir = scratch("verify-json-chain-gap");
+    let paths = verify_chain_files(dir.path(), [0, 0, 2]);
+    let out = verify_command(&["--chain".as_ref(), dir.path().as_os_str(), "--json".as_ref()]);
+    assert!(out.status.success(), "recorded gaps alone exit 0: {}", verify_output_text(&out));
+    let value = verify_json_stdout(&out);
+    assert_eq!(value["valid"], true);
+    assert_eq!(value["mode"], "chain");
+    assert_eq!(value["directory"], dir.path().display().to_string());
+    assert_eq!(value["receipts"], 3);
+    let files: Vec<String> = paths.iter().map(|path| path.display().to_string()).collect();
+    assert_eq!(value["files"], serde_json::json!(files));
+    assert_eq!(value["problems"], serde_json::json!([]));
+    let gaps = value["gaps"].as_array().expect("gaps array");
+    assert_eq!(gaps.len(), 1);
+    assert_eq!(gaps[0], serde_json::json!({"after_seq": 1, "seq": 2, "refused": 2}));
+    assert_eq!(value["total_refused"], 2);
+    assert_eq!(value["checked"].as_array().expect("checked").len(), 2);
+    assert_eq!(value["not_checked"].as_array().expect("not_checked").len(), 4);
+}
+
+/// `verify --chain <dir> --json` with the middle receipt deleted exits non-zero with the same
+/// failure as text mode, and prints `valid: false` and the chain problems.
+#[cfg(unix)]
+#[test]
+fn verify_json_chain_reports_invalid_chain() {
+    let dir = scratch("verify-json-chain-missing");
+    let paths = verify_chain_files(dir.path(), [0, 0, 0]);
+    std::fs::remove_file(&paths[1]).expect("delete the middle receipt");
+    let text_out = verify_command(&["--chain".as_ref(), dir.path().as_os_str()]);
+    let out = verify_command(&["--chain".as_ref(), dir.path().as_os_str(), "--json".as_ref()]);
+    assert!(!out.status.success(), "a dropped receipt must fail: {}", verify_output_text(&out));
+    assert_eq!(out.status.code(), text_out.status.code(), "json and text modes exit alike");
+    let value = verify_json_stdout(&out);
+    assert_eq!(value["valid"], false);
+    let problems = value["problems"].as_array().expect("problems array");
+    assert!(!problems.is_empty(), "problems must be non-empty");
+    assert!(problems.iter().any(|p| p.as_str().is_some_and(|s| s.contains("missing seq 1"))), "missing seq problem not in {problems:?}");
+    assert!(problems.iter().any(|p| p.as_str().is_some_and(|s| s.contains("broken prev link"))), "broken link problem not in {problems:?}");
 }
