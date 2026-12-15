@@ -112,9 +112,11 @@ is asked to count them. Across receipts, nothing stops a dropped receipt today.
 - The gap reaching a verifier, and a deleted receipt showing: not yet, #50 (a sequence number, the
   previous receipt's hash and the refusal count inside the signed body). A v1 receipt stands alone.
 - A truncated exchange is meant to be flagged, not hidden: `Capture::truncated` and receipt flag
-  bit 0. Tested: #46's `truncated-exchange.hex` example covers the encoding of the flag. Not yet
-  tested: that the proxy sets `truncated` to true on a cut or oversize body (the existing tests assert
-  only false, `tests/proxy.rs:452` and `:512`); #55.
+  bit 0. Tested: #46's `truncated-exchange.hex` example covers the encoding of the flag, and
+  `tests/proxy.rs` the proxy setting it: a response past the capture limit, a request past it, a
+  response cut mid-stream, a response shorter than its `content-length` and a request cut mid-body
+  are flagged, and a body exactly at the limit is not (#55). The request-cut test has the provider
+  answer early; a cut request the provider never answers is an unanswered exchange (below).
 - Not stopped even after #50: a user who starts a new chain, uses a second key, or sends requests
   without reseetz. See [What is not shown](#what-a-receipt-and-a-proof-do-not-show). A notary that
   keeps its own log per key (#15) could narrow this for proven exchanges; that is a design option, not
@@ -204,8 +206,8 @@ over a network rather than loopback. Between the prover and the notary: tamper w
 
 **Claimed.** Between the proxy and the provider, the API key does not cross the network in the clear,
 and an attacker cannot inject bytes that verify as the provider's. Between the agent and the proxy,
-the key crosses a network only under TLS: see the first item below. A cut exchange is meant to be
-flagged, but that is not yet tested (#55).
+the key crosses a network only under TLS: see the first item below. A cut exchange is flagged
+(tested, #55).
 
 **Stopped by.**
 
@@ -230,7 +232,7 @@ flagged, but that is not yet tested (#55).
   (`an_unanswered_exchange_is_not_captured`,
   `a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout`). It is also not counted, so it
   leaves no gap a reader can see; #50 is asked to count it. A body cut mid-stream is captured with
-  `truncated` meant to be set; not yet tested, #55.
+  `truncated` set (`a_response_cut_mid_stream_is_flagged_and_keeps_what_passed`, #55).
 - Injected bytes: TLS record authentication, and under MPC-TLS the notary's share of the keys.
 - TLS 1.2: TLSNotary proves only TLS 1.2 sessions today, and api.anthropic.com accepts both 1.2 and
   1.3 (probe in #41). Forcing 1.2 for a proven session is a downgrade, recorded as a cost; #42 tracks
