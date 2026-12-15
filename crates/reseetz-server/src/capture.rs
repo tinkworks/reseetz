@@ -281,6 +281,8 @@ impl Capturer {
 
     /// Starts an exchange: reads the clock now and keeps only the method and path.
     pub(crate) fn begin(&self, method: &http::Method, uri: &http::Uri) -> Exchange {
+        // Method and path only, as for a capture.
+        tracing::trace!(method = %method, path = %uri.path(), "exchange begun");
         Exchange {
             shared: Arc::new(ExchangeShared {
                 capturer: self.clone(),
