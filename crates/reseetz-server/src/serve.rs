@@ -31,8 +31,32 @@ impl Default for ServeOptions {
 /// Serves `app` on `listener` until `shutdown` resolves, then drains connections for at most
 /// `shutdown_timeout`.
 pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutdown: impl Future<Output = ()>) -> std::io::Result<()> {
+    serve_with(listener, app, opts, HalfClose::Close, shutdown).await
+}
+
+/// What the HTTP/1 server does when an agent half-closes (stops sending, keeps reading).
+#[derive(Clone, Copy)]
+enum HalfClose {
+    /// hyper's default: the connection ends, with any request in flight (the API server).
+    Close,
+    /// A request whose end has arrived is still served, and its response written; the connection
+    /// closes after it (the proxy, #68). A body still short of its length then fails as cut.
+    Serve,
+}
+
+async fn serve_with(
+    listener: TcpListener,
+    app: Router,
+    opts: ServeOptions,
+    half_close: HalfClose,
+    shutdown: impl Future<Output = ()>,
+) -> std::io::Result<()> {
     let mut builder = Builder::new(TokioExecutor::new());
-    builder.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
+    builder
+        .http1()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(Duration::from_secs(10))
+        .half_close(matches!(half_close, HalfClose::Serve));
     // RFC 8441: lets `WebSocketUpgrade` accept WebSockets over HTTP/2.
     builder.http2().timer(hyper_util::rt::TokioTimer::new()).enable_connect_protocol();
     let acceptor = opts.tls.map(TlsAcceptor::from);
@@ -123,6 +147,11 @@ pub fn check_plaintext_listener(addr: SocketAddr, tls: bool) -> Result<(), Plain
 /// only this function accepts, so the proxy cannot be served any other way and the check has no
 /// override. It looks at the bound address only: host-level forwarding the operator sets up (DNAT,
 /// a relay) is outside it.
+///
+/// Its HTTP/1 server allows a half-close (#68): a request that has arrived whole is forwarded and
+/// answered even when the agent stopped sending, or hung up, right after it. TCP does not tell a
+/// hang-up with a FIN from a half-close, and the server stops reading once the request is in, so a
+/// hang-up is noticed only when the answer is written. HTTP/2 and keep-alive are unchanged.
 pub async fn serve_proxy(
     listener: TcpListener,
     app: ProxyApp,
@@ -130,7 +159,7 @@ pub async fn serve_proxy(
     shutdown: impl Future<Output = ()>,
 ) -> std::io::Result<()> {
     check_plaintext_listener(listener.local_addr()?, opts.tls.is_some())?;
-    serve(listener, app.0, opts, shutdown).await
+    serve_with(listener, app.0, opts, HalfClose::Serve, shutdown).await
 }
 
 /// Resolves on Ctrl-C or SIGTERM.

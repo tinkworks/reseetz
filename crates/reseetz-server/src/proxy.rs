@@ -17,6 +17,11 @@
 //! client started reading it, been dropped short of its end (see [`crate::capture`]); nothing waits
 //! or is spawned for it.
 //!
+//! [`crate::serve_proxy`] allows an HTTP/1 agent to half-close (#68): once a request has arrived
+//! whole, the server stops reading the connection, so the request is forwarded, answered and
+//! captured even when the agent half-closed or hung up right after sending it. The provider may
+//! bill it. A body still short of its length when the agent stops sending is a cut, as above.
+//!
 //! The API key travels in `x-api-key` or `Authorization`. The proxy forwards it and never logs a
 //! header or stores one in a capture; it marks both values sensitive, so `Debug` output redacts
 //! them and HTTP/2 never indexes them. Start the proxy with [`crate::serve_proxy`]: it refuses a

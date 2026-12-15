@@ -945,6 +945,102 @@ async fn a_complete_exchange_is_captured_unchanged() {
     }
 }
 
+// An HTTP/1 agent that half-closes once its request is sent (#68): the proxy's server allows a
+// half-close, so the request is forwarded, answered and captured like any other.
+
+/// The recorded request, raw, as an HTTP/1.1 agent that closes the connection after one exchange sends it.
+fn raw_messages_request() -> Vec<u8> {
+    let mut req = format!(
+        "POST /v1/messages HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        REQUEST_BODY.len()
+    )
+    .into_bytes();
+    req.extend_from_slice(REQUEST_BODY.as_bytes());
+    req
+}
+
+#[tokio::test]
+async fn an_http1_agent_that_half_closes_after_a_whole_request_gets_its_answer_and_a_whole_capture() {
+    for (up, alpn) in UPSTREAMS {
+        let (store, capturer) = capturing(&FakeClock::default());
+        let h = harness_with(alpn, Some(capturer)).await;
+        h.fake.release.notify_one();
+        // The request, body and EOF arrive together: without half-close the server would end the
+        // connection before it ran the handler, and the agent would get nothing (#66).
+        let resp = raw_bytes(h.proxy, &raw_messages_request(), Agent::StopSending).await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{up}: {resp}");
+        // Chunked: each event is in the body as it was sent.
+        for chunk in SSE_CHUNKS {
+            assert!(resp.contains(chunk), "{up}: the answer is missing {chunk:?}: {resp}");
+        }
+        assert_eq!(h.fake.seen.lock().expect("lock")[0].body, REQUEST_BODY.as_bytes(), "{up}");
+        let c = only_capture(&store).await;
+        assert_eq!((c.method.as_str(), c.path.as_str(), c.status), ("POST", "/v1/messages", 200), "{up}");
+        assert_eq!(c.request_body, REQUEST_BODY.as_bytes(), "{up}");
+        assert_eq!(c.response_body, SSE_CHUNKS.concat().as_bytes(), "{up}");
+        assert!(!c.truncated, "{up}: a whole exchange from a half-closed agent was flagged");
+    }
+}
+
+#[tokio::test]
+async fn an_http1_agent_that_hangs_up_after_a_whole_request_is_still_forwarded_and_captured() {
+    // The agent sends its whole request and closes the connection: with a FIN, which the proxy
+    // cannot tell from a half-close, or with an RST (linger 0). The server no longer watches the
+    // connection once a request has arrived whole, so either way the request is forwarded and the
+    // provider answers (and may bill it). The agent's leaving shows only when the answer is
+    // written: after an RST a write fails; after a FIN the first write is answered with an RST and
+    // a later one fails. Where the writes fall is timing, so the capture keeps the answer up to the
+    // failed write, flagged unless the whole answer and its end got out.
+    use tokio::io::AsyncWriteExt;
+    for rst in [false, true] {
+        for (up, alpn) in UPSTREAMS {
+            let what = format!("{up}, {}", if rst { "rst" } else { "fin" });
+            let (store, capturer) = capturing(&FakeClock::default());
+            let h = harness_with(alpn, Some(capturer)).await;
+            h.fake.release.notify_one();
+            let s = {
+                let mut s = TcpStream::connect(h.proxy).await.expect("connect");
+                s.write_all(&raw_messages_request()).await.expect("write");
+                s
+            };
+            if rst {
+                s.set_zero_linger().expect("linger 0");
+            }
+            drop(s);
+            let c = only_capture(&store).await;
+            assert_eq!(h.fake.seen.lock().expect("lock")[0].body, REQUEST_BODY.as_bytes(), "{what}: not forwarded whole");
+            assert_eq!((c.method.as_str(), c.path.as_str(), c.status), ("POST", "/v1/messages", 200), "{what}");
+            assert_eq!(c.request_body, REQUEST_BODY.as_bytes(), "{what}: the request was whole");
+            let whole = SSE_CHUNKS.concat();
+            assert!(whole.as_bytes().starts_with(&c.response_body), "{what}: not a prefix of the answer");
+            assert!(c.truncated || c.response_body == whole.as_bytes(), "{what}: a short answer was not flagged");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_http1_agent_that_half_closes_mid_body_is_still_a_cut() {
+    // The agent promises 1000 bytes, sends 200 and half-closes: half-close does not make a short
+    // body whole. The provider sees the request break, the agent gets a 502, and the capture keeps
+    // the prefix, flagged.
+    for (up, alpn) in UPSTREAMS {
+        let (store, capturer) = capturing(&FakeClock::default());
+        let h = harness_with(alpn, Some(capturer)).await;
+        let prefix = letters(EARLY_PREFIX_LEN);
+        let mut req = format!(
+            "POST /v1/silent HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n"
+        )
+        .into_bytes();
+        req.extend_from_slice(&prefix);
+        let resp = raw_bytes(h.proxy, &req, Agent::StopSending).await;
+        assert!(resp.starts_with("HTTP/1.1 502"), "{up}: {resp}");
+        let c = only_capture(&store).await;
+        assert!(c.truncated, "{up}: a body cut by a half-close was not flagged");
+        assert!(c.request_body == prefix, "{up}: not exactly the prefix received: {:?}", String::from_utf8_lossy(&c.request_body));
+        assert_eq!((c.status, c.response_body.as_slice()), (0, &b""[..]), "{up}: no provider said anything");
+    }
+}
+
 // An HTTP/2 agent in front of an HTTP/1.1 upstream (#58): when the agent goes away, the server
 // drops `forward` first, and the upstream client then drops the request body without reading it
 // to the error. The cut must still be captured.
@@ -1181,10 +1277,10 @@ impl Stalled {
     /// one. A black hole gives no sign, so for one this waits until `log` shows an exchange begun
     /// after `before` (see [`begun`]): `forward` then waits in the upstream client's connect.
     ///
-    /// Before this, the agent must not leave. An HTTP/1 agent that half-closes or hangs up right
-    /// after its whole request can have its request, body and EOF read in one go; the server then
-    /// ends the connection ("connection closed before message completed") before it ever polls
-    /// the handler, so no exchange begins, and none ends (#66).
+    /// The agent leaves only after this, so it leaves while the upstream client waits. (Before
+    /// #68, an HTTP/1 agent that left right after its whole request could have its request, body
+    /// and EOF read in one go, and the server ended the connection before it ran the handler, #66.
+    /// The proxy's server now allows a half-close, so the handler runs either way.)
     async fn proxy_waiting(&self, how: Stall, log: &Mutex<Vec<u8>>, before: usize) {
         match how {
             Stall::SilentTls => self.accepted.notified().await,
@@ -1224,6 +1320,11 @@ fn unanswered(log: &Mutex<Vec<u8>>) -> usize {
     log.matches("exchange abandoned").count() + log.matches("upstream request failed").count()
 }
 
+/// The log lines that say the agent went away while the exchange waited: the server dropped `forward`.
+fn abandoned(log: &Mutex<Vec<u8>>) -> usize {
+    String::from_utf8_lossy(&log.lock().expect("lock")).matches("exchange abandoned").count()
+}
+
 async fn settled(log: &Mutex<Vec<u8>>, before: usize) {
     reseetz_core::wait::until(
         &reseetz_core::clock::System,
@@ -1239,8 +1340,9 @@ async fn settled(log: &Mutex<Vec<u8>>, before: usize) {
 #[tokio::test]
 async fn an_http1_agent_that_leaves_before_the_upstream_reads_its_body_is_not_captured() {
     // The agent sends its whole body (finding A: it was stored as cut) or 200 of 1000 bytes
-    // (finding B), then hangs up or half-closes. Either the server drops `forward`, or the upstream
-    // request fails and the agent gets a 502; nothing is stored.
+    // (finding B), then hangs up or half-closes. The server allows a half-close and reads no more
+    // once the request head is in (#68), so it never drops `forward` for this: the upstream request
+    // fails at the stall limit, and an agent that half-closed reads the 502. Nothing is stored.
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let log = collect_logs();
     // Filling a black hole's accept queue takes a probe wait, so one serves every case; a silent-TLS
@@ -1265,7 +1367,7 @@ async fn an_http1_agent_that_leaves_before_the_upstream_reads_its_body_is_not_ca
                 )
                 .into_bytes();
                 req.extend_from_slice(&letters(sent));
-                let (before, begun_before) = (unanswered(&log), begun(&log));
+                let (before, begun_before, abandoned_before) = (unanswered(&log), begun(&log), abandoned(&log));
                 let mut s = TcpStream::connect(proxy).await.expect("connect");
                 s.write_all(&req).await.expect("write");
                 stalled.proxy_waiting(how, &log, begun_before).await;
@@ -1274,11 +1376,15 @@ async fn an_http1_agent_that_leaves_before_the_upstream_reads_its_body_is_not_ca
                 } else {
                     s.shutdown().await.expect("half-close");
                     let mut resp = Vec::new();
-                    let read = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut resp)).await.expect("the proxy closes");
+                    tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut resp))
+                        .await
+                        .expect("the proxy closes")
+                        .expect("the 502 is read whole");
                     let resp = String::from_utf8_lossy(&resp);
-                    assert!(read.is_err() || resp.is_empty() || resp.starts_with("HTTP/1.1 502"), "{what}: {resp}");
+                    assert!(resp.starts_with("HTTP/1.1 502"), "{what}: {resp}");
                 }
                 settled(&log, before).await;
+                assert_eq!(abandoned(&log), abandoned_before, "{what}: the server dropped `forward`");
                 assert!(store.is_empty(), "{what}: stored a request the upstream never read: {:?}", store.take().captures);
             }
         }
