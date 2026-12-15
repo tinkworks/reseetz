@@ -32,6 +32,13 @@ impl Default for ServeOptions {
 /// `shutdown_timeout`.
 pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutdown: impl Future<Output = ()>) -> std::io::Result<()> {
     let mut builder = Builder::new(TokioExecutor::new());
+    // `half_close` stays off (#68), and the proxy relies on it. With it off, hyper reads the end of an
+    // HTTP/1 agent's stream as a hang-up and drops the handler, so the upstream request to the
+    // provider is cancelled when the agent leaves while it waits. With it on, the handler would run
+    // on after the agent left, and hyper cannot tell a half-close (FIN, still reading) from a full
+    // close. The cost: an agent that half-closes after a complete request gets an empty reply and
+    // nothing is forwarded or captured (not yet counted: #50). Pinned by the `hangs_up`,
+    // `leaves_while` and `half_closes` tests in `tests/proxy.rs`.
     builder.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
     // RFC 8441: lets `WebSocketUpgrade` accept WebSockets over HTTP/2.
     builder.http2().timer(hyper_util::rt::TokioTimer::new()).enable_connect_protocol();
