@@ -27,6 +27,11 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Buf {
     }
 }
 
+fn lines(buf: &Buf) -> Vec<String> {
+    let all = String::from_utf8(buf.0.lock().expect("lock").clone()).expect("utf8");
+    all.lines().map(str::to_string).collect()
+}
+
 #[test]
 fn a_refusal_logs_counts_and_nothing_of_the_exchange() {
     let buf = Buf::default();
@@ -34,7 +39,7 @@ fn a_refusal_logs_counts_and_nothing_of_the_exchange() {
         tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(buf.clone()).finish(),
     );
     let store = CaptureStore::with_limits(Limits { max_captures: 0, max_bytes: 10 });
-    let capture = Capture {
+    let capture = || Capture {
         method: "POST".into(),
         path: "/secret-path".into(),
         request_body: b"sk-ant-secret".to_vec(),
@@ -44,8 +49,19 @@ fn a_refusal_logs_counts_and_nothing_of_the_exchange() {
         elapsed: Duration::ZERO,
         truncated: false,
     };
-    assert!(!store.push(capture));
-    let logs = String::from_utf8(buf.0.lock().expect("lock").clone()).expect("utf8");
-    assert!(logs.contains("capture store full"), "{logs}");
+    assert!(!store.push(capture()));
+    let first = lines(&buf);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].contains("capture store full"), "{first:?}");
+    // Further refusals log at 2, 4, 8, ...: 3 more pushes (counts 2, 3, 4) add two lines.
+    for _ in 0..3 {
+        assert!(!store.push(capture()));
+    }
+    assert_eq!(lines(&buf).len(), 3);
+    // A take starts a new outage, whose first refusal logs again however many came before.
+    assert_eq!(store.take().refused_after, 4);
+    assert!(!store.push(capture()));
+    assert_eq!(lines(&buf).len(), 4);
+    let logs = lines(&buf).join("\n");
     assert!(!logs.contains("secret") && !logs.contains("POST"), "{logs}");
 }
