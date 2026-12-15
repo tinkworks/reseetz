@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod methods;
 pub mod proxy;
 mod serve;
+pub mod signing;
 mod state;
 mod store;
 mod traffic;

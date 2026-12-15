@@ -12,8 +12,10 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use reseetz_core::clock::Fake as FakeClock;
 use reseetz_server::capture::{CaptureStore, Capturer};
 use reseetz_server::proxy::{self, Upstream};
+use reseetz_server::signing::ReceiptSigner;
 use reseetz_server::{ServeOptions, serve, serve_proxy};
 use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -658,6 +660,125 @@ async fn a_refused_exchange_is_not_logged_as_captured() {
     let logs = String::from_utf8(log.lock().expect("lock").clone()).expect("utf8 log");
     assert!(logs.contains("exchange not captured"), "{logs}");
     assert!(!logs.contains("exchange captured"), "{logs}");
+}
+
+/// A signer on a seed keypair writing receipts into `dir`; returns it and the public key.
+fn test_signer(dir: &Path, seed: u8) -> (Arc<ReceiptSigner>, [u8; reseetz_receipt::SIGNER_LEN]) {
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("32-byte seed");
+    let mut public = [0u8; reseetz_receipt::SIGNER_LEN];
+    public.copy_from_slice(pair.public_key().as_ref());
+    (Arc::new(ReceiptSigner::new(pair, public, dir.to_path_buf())), public)
+}
+
+/// The files in `dir`, sorted (empty until the signer makes it).
+fn receipt_dir_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(read) => read.map(|e| e.expect("entry").path()).collect(),
+        Err(_) => Vec::new(),
+    };
+    files.sort();
+    files
+}
+
+/// The one receipt in `dir`, waited for: signing happens as the response ends, on the proxy's
+/// task, so the agent's finished body does not by itself prove the file landed yet.
+async fn only_receipt(dir: &Path) -> PathBuf {
+    reseetz_core::wait::until(
+        &reseetz_core::clock::System,
+        &reseetz_client::TokioSleeper,
+        "the receipt to be written",
+        reseetz_core::wait::Budget::TEST,
+        || receipt_dir_files(dir).iter().find(|p| p.extension().is_some_and(|e| e == "receipt")).cloned(),
+    )
+    .await
+    .expect("receipt written")
+}
+
+fn salt_at(salts: &[u8], index: usize) -> [u8; reseetz_receipt::SALT_LEN] {
+    let start = index * reseetz_receipt::SALT_LEN;
+    let mut salt = [0u8; reseetz_receipt::SALT_LEN];
+    salt.copy_from_slice(salts.get(start..start + reseetz_receipt::SALT_LEN).expect("64 salt bytes"));
+    salt
+}
+
+#[tokio::test]
+async fn an_exchange_through_the_proxy_is_signed_at_capture_time() {
+    let scratch = reseetz_testkit::Scratch::new("proxy-signed");
+    let dir = scratch.path().join("receipts");
+    let (signer, public) = test_signer(&dir, 11);
+    let store = CaptureStore::default();
+    let capturer = Capturer::new(store.clone(), Arc::new(FakeClock::default())).with_signer(signer);
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    h.fake.release.notify_one();
+    let resp = agent(h.proxy, false, messages_request(h.proxy, false)).await;
+    let got = resp.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(got, SSE_CHUNKS.concat().as_bytes(), "signing changed what the agent saw");
+
+    let receipt_path = only_receipt(&dir).await;
+    let files = receipt_dir_files(&dir);
+    assert_eq!(files.len(), 2, "exactly one receipt and its salts sidecar: {files:?}");
+    assert!(files.iter().any(|p| p.as_os_str().to_string_lossy().ends_with(".receipt.salts")), "{files:?}");
+
+    // The store still holds the capture, unchanged.
+    let captures = store.take().captures;
+    assert_eq!(captures.len(), 1);
+    let c = &captures[0];
+    assert_eq!((c.method.as_str(), c.path.as_str(), c.status), ("POST", "/v1/messages", 200));
+    assert_eq!(c.request_body, REQUEST_BODY.as_bytes());
+    assert_eq!(c.response_body, SSE_CHUNKS.concat().as_bytes());
+
+    // The receipt parses, names the key, and both stored bodies disclose against it.
+    let receipt_bytes = std::fs::read(&receipt_path).expect("receipt file");
+    let receipt = reseetz_receipt::Receipt::parse(&receipt_bytes).expect("receipt verifies");
+    assert_eq!(receipt.signer, public);
+    let salts = std::fs::read(dir.join("00000000000000000000.receipt.salts")).expect("salts sidecar");
+    assert_eq!(salts.len(), 2 * reseetz_receipt::SALT_LEN);
+    assert_eq!(receipt.check_disclosed(0, reseetz_receipt::PART_KIND_REQUEST_BODY, &salt_at(&salts, 0), &c.request_body), Ok(()));
+    assert_eq!(receipt.check_disclosed(1, reseetz_receipt::PART_KIND_RESPONSE_BODY, &salt_at(&salts, 1), &c.response_body), Ok(()));
+
+    // Done when (#4): one changed byte of either stored body breaks its commitment...
+    for (index, kind, body) in [
+        (0usize, reseetz_receipt::PART_KIND_REQUEST_BODY, &c.request_body),
+        (1usize, reseetz_receipt::PART_KIND_RESPONSE_BODY, &c.response_body),
+    ] {
+        let mut changed = body.clone();
+        changed[0] ^= 0x01;
+        assert_eq!(
+            receipt.check_disclosed(index, kind, &salt_at(&salts, index), &changed),
+            Err(reseetz_receipt::Error::CommitmentMismatch),
+            "index {index}"
+        );
+    }
+    // ...and one changed byte of the receipt file fails it outright.
+    for at in [0, receipt_bytes.len() / 2, receipt_bytes.len() - 1] {
+        let mut changed = receipt_bytes.clone();
+        changed[at] ^= 0x01;
+        assert!(reseetz_receipt::Receipt::parse(&changed).is_err(), "receipt byte {at} flip was accepted");
+    }
+}
+
+#[tokio::test]
+async fn an_exchange_the_store_refuses_is_still_signed() {
+    let scratch = reseetz_testkit::Scratch::new("proxy-signed-refused-store");
+    let dir = scratch.path().join("receipts");
+    let (signer, _public) = test_signer(&dir, 12);
+    let store =
+        CaptureStore::with_limits(reseetz_server::capture::Limits { max_captures: 0, max_bytes: reseetz_server::capture::MIN_MAX_BYTES })
+            .expect("limits");
+    let capturer = Capturer::new(store.clone(), Arc::new(FakeClock::default())).with_signer(signer.clone());
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    h.fake.release.notify_one();
+    let resp = agent(h.proxy, false, messages_request(h.proxy, false)).await;
+    let got = resp.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(got, SSE_CHUNKS.concat().as_bytes(), "the store refusal touched the exchange");
+
+    let t = store.take();
+    assert_eq!((t.captures.len(), t.refused_after), (0, 1), "the store refused the push");
+    // Signing is independent of store acceptance: the receipt file is the durable record.
+    let receipt_path = only_receipt(&dir).await;
+    assert!(reseetz_receipt::Receipt::parse(&std::fs::read(receipt_path).expect("receipt file")).is_ok());
+    assert_eq!(signer.refusals(), reseetz_server::signing::RefusalCounts::default());
 }
 
 #[tokio::test]
