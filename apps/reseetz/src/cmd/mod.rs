@@ -14,6 +14,7 @@ pub(crate) mod proxy;
 pub(crate) mod scaffold;
 pub(crate) mod serve;
 pub(crate) mod token;
+pub(crate) mod verify;
 pub(crate) mod ws;
 
 use std::path::Path;

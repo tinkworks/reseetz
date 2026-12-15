@@ -42,6 +42,7 @@ reseetz-client.workspace = true
 reseetz-core.workspace = true
 reseetz-db.workspace = true
 reseetz-jobs.workspace = true
+reseetz-receipt.workspace = true
 reseetz-server.workspace = true
 reseetz-tls.workspace = true
 reseetz-tokens.workspace = true

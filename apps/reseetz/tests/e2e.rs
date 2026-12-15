@@ -2475,3 +2475,291 @@ fn proxy_help_lists_every_flag() {
     let key_flags: Vec<&str> = help.split_whitespace().filter(|w| w.starts_with("--key")).collect();
     assert!(key_flags.iter().all(|f| *f == "--key-file"), "the key is passed as a file only: {key_flags:?}");
 }
+
+/// Runs `reseetz verify` with `args`, reading nothing from the host: no `RESEETZ_*` log variable
+/// is inherited.
+#[cfg(unix)]
+fn verify_command(args: &[&std::ffi::OsStr]) -> std::process::Output {
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"));
+    cmd.arg("verify").args(args).stdin(std::process::Stdio::null());
+    for var in ["RESEETZ_LOG_FORMAT", "RUST_LOG", "OTEL_EXPORTER_OTLP_ENDPOINT"] {
+        cmd.env_remove(var);
+    }
+    cmd.output().expect("reseetz verify")
+}
+
+#[cfg(unix)]
+fn verify_output_text(out: &std::process::Output) -> String {
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+/// The decoded bytes of a golden receipt in docs/receipt-examples (stored as one line of hex).
+#[cfg(unix)]
+fn golden_receipt_bytes(file: &str) -> Vec<u8> {
+    let text = repo_file(&format!("docs/receipt-examples/{file}"));
+    text.trim()
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let s = std::str::from_utf8(pair).expect("hex is ASCII");
+            u8::from_str_radix(s, 16).expect("hex")
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn verify_receipt_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).expect("write receipt copy");
+    path
+}
+
+/// `reseetz verify path` fails, and its output carries the `reseetz-receipt` crate's reason for
+/// these bytes, verbatim.
+#[cfg(unix)]
+fn assert_verify_rejects(path: &std::path::Path, bytes: &[u8]) {
+    let expected = reseetz_receipt::Receipt::parse(bytes).expect_err("the crate rejects these bytes").to_string();
+    let out = verify_command(&[path.as_os_str()]);
+    let text = verify_output_text(&out);
+    assert!(!out.status.success(), "verify unexpectedly passed: {text}");
+    assert!(text.contains(&expected), "reason {expected:?} missing from: {text}");
+}
+
+#[cfg(unix)]
+fn cbor_head(out: &mut Vec<u8>, base: u8, n: u64) {
+    if let Ok(b) = u8::try_from(n) {
+        if b < 24 {
+            out.push(base | b);
+        } else {
+            out.push(base | 0x18);
+            out.push(b);
+        }
+    } else if let Ok(v) = u16::try_from(n) {
+        out.push(base | 0x19);
+        out.extend(v.to_be_bytes());
+    } else if let Ok(v) = u32::try_from(n) {
+        out.push(base | 0x1a);
+        out.extend(v.to_be_bytes());
+    } else {
+        out.push(base | 0x1b);
+        out.extend(n.to_be_bytes());
+    }
+}
+
+#[cfg(unix)]
+fn cbor_uint(out: &mut Vec<u8>, n: u64) {
+    cbor_head(out, 0x00, n);
+}
+
+#[cfg(unix)]
+fn cbor_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+    cbor_head(out, 0x40, u64::try_from(bytes.len()).expect("length fits"));
+    out.extend(bytes);
+}
+
+#[cfg(unix)]
+fn cbor_text(out: &mut Vec<u8>, text: &str) {
+    cbor_head(out, 0x60, u64::try_from(text.len()).expect("length fits"));
+    out.extend(text.as_bytes());
+}
+
+/// A body encoded without the writer's checks (mirroring reseetz-receipt's test-only `Raw`):
+/// valid, or with one extra capture field when `extra_capture_field` is set.
+#[cfg(unix)]
+fn verify_raw_body(extra_capture_field: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    cbor_head(&mut out, 0xa0, 3);
+    cbor_uint(&mut out, 1);
+    cbor_head(&mut out, 0xa0, if extra_capture_field { 7 } else { 6 });
+    cbor_uint(&mut out, 1);
+    cbor_text(&mut out, "POST");
+    cbor_uint(&mut out, 2);
+    cbor_text(&mut out, "/v1/messages");
+    cbor_uint(&mut out, 3);
+    cbor_uint(&mut out, 200);
+    cbor_uint(&mut out, 4);
+    cbor_uint(&mut out, 0);
+    cbor_uint(&mut out, 5);
+    cbor_uint(&mut out, 0);
+    cbor_uint(&mut out, 6);
+    cbor_uint(&mut out, 0);
+    if extra_capture_field {
+        cbor_uint(&mut out, 7);
+        cbor_uint(&mut out, 0);
+    }
+    cbor_uint(&mut out, 2);
+    cbor_uint(&mut out, 0);
+    cbor_uint(&mut out, 3);
+    cbor_head(&mut out, 0x80, 2);
+    for kind in [1u64, 2] {
+        cbor_head(&mut out, 0xa0, 2);
+        cbor_uint(&mut out, 1);
+        cbor_uint(&mut out, kind);
+        cbor_uint(&mut out, 2);
+        cbor_bytes(&mut out, &[0u8; 32]);
+    }
+    out
+}
+
+/// An envelope around `body_bytes`, validly signed under `version` with the seed-1 key, whatever
+/// the body holds — so a rejection can only come from the rule under test.
+#[cfg(unix)]
+fn verify_sign_raw(body_bytes: &[u8], version: u64) -> Vec<u8> {
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[1u8; 32]).expect("32-byte seed");
+    let mut signer = [0u8; 32];
+    signer.copy_from_slice(pair.public_key().as_ref());
+    let message = reseetz_receipt::signed_message(version, body_bytes);
+    let mut signature = [0u8; 64];
+    signature.copy_from_slice(pair.sign(&message).as_ref());
+    let mut out = Vec::new();
+    cbor_head(&mut out, 0xa0, 4);
+    cbor_uint(&mut out, 1);
+    cbor_uint(&mut out, version);
+    cbor_uint(&mut out, 2);
+    cbor_bytes(&mut out, body_bytes);
+    cbor_uint(&mut out, 3);
+    cbor_bytes(&mut out, &signer);
+    cbor_uint(&mut out, 4);
+    cbor_bytes(&mut out, &signature);
+    out
+}
+
+/// The golden complete-exchange receipt verifies at the CLI, and the report names what was
+/// checked (signature, structure, the seed-1 signer, the capture) and what was not.
+#[cfg(unix)]
+#[test]
+fn verify_golden_complete_receipt_reports_checked_and_not_checked() {
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+    let dir = scratch("verify-complete");
+    let path = verify_receipt_file(&dir, "complete-exchange.receipt", &golden_receipt_bytes("complete-exchange.hex"));
+    let out = verify_command(&[path.as_os_str()]);
+    assert!(out.status.success(), "{}", verify_output_text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let pair = Ed25519KeyPair::from_seed_unchecked(&[1u8; 32]).expect("32-byte seed");
+    let signer_hex: String = pair.public_key().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    for want in [
+        "valid",
+        "signature and structure verified",
+        signer_hex.as_str(),
+        "POST",
+        "/v1/messages",
+        "200",
+        "not checked",
+        "signer trust",
+        "provider proof",
+    ] {
+        assert!(stdout.contains(want), "{want:?} missing from:\n{stdout}");
+    }
+}
+
+/// The golden truncated-exchange receipt verifies, and the report says it is truncated.
+#[cfg(unix)]
+#[test]
+fn verify_golden_truncated_receipt_reports_truncated() {
+    let dir = scratch("verify-truncated");
+    let path = verify_receipt_file(&dir, "truncated-exchange.receipt", &golden_receipt_bytes("truncated-exchange.hex"));
+    let out = verify_command(&[path.as_os_str()]);
+    assert!(out.status.success(), "{}", verify_output_text(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(stdout.contains("valid") && stdout.contains("truncated"), "report missing verdict/truncated:\n{stdout}");
+}
+
+/// One flipped byte in a copy of the golden receipt (in its signature) is rejected at the CLI
+/// with the crate's reason.
+#[cfg(unix)]
+#[test]
+fn verify_rejects_a_receipt_with_a_flipped_byte() {
+    let dir = scratch("verify-flipped");
+    let mut bytes = golden_receipt_bytes("complete-exchange.hex");
+    let last = bytes.len().saturating_sub(1);
+    bytes[last] ^= 0x01;
+    let path = verify_receipt_file(&dir, "flipped.receipt", &bytes);
+    assert_verify_rejects(&path, &bytes);
+}
+
+/// A file cut in half is rejected at the CLI with the crate's reason.
+#[cfg(unix)]
+#[test]
+fn verify_rejects_a_truncated_file() {
+    let dir = scratch("verify-half");
+    let good = golden_receipt_bytes("complete-exchange.hex");
+    let bytes = &good[..good.len() / 2];
+    let path = verify_receipt_file(&dir, "half.receipt", bytes);
+    assert_verify_rejects(&path, bytes);
+}
+
+/// An empty file is rejected at the CLI with the crate's reason.
+#[cfg(unix)]
+#[test]
+fn verify_rejects_an_empty_file() {
+    let dir = scratch("verify-empty");
+    let path = verify_receipt_file(&dir, "empty.receipt", &[]);
+    assert_verify_rejects(&path, &[]);
+}
+
+/// An oversized input is rejected at the CLI with the crate's reason.
+#[cfg(unix)]
+#[test]
+fn verify_rejects_an_oversized_file() {
+    let dir = scratch("verify-oversized");
+    let bytes = vec![0u8; reseetz_receipt::MAX_RECEIPT_BYTES + 1];
+    let path = verify_receipt_file(&dir, "oversized.receipt", &bytes);
+    assert_verify_rejects(&path, &bytes);
+}
+
+/// A validly signed version 2 receipt is rejected at the CLI: the reason names the version.
+#[cfg(unix)]
+#[test]
+fn verify_rejects_an_unknown_version() {
+    let dir = scratch("verify-version");
+    let bytes = verify_sign_raw(&verify_raw_body(false), 2);
+    let path = verify_receipt_file(&dir, "version-2.receipt", &bytes);
+    assert_verify_rejects(&path, &bytes);
+}
+
+/// A validly signed body with an extra capture field is rejected at the CLI: the reason names
+/// the fields.
+#[cfg(unix)]
+#[test]
+fn verify_rejects_an_unknown_field() {
+    let dir = scratch("verify-field");
+    let bytes = verify_sign_raw(&verify_raw_body(true), 1);
+    let path = verify_receipt_file(&dir, "extra-field.receipt", &bytes);
+    assert_verify_rejects(&path, &bytes);
+}
+
+/// A missing receipt file fails non-zero and the message names the path.
+#[cfg(unix)]
+#[test]
+fn verify_missing_file_fails_and_names_the_path() {
+    let dir = scratch("verify-missing");
+    let missing = dir.join("no-such-receipt.bin");
+    let out = verify_command(&[missing.as_os_str()]);
+    let text = verify_output_text(&out);
+    assert!(!out.status.success(), "verify unexpectedly passed: {text}");
+    assert!(text.contains("no-such-receipt.bin"), "path missing from: {text}");
+}
+
+/// `--require-provider-proof` on a good v1 receipt fails, naming the missing provider proof
+/// (spec rule 9: a v1 receipt never carries one).
+#[cfg(unix)]
+#[test]
+fn verify_require_provider_proof_rejects_a_good_receipt() {
+    let dir = scratch("verify-proof");
+    let path = verify_receipt_file(&dir, "complete-exchange.receipt", &golden_receipt_bytes("complete-exchange.hex"));
+    let out = verify_command(&[path.as_os_str(), "--require-provider-proof".as_ref()]);
+    let text = verify_output_text(&out);
+    assert!(!out.status.success(), "verify unexpectedly passed: {text}");
+    assert!(text.contains("provider proof"), "provider proof missing from: {text}");
+}
+
+/// `reseetz verify --help` exits 0 and documents the positional receipt path and the flag.
+#[test]
+fn verify_help_documents_the_receipt_path_and_flag() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz")).args(["verify", "--help"]).output().expect("reseetz verify --help");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(help.contains("RECEIPT"), "positional missing from:\n{help}");
+    assert!(help.contains("--require-provider-proof"), "flag missing from:\n{help}");
+}

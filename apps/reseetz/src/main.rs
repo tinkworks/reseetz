@@ -47,6 +47,8 @@ enum Command {
     /// The signing key: create it, show its public key.
     #[command(subcommand)]
     Key(cmd::key::Command),
+    /// Verify a v1 receipt offline and report what was checked and what was not.
+    Verify(cmd::verify::Args),
     /// Background jobs: enqueue, counts, run workers.
     #[command(subcommand)]
     Jobs(cmd::jobs::Command),
@@ -76,7 +78,13 @@ fn main() -> anyhow::Result<()> {
     // Synchronous commands skip building a runtime entirely (and never export traces).
     if matches!(
         cli.command,
-        Command::Cert(_) | Command::Key(_) | Command::Token(_) | Command::Env(_) | Command::Devup(_) | Command::Scaffold(_)
+        Command::Cert(_)
+            | Command::Key(_)
+            | Command::Token(_)
+            | Command::Env(_)
+            | Command::Devup(_)
+            | Command::Scaffold(_)
+            | Command::Verify(_)
     ) {
         let _guard = reseetz_telemetry::init(&reseetz_telemetry::Config { otlp_endpoint: None, ..telemetry })?;
         return match cli.command {
@@ -86,6 +94,7 @@ fn main() -> anyhow::Result<()> {
             Command::Env(a) => cmd::env::run(a),
             Command::Devup(a) => cmd::devup::run(a),
             Command::Scaffold(a) => cmd::scaffold::run(a),
+            Command::Verify(a) => cmd::verify::run(a),
             _ => unreachable!("matched above"),
         };
     }
@@ -106,9 +115,13 @@ fn main() -> anyhow::Result<()> {
             Command::Call(a) => cmd::call::run(a).await,
             Command::Mcp(a) => cmd::mcp::run(a).await,
             Command::Inspect(a) => cmd::inspect::run(a).await,
-            Command::Cert(_) | Command::Key(_) | Command::Token(_) | Command::Env(_) | Command::Devup(_) | Command::Scaffold(_) => {
-                unreachable!("handled above")
-            }
+            Command::Cert(_)
+            | Command::Key(_)
+            | Command::Token(_)
+            | Command::Env(_)
+            | Command::Devup(_)
+            | Command::Scaffold(_)
+            | Command::Verify(_) => unreachable!("handled above"),
         }
     })
 }
