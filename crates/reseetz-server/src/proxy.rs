@@ -15,7 +15,8 @@
 //!
 //! The API key travels in `x-api-key` or `Authorization`. The proxy forwards it and never logs a
 //! header or stores one in a capture; it marks both values sensitive, so `Debug` output redacts
-//! them and HTTP/2 never indexes them.
+//! them and HTTP/2 never indexes them. Start the proxy with [`crate::serve_proxy`]: it refuses a
+//! plaintext listener on a non-loopback address, so the key never crosses a network in the clear.
 
 use crate::capture::Capturer;
 use axum::Router;
@@ -123,9 +124,15 @@ impl Upstream {
     }
 }
 
-/// A router that forwards every request, whatever its method and path, to `upstream`.
-pub fn router(upstream: Upstream) -> Router {
-    Router::new().fallback(handle).with_state(upstream)
+/// The proxy as a servable app. It is opaque on purpose: only [`serve_proxy`](crate::serve_proxy)
+/// accepts it, so the proxy cannot be served without the plaintext-on-loopback check.
+#[derive(Clone)]
+pub struct ProxyApp(pub(crate) Router);
+
+/// An app that forwards every request, whatever its method and path, to `upstream`. Serve it with
+/// [`serve_proxy`](crate::serve_proxy); [`serve`](crate::serve) does not accept it.
+pub fn router(upstream: Upstream) -> ProxyApp {
+    ProxyApp(Router::new().fallback(handle).with_state(upstream))
 }
 
 async fn handle(State(upstream): State<Upstream>, req: Request) -> Response {

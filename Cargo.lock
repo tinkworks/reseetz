@@ -1753,6 +1753,7 @@ dependencies = [
  "reseetz-telemetry",
  "reseetz-tls",
  "reseetz-tokens",
+ "ring",
  "serde",
  "serde_json",
  "thiserror",

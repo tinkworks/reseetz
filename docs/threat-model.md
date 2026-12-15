@@ -1,0 +1,297 @@
+# Threat model
+
+What a receipt and a provider proof must show, and against whom. Every claim below names the test or
+design choice that stops the attack, or the issue that will. A claim with neither is not made.
+
+A **receipt** is the user's key signing one captured exchange at capture time (#3, #4; the format is
+`docs/receipt.md`, proposed in #46). A **provider proof** shows that the response bytes came from the
+provider's TLS server, made without the provider's help (#13 to #15). The survey of #11
+(`docs/research/provider-proofs.md`, proposed in #41) recommends TLSNotary-style MPC-TLS: the prover
+(the reseetz proxy) and a notary run the TLS session jointly, so neither holds the session keys alone,
+and the notary signs commitments to the transcript and the server's identity.
+
+Status: the proxy and the capture store exist. Receipts, signing, proofs and the verifier do not. A
+line marked "not yet" is a requirement on the work that issue tracks, not a property of today's code.
+
+## What is claimed
+
+1. **Capture is faithful.** The capture holds the method, path and both bodies exactly as the agent
+   and the provider exchanged them, and the proxy changed nothing in flight. It holds no header and no
+   query string (`capture.rs`, module comment), so those are not in any receipt.
+2. **A signed receipt was not changed.** Any change to a signed byte fails verification, and the
+   signer is whoever holds the key named in the receipt.
+3. **With a provider proof, the response came from the provider.** The proven bytes came from a TLS
+   server holding a certificate for the provider's host, they are the bytes the receipt commits to,
+   and neither the API key nor a redacted part can be read from the proof.
+4. **A verifier never passes what it cannot check.** Unknown version, unknown field, missing proof
+   when one is required: each is a failure.
+5. **A gap from a full store is not silent.** An exchange the proxy handled but the store refused is
+   counted where the next reader of the captures sees it. Two kinds of gap are not counted today: an
+   exchange whose upstream never answers (the proxy returns 502 and records nothing), and, once #46
+   lands, a capture its writer refuses because the format cannot encode it. #50 is asked to count both.
+
+## Assets and trust
+
+| What | Where | Who must not get it |
+| --- | --- | --- |
+| API key | the agent's request headers, the proxy's memory | everyone but the provider; never in a capture, log, receipt or proof |
+| User's signing key | a key file readable only by its owner (#3) | everyone but the user |
+| Captured bodies and per-part salts | the user's machine | whoever the user does not disclose them to |
+| The notary's signing key | the notary (who runs it is open, #15) | the user |
+
+Trusted, and stated so the trust can be checked: the verifier's own code and its list of trusted
+user keys and notaries; the set of TLS roots the verifier fixes; SHA-256 and Ed25519; for a provider
+proof, that the notary does not collude with the user
+([the notary](#a-notary-that-colludes-with-the-user)).
+
+## Attackers
+
+### A user who forges or alters a response
+
+**Can do.** The user holds the signing key and runs the proxy. They can edit a capture before signing,
+patch the proxy, sign bytes no provider ever sent, or edit a receipt after signing.
+
+**Claimed.** A receipt alone shows only "the holder of this key signed these bytes"; it does not stop a
+user who forges before signing, and does not claim to. Editing after signing is stopped. Forging what
+the provider said is stopped only by a provider proof.
+
+**Stopped by.**
+
+- Editing after signing: the signature covers the body, and the body holds a salted, domain-separated
+  commitment to each part (receipt spec, "signature" and "part.commitment"). Tests in #46:
+  `a_receipt_that_is_not_exactly_the_example_is_rejected` (flipping any bit of the example fails),
+  `a_disclosed_part_matches_its_commitment_and_a_changed_one_does_not`. #4's "done when" adds the
+  capture-to-signature test; #26 adds property tests.
+- Forging before signing: the provider proof. The user does not hold the TLS session keys during the
+  session, so they cannot produce authenticated response bytes the server did not send. Not yet: #13
+  (one response), #14 (streamed), and the binding of proof to receipt, #51.
+- Pairing a real proof with an edited receipt, or with another exchange's receipt: the proven bytes
+  must match the receipt's commitments and the proof must be inside the signed body. Not yet: #51.
+
+### A user who alters a request, or its timing
+
+**Can do.** Show a different prompt than the one sent; claim the exchange happened earlier or later,
+or took longer, than it did.
+
+**Claimed.** The request body is committed in the receipt like the response (part kind 1). With a
+provider proof, the sent bytes are proven too, since the TLS transcript has both directions. Time is the
+signer's claim until a notary attests it.
+
+**Stopped by.**
+
+- The request: the same signature and commitments as the response; with a proof, the match between
+  the proven sent bytes and the request commitment. Not yet: #51.
+- Timing: `started_ns` and `elapsed_ns` come from the proxy's injected clock
+  (`capture_timing_comes_from_the_injected_clock`), which an honest proxy reads correctly and a
+  dishonest user can set to anything. The receipt spec says so ("the time is the signer's claim until
+  the provider proof binds it"). Binding `started_ns` to the notary's attested session time: not yet,
+  #51. `elapsed_ns` stays the signer's claim; nothing proposed proves it.
+
+### A user who drops inconvenient exchanges
+
+**Can do.** Delete the receipt of an exchange that looks bad, keep the rest. Or fill the capture store
+so later exchanges are refused.
+
+**Claimed.** A refusal by a full store is counted, so it is not silent inside the proxy. An exchange
+whose upstream never answers, and (with #46) a capture the writer refuses, are not counted today; #50
+is asked to count them. Across receipts, nothing stops a dropped receipt today.
+
+**Stopped by.**
+
+- The capture store refuses rather than drops: when a capture does not fit it keeps the old ones and
+  refuses everything until the next take, so a batch is always `[held run][gap of N]` and `N` is
+  `Taken::refused_after` (`crates/reseetz-server/src/capture.rs`). Tests:
+  `once_refusing_the_store_stays_closed_so_the_gap_is_always_at_the_end`,
+  `the_gap_is_reported_after_the_batch_it_follows`,
+  `a_refusal_racing_a_take_is_counted_in_exactly_one_batch`,
+  `the_count_limit_refuses_the_newest_and_keeps_the_oldest`, and
+  `a_store_at_the_minimum_still_takes_the_largest_capture` (one large exchange cannot close the
+  store). A refusal still reaches the agent and provider unchanged
+  (`a_refused_exchange_is_not_logged_as_captured`) and logs counts only
+  (`a_refusal_logs_counts_and_nothing_of_the_exchange`).
+- The gap reaching a verifier, and a deleted receipt showing: not yet, #50 (a sequence number, the
+  previous receipt's hash and the refusal count inside the signed body). A v1 receipt stands alone.
+- A truncated exchange is meant to be flagged, not hidden: `Capture::truncated` and receipt flag
+  bit 0. Tested: #46's `truncated-exchange.hex` example covers the encoding of the flag. Not yet
+  tested: that the proxy sets `truncated` to true on a cut or oversize body (the existing tests assert
+  only false, `tests/proxy.rs:452` and `:512`); #55.
+- Not stopped even after #50: a user who starts a new chain, uses a second key, or sends requests
+  without reseetz. See [What is not shown](#what-a-receipt-and-a-proof-do-not-show). A notary that
+  keeps its own log per key (#15) could narrow this for proven exchanges; that is a design option, not
+  a claim.
+
+### A notary that colludes with the user
+
+**Can do.** A notary that shares its half of the session secrets with the user, or signs a transcript
+it never saw, lets the user forge a response that verifies.
+
+**Claimed.** Nothing: the proof is exactly as strong as the notary's honesty. This is the trust
+assumption of MPC-TLS, stated in the survey (#41).
+
+**Stopped by.**
+
+- Choice of notary (#15): the verifier, not the user, decides which notaries it accepts. A notary the
+  user runs proves nothing to a reviewer. The recommended notary is mek or a reseetz-run service, the
+  party that also checks the receipt (#25).
+- The notary's identity is a field of the receipt spec (#15's "done when"), so a verifier rejects a
+  proof from a notary it does not list. Not yet: #15.
+- Several notaries per session reduce the risk; not planned. TLSNotary's proxy mode swaps this
+  assumption for "the network path between verifier and provider is honest", which is weaker against a
+  user who controls their network ([network attacker](#a-network-attacker)).
+
+### A provider that denies having sent a response
+
+**Can do.** Say "we never sent that".
+
+**Claimed.** A proof shows that a TLS server holding a valid certificate for the provider's host sent
+these bytes, in a session a trusted notary took part in. That is evidence against the denial, not
+non-repudiation: TLS records are authenticated with keys both ends share, so the provider can answer
+that the notary and the user colluded. Only a signature by the provider would remove that answer, and
+no provider offers one to API customers today (survey, "Provider's own attestation").
+
+**Stopped by.**
+
+- The server's identity: the proof verifies the certificate chain against roots the verifier fixes,
+  at the notary's attested time, and the server name must be the receipt's upstream host. Not yet:
+  #51.
+- A later provider signature: #41 recommends a slot for a proof kind, but #46's receipt format has
+  no optional fields, and the proof ships as a new receipt version. Until #41 and #46 are settled
+  this is a plan, not a property.
+
+### A verifier (mek's server) that is lied to
+
+**Can do.** Be handed a malformed, truncated, oversized or downgraded receipt; a receipt from an
+unknown key; a receipt with no proof; a receipt for one change attached to another; a disclosure that
+does not match its commitment.
+
+**Claimed.** The verifier accepts only what it can fully check, offline, and says which rule failed.
+
+**Stopped by.**
+
+- The rejection list of the receipt spec ("What a verifier must reject"): a strict CBOR profile, exact
+  key sets, the signature checked before the body is decoded, unknown versions rejected, a missing
+  proof rejected when the caller requires one (rule 9). Tests in #46:
+  `rejections_the_spec_lists_for_the_encoding`, `rejections_the_spec_lists_for_the_fields`,
+  `each_example_is_the_one_encoding_of_its_capture`. Not yet: the library (#7), `reseetz verify`
+  (#8), version rules and golden files (#9), fuzz targets (#10), mek's entry point (#25).
+- Trust in the signer is the verifier's policy, never the receipt's: a valid signature by an unknown
+  key proves nothing about who it is (receipt spec, "signer").
+- A receipt moved to another change: not yet, #24.
+- A disclosure that does not match: rule 8 of the spec; redaction that tries to forge: #19.
+
+### Someone who steals the user's key
+
+**Can do.** Sign any receipt as the user, with any `started_ns`. With an API account of their own,
+they can also make real provider calls and get real proofs, because a proof shows which server
+answered, not whose API key paid for it.
+
+**Claimed.** Making the key hard to steal, and a way to stop it counting.
+
+**Stopped by.**
+
+- The key file is created owner-only and never replaced (#3, reusing the `keyfile` pattern of
+  `reseetz-tls`). Not yet: #3.
+- Rotation adds a new key (#3); the spec carries the signer in each receipt, so rotation needs no
+  format change.
+- Revocation: not in the v1 format ("No revocation or expiry"). Not yet: #52, which proposes
+  accepting a revoked key's receipt only with a notary-attested time before the revocation.
+
+### A network attacker
+
+**Can do.** Between the proxy and the provider: read, drop, delay, cut or replay traffic, or present
+a certificate of its own. Between the agent and the proxy: the same, if the agent reaches the proxy
+over a network rather than loopback. Between the prover and the notary: tamper with the MPC protocol.
+
+**Claimed.** Between the proxy and the provider, the API key does not cross the network in the clear,
+and an attacker cannot inject bytes that verify as the provider's. Between the agent and the proxy,
+the key crosses a network only under TLS: see the first item below. A cut exchange is meant to be
+flagged, but that is not yet tested (#55).
+
+**Stopped by.**
+
+- Plaintext between the agent and the proxy only on loopback: `proxy::router` returns a `ProxyApp`
+  that only `serve_proxy` accepts (`serve` does not compile with it), and `serve_proxy` refuses a
+  listener bound to a non-loopback address (`0.0.0.0` and `[::]` included) unless TLS is configured.
+  The error names the address and the two fixes (`plaintext_on_a_non_loopback_address_is_refused`,
+  `a_routable_address_is_refused_and_named`, `loopback_is_decided_on_the_address`). Loopback without
+  TLS and a non-loopback address with TLS both start (`plaintext_on_loopback_starts`,
+  `tls_on_a_non_loopback_address_starts`). The check is on the bound address, not a hostname, and has
+  no override. `reseetz proxy` (#5) inherits this because it must call `serve_proxy`. Host-level
+  forwarding the operator sets up (DNAT with `route_localnet`, a `socat` or `ssh -R` relay) can expose
+  a loopback listener; that is outside the check.
+- TLS to the provider, on rustls with `ring`. Plain `http` only to a loopback host
+  (`plain_http_is_for_loopback_only`); credentials in a base URL refused
+  (`userinfo_is_refused_and_never_echoed`).
+- A request cannot be steered to another host:
+  `an_absolute_form_uri_to_another_host_still_goes_to_the_upstream`,
+  `a_host_header_naming_another_host_is_ignored`, `a_double_slash_path_is_a_path_not_a_host`,
+  `an_at_sign_in_the_path_is_a_path_not_userinfo`.
+- Dropping and delaying: an unanswered exchange is not captured, since no provider said anything
+  (`an_unanswered_exchange_is_not_captured`,
+  `a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout`). It is also not counted, so it
+  leaves no gap a reader can see; #50 is asked to count it. A body cut mid-stream is captured with
+  `truncated` meant to be set; not yet tested, #55.
+- Injected bytes: TLS record authentication, and under MPC-TLS the notary's share of the keys.
+- TLS 1.2: TLSNotary proves only TLS 1.2 sessions today, and api.anthropic.com accepts both 1.2 and
+  1.3 (probe in #41). Forcing 1.2 for a proven session is a downgrade, recorded as a cost; #42 tracks
+  re-probing and the cipher suite.
+- The prover-notary channel: authenticated by the notary protocol itself; to be checked in #15 when the
+  notary is chosen.
+
+### A malicious upstream or a man-in-the-middle proxy
+
+**Can do.** The upstream is configuration: `Upstream::new` takes any `https` base URL (a gateway, a
+corporate proxy), and `reseetz_tls::ClientOptions` can trust extra roots or, with `Trust::Insecure`,
+none. A user, or a TLS-intercepting proxy on their network, can answer in the provider's place, and a
+v1 receipt does not record which host answered (`capture.rs` keeps the path only).
+
+**Claimed.** Without a proof, nothing: a receipt shows what the proxy captured from whatever upstream
+it was given. With a proof, a stand-in server fails, because it has no certificate for the provider's
+host that chains to the verifier's roots.
+
+**Stopped by.**
+
+- The proxy passes bytes through unchanged, so it cannot itself be the man in the middle:
+  `recorded_stream_passes_through_byte_for_byte_over_http1`,
+  `recorded_stream_passes_through_byte_for_byte_over_h2c`,
+  `error_status_headers_and_body_pass_through`,
+  `hop_by_hop_headers_stop_at_the_proxy_both_ways`.
+- The verifier checks the proof's certificate against its own fixed roots, never the prover's trust
+  store, and requires the server name to be the receipt's upstream host and a listed provider. Not
+  yet: #51 (it also records the upstream host in the receipt).
+
+## What a receipt and a proof do not show
+
+- **Headers and the query string.** The capture drops every header and the query
+  (`capture.rs`, module comment), so a receipt does not show, for example, an `anthropic-beta` header
+  or a `?beta=true` query that can change what the provider does.
+- **That the model's answer was right**, safe, or what the user wanted. reseetz shows what was said.
+- **Which model produced it.** The response names a model; the proof shows the provider's server sent
+  that name, not which weights ran.
+- **That the prompt was complete.** One exchange's request body is committed whole, but content the
+  request points to by reference (an uploaded file id, server-side state) is not in it, and the agent's
+  own context before the request is not shown at all.
+- **That nothing was cherry-picked across sessions.** Even with chained receipts (#50), a user can run
+  the same prompt many times, in several chains or under several keys, and show only the run they
+  like.
+- **That the user made no other requests elsewhere**: without reseetz, with another key, from another
+  machine, or to another provider.
+- **Anything about the user's identity beyond possession of the key.** Who holds a key is the
+  verifier's policy (#3, #25). A proof does not show whose API account paid for the call.
+- **Exact timing.** `started_ns` is the signer's claim until a notary binds it (#51); `elapsed_ns`
+  is always the signer's claim.
+- **Redaction limits.** A redacted part is hidden but not erased from the record: the spec keeps method,
+  path, status, times and flags in the clear, and that a part exists, its kind and its position are
+  visible. In a TLS proof the transcript's length is visible, and whether the length of a hidden range
+  is too depends on the commitment scheme; #18 has to check it. Redaction is only as good as what erk
+  marks (#17), and a redacted receipt verifies only if the hidden parts were committed before hiding
+  (#19). Proof survival under redaction is #18.
+- **That the API key was valid or the account in good standing.** An error response (for example 401
+  or 429) is captured with its status like any other (`an_error_response_is_captured_with_its_status`).
+
+## Keeping this page true
+
+A change that adds an attacker, a claim or a stopping test updates this page in the same PR. When an
+issue named here closes, its "not yet" line becomes the name of the test that closed it. The TLA+ model
+of the protocol (#28) takes its invariants from `AGENTS.md`, not from this page; its attacker should be
+checked against the attackers listed here.

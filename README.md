@@ -17,7 +17,7 @@ transcript can be edited. reseetz sits in the path of every model call and keeps
   provider's help (TLSNotary style: MPC-TLS or a notary). It reveals neither the API key nor the parts
   that were redacted.
 
-A receipt is a small, versioned file. A command-line tool verifies it offline, and so does mek's server.
+A receipt is a small, versioned file ([format](docs/receipt.md)). A command-line tool verifies it offline, and so does mek's server.
 
 ## Where it sits
 
@@ -30,6 +30,8 @@ reseetz is one part of a platform of separate repositories:
   after that redaction.
 
 reseetz is not a scrubber and it does not judge whether a model was right. It shows what was said.
+[docs/threat-model.md](docs/threat-model.md) lists who a receipt and a provider proof defend against,
+what stops each attack, and what they do not show.
 
 ## Layout today
 
@@ -88,7 +90,9 @@ cargo c && cargo lint && cargo t
 ```
 
 See [AGENTS.md](AGENTS.md) for the working rules and [docs/](docs/) for development, CI, fuzzing and
-verification notes. [docs/benchmarks.md](docs/benchmarks.md) is where reseetz's own measurements go; it
+verification notes.
+[docs/research/provider-proofs.md](docs/research/provider-proofs.md) surveys ways to prove a provider
+returned a response. [docs/benchmarks.md](docs/benchmarks.md) is where reseetz's own measurements go; it
 has none yet.
 
 ## License
