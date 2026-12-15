@@ -36,6 +36,13 @@ test-group = "release-scripts"
 filter = "test(=tests::sockets::streams_open_and_close_without_leaks) | test(=tests::rules_agree_with_changes_sh_on_every_tracked_path)"
 priority = 100
 
+# These move a response of 32 MiB (the capture limit) through the proxy over TLS in a debug build,
+# 8 to 10 s on an idle host; the profile's 30 s cap leaves too little for a loaded one. The size is the
+# point: the limit is a constant, and the tests check the byte at it.
+[[profile.default.overrides]]
+filter = "binary(proxy) & (test(=a_response_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit) | test(=bodies_exactly_at_the_capture_limit_are_not_flagged))"
+slow-timeout = { period = "30s", terminate-after = 4 }
+
 [profile.ci]
 fail-fast = false
 # No retries: a retry hides a test that fails under load, which is often a real bug in time-based

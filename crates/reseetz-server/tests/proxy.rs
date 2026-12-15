@@ -59,9 +59,70 @@ struct Fake {
     release: Arc<Notify>,
 }
 
+/// How much of a request the fake provider reads before it answers `/v1/early`.
+const EARLY_PREFIX_LEN: usize = 200;
+
+/// The first `n` bytes of `body` (fewer if it ends or fails first).
+async fn read_prefix(mut body: Body, n: usize) -> Bytes {
+    let mut got = Vec::new();
+    while got.len() < n {
+        match body.frame().await {
+            Some(Ok(frame)) => got.extend_from_slice(&frame.into_data().unwrap_or_default()),
+            _ => break,
+        }
+    }
+    Bytes::from(got)
+}
+
+/// Bytes `from..to` of the body the fake provider and the agent send when a test needs a large
+/// one: not constant, so a reordered or shifted copy differs. Built by block: 32 MiB bytewise is
+/// slow in a debug build.
+fn pattern_range(from: usize, to: usize) -> Vec<u8> {
+    const PERIOD: usize = 251;
+    let block: Vec<u8> = (0..PERIOD).map(|i| u8::try_from(i).expect("below 251")).collect();
+    let mut out = Vec::with_capacity(to - from);
+    let mut at = from;
+    while at < to {
+        let start = at % PERIOD;
+        let n = (PERIOD - start).min(to - at);
+        out.extend_from_slice(block.get(start..start + n).expect("within the block"));
+        at += n;
+    }
+    out
+}
+
+fn pattern(len: usize) -> Vec<u8> {
+    pattern_range(0, len)
+}
+
+/// The first event at once; then, when `release` is notified, `end`: an error, or `None` for a
+/// plain end of the body. Holding it back means the agent has the first event, and the proxy
+/// has sent the response head, before the stream breaks.
+fn held_then(release: Arc<Notify>, end: Option<std::io::Error>) -> Response {
+    let stream = futures_util::stream::unfold((0, end), move |(i, end)| {
+        let release = release.clone();
+        async move {
+            match i {
+                0 => Some((Ok::<_, std::io::Error>(Bytes::from_static(SSE_CHUNKS[0].as_bytes())), (1, end))),
+                1 => {
+                    release.notified().await;
+                    end.map(|e| (Err(e), (2, None)))
+                }
+                _ => None,
+            }
+        }
+    });
+    Response::new(Body::from_stream(stream))
+}
+
 async fn fake_provider(State(fake): State<Fake>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
-    let body = body.collect().await.expect("request body").to_bytes();
+    // `/v1/early` answers once it has a prefix of the request, while the rest is still coming.
+    let body = if parts.uri.path() == "/v1/early" {
+        read_prefix(body, EARLY_PREFIX_LEN).await
+    } else {
+        body.collect().await.expect("request body").to_bytes()
+    };
     let authority =
         parts.uri.authority().map(ToString::to_string).or_else(|| parts.headers.get("host").map(|h| h.to_str().expect("host").to_string()));
     let path_and_query = parts.uri.path_and_query().expect("path").to_string();
@@ -81,6 +142,27 @@ async fn fake_provider(State(fake): State<Fake>, req: Request) -> Response {
             r.headers_mut().insert("retry-after", HeaderValue::from_static("7"));
             r
         }
+        // A body of `len` pattern bytes, streamed in 1 MiB pieces.
+        p if p.starts_with("/v1/big?len=") => {
+            let len: usize = p.trim_start_matches("/v1/big?len=").parse().expect("len");
+            let stream = futures_util::stream::unfold(0, move |at| async move {
+                (at < len).then(|| {
+                    let end = len.min(at + 1024 * 1024);
+                    (Ok::<_, std::io::Error>(Bytes::from(pattern_range(at, end))), end)
+                })
+            });
+            Response::new(Body::from_stream(stream))
+        }
+        // The first event, then (once released) the stream fails: the provider's side breaks.
+        "/v1/cut" => held_then(fake.release.clone(), Some(std::io::Error::other("provider connection lost"))),
+        // `content-length` promises more than the provider sends: after the first event (once
+        // released) it ends the body early.
+        "/v1/short" => {
+            let mut r = held_then(fake.release.clone(), None);
+            r.headers_mut().insert("content-length", HeaderValue::from(SSE_CHUNKS[0].len() + 100));
+            r
+        }
+        "/v1/early" => Response::new(Body::from("early")),
         "/v1/hop" => {
             let mut r = Response::new(Body::from("ok"));
             r.headers_mut().insert("connection", HeaderValue::from_static("x-hop"));
@@ -533,4 +615,148 @@ async fn an_unanswered_exchange_is_not_captured() {
     let req = http::Request::post("/v1/messages").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
     assert_eq!(agent(proxy, false, req).await.status(), StatusCode::BAD_GATEWAY);
     assert!(store.is_empty());
+}
+
+// A capture that cannot be trusted to be whole says so (`truncated`, #55), and capture never
+// changes what the agent or the provider sees (the tee passes every byte through).
+
+use reseetz_server::capture::{Capture, MAX_BODY_BYTES};
+
+/// The one capture `store` holds once the exchange has been stored.
+async fn only_capture(store: &CaptureStore) -> Capture {
+    reseetz_core::wait::until(
+        &reseetz_core::clock::System,
+        &reseetz_client::TokioSleeper,
+        "the capture to be stored",
+        reseetz_core::wait::Budget::TEST,
+        || (!store.is_empty()).then_some(()),
+    )
+    .await
+    .expect("stored");
+    let mut taken = store.take().captures;
+    assert_eq!(taken.len(), 1);
+    taken.remove(0)
+}
+
+fn post_with_body(proxy: SocketAddr, path: &str, body: Vec<u8>) -> http::Request<Full<Bytes>> {
+    http::Request::post(path)
+        .header("host", proxy.to_string())
+        .header("content-length", body.len())
+        .header("x-api-key", API_KEY)
+        .body(Full::new(Bytes::from(body)))
+        .expect("request")
+}
+
+/// Gets `/v1/big?len=len` with a request body of `request_len` pattern bytes through the proxy.
+/// Returns the capture, the response the agent read and the request the provider saw.
+async fn big_exchange(request_len: usize, response_len: usize) -> (Capture, Bytes, Bytes) {
+    let (store, capturer) = capturing(&FakeClock::default());
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    let req = post_with_body(h.proxy, &format!("/v1/big?len={response_len}"), pattern(request_len));
+    let got = agent(h.proxy, false, req).await.into_body().collect().await.expect("body").to_bytes();
+    let seen = h.fake.seen.lock().expect("lock")[0].body.clone();
+    (only_capture(&store).await, got, seen)
+}
+
+#[tokio::test]
+async fn a_response_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit() {
+    let (c, got, seen) = big_exchange(REQUEST_BODY.len(), MAX_BODY_BYTES + 1).await;
+    assert!(c.truncated, "an oversize response was not flagged");
+    assert_eq!(c.response_body.len(), MAX_BODY_BYTES);
+    assert!(c.response_body == pattern(MAX_BODY_BYTES), "the kept prefix is not the first {MAX_BODY_BYTES} bytes");
+    assert_eq!(c.request_body.len(), REQUEST_BODY.len(), "the request was whole: only the response overflowed");
+    // The agent still got every byte, the provider the request.
+    assert!(got == pattern(MAX_BODY_BYTES + 1), "capture changed the response the agent read");
+    assert_eq!(seen.len(), REQUEST_BODY.len());
+}
+
+#[tokio::test]
+async fn a_request_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit() {
+    let (c, got, seen) = big_exchange(MAX_BODY_BYTES + 1, 5).await;
+    assert!(c.truncated, "an oversize request was not flagged");
+    assert_eq!(c.request_body.len(), MAX_BODY_BYTES);
+    assert!(c.request_body == pattern(MAX_BODY_BYTES), "the kept prefix is not the first {MAX_BODY_BYTES} bytes");
+    assert_eq!(c.response_body, pattern(5), "the response was whole: only the request overflowed");
+    // The provider still got every byte, the agent the response.
+    assert!(seen == pattern(MAX_BODY_BYTES + 1), "capture changed the request the provider saw");
+    assert_eq!(got, pattern(5));
+}
+
+#[tokio::test]
+async fn bodies_exactly_at_the_capture_limit_are_not_flagged() {
+    let (c, got, seen) = big_exchange(MAX_BODY_BYTES, MAX_BODY_BYTES).await;
+    assert!(!c.truncated, "a body that fits the limit was flagged");
+    assert!(c.request_body == pattern(MAX_BODY_BYTES) && c.response_body == pattern(MAX_BODY_BYTES), "a body is missing bytes");
+    assert!(got == pattern(MAX_BODY_BYTES) && seen == pattern(MAX_BODY_BYTES));
+}
+
+/// Reads the first event off `resp`, releases the provider's cut, and reads what is left until
+/// the body fails or ends. Returns every data byte the agent got, and whether the body ended
+/// cleanly.
+async fn read_cut(resp: http::Response<hyper::body::Incoming>, release: &Notify) -> (Vec<u8>, bool) {
+    let mut body = resp.into_body();
+    let first = tokio::time::timeout(Duration::from_secs(30), body.frame()).await.expect("first event streamed");
+    let mut got = first.expect("frame").expect("frame ok").into_data().expect("data").to_vec();
+    release.notify_one();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(30), body.frame()).await.expect("the response ends or fails") {
+            Some(Ok(frame)) => got.extend_from_slice(&frame.into_data().unwrap_or_default()),
+            Some(Err(_)) => return (got, false),
+            None => return (got, true),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_response_cut_mid_stream_is_flagged_and_keeps_what_passed() {
+    let (store, capturer) = capturing(&FakeClock::default());
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    let req = post_with_body(h.proxy, "/v1/cut", REQUEST_BODY.as_bytes().to_vec());
+    let resp = agent(h.proxy, false, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let (got, ended) = read_cut(resp, &h.fake.release).await;
+    assert!(!ended, "the cut stream looked complete to the agent");
+    assert_eq!(got, SSE_CHUNKS[0].as_bytes(), "the agent got the bytes sent before the cut");
+    let c = only_capture(&store).await;
+    assert!(c.truncated, "a response cut mid-stream was not flagged");
+    assert_eq!(c.response_body, SSE_CHUNKS[0].as_bytes());
+    assert_eq!(c.request_body, REQUEST_BODY.as_bytes());
+    assert_eq!(h.fake.seen.lock().expect("lock")[0].body, REQUEST_BODY.as_bytes());
+}
+
+#[tokio::test]
+async fn a_response_shorter_than_its_content_length_is_flagged() {
+    let (store, capturer) = capturing(&FakeClock::default());
+    // HTTP/1.1 upstream: its body length is the `content-length` the provider promised.
+    let h = harness_with(&[reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    let req = post_with_body(h.proxy, "/v1/short", REQUEST_BODY.as_bytes().to_vec());
+    let resp = agent(h.proxy, false, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let (got, ended) = read_cut(resp, &h.fake.release).await;
+    assert!(!ended, "the short body looked complete to the agent");
+    assert_eq!(got, SSE_CHUNKS[0].as_bytes());
+    let c = only_capture(&store).await;
+    assert!(c.truncated, "a response shorter than its content-length was not flagged");
+    assert_eq!(c.response_body, SSE_CHUNKS[0].as_bytes());
+    assert_eq!(c.request_body, REQUEST_BODY.as_bytes());
+}
+
+#[tokio::test]
+async fn a_request_cut_mid_body_is_flagged() {
+    let (store, capturer) = capturing(&FakeClock::default());
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    // The agent promises 1000 bytes, sends the prefix the provider reads, and goes quiet: the
+    // provider answers early, and the rest of the request never arrives.
+    let prefix: Vec<u8> = (0..EARLY_PREFIX_LEN).map(|i| b'a' + u8::try_from(i % 26).expect("below 26")).collect();
+    let mut head =
+        format!("POST /v1/early HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n")
+            .into_bytes();
+    head.extend_from_slice(&prefix);
+    let resp = raw(h.proxy, &String::from_utf8(head).expect("ascii")).await;
+    assert!(resp.starts_with("HTTP/1.1 200") && resp.ends_with("early"), "{resp}");
+    let c = only_capture(&store).await;
+    assert!(c.truncated, "a request cut mid-body was not flagged");
+    assert_eq!(c.response_body, b"early");
+    // What the agent sent before the cut reached the provider unchanged.
+    assert_eq!(h.fake.seen.lock().expect("lock")[0].body, Bytes::from(prefix));
 }
