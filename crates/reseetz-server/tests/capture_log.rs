@@ -2,7 +2,7 @@
 //! tracing callsite first hit on another thread with no subscriber would otherwise race the
 //! subscriber installed here.
 
-use reseetz_server::capture::{Capture, CaptureStore, Limits};
+use reseetz_server::capture::{Capture, CaptureStore, Limits, MIN_MAX_BYTES};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -38,7 +38,7 @@ fn a_refusal_logs_counts_and_nothing_of_the_exchange() {
     let _g = tracing::subscriber::set_default(
         tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(buf.clone()).finish(),
     );
-    let store = CaptureStore::with_limits(Limits { max_captures: 0, max_bytes: 10 });
+    let store = CaptureStore::with_limits(Limits { max_captures: 0, max_bytes: MIN_MAX_BYTES }).expect("limits");
     let capture = || Capture {
         method: "POST".into(),
         path: "/secret-path".into(),

@@ -58,12 +58,31 @@ pub const DEFAULT_MAX_CAPTURES: usize = 1024;
 /// more. One capture can hold up to twice [`MAX_BODY_BYTES`], so this fits a few full ones.
 pub const DEFAULT_MAX_BYTES: usize = 256 * 1024 * 1024;
 
+/// The least `max_bytes` a store accepts: two full bodies ([`MAX_BODY_BYTES`] each) plus
+/// [`CAPTURE_OVERHEAD_ALLOWANCE`] for the method and path. A smaller limit could refuse one
+/// large exchange, and a refusal closes the store until the next take, so a single oversize
+/// response would stop all capture. [`CaptureStore::with_limits`] rejects anything below it.
+pub const MIN_MAX_BYTES: usize = 2 * MAX_BODY_BYTES + CAPTURE_OVERHEAD_ALLOWANCE;
+
+/// Room [`MIN_MAX_BYTES`] leaves for a capture's method and path (the request line).
+pub const CAPTURE_OVERHEAD_ALLOWANCE: usize = 64 * 1024;
+
 /// What a [`CaptureStore`] may hold: both limits apply, whichever is reached first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The most captures held at once.
     pub max_captures: usize,
-    /// The most bytes held at once, counted by [`Capture::size`].
+    /// The most bytes held at once, counted by [`Capture::size`]. At least [`MIN_MAX_BYTES`].
+    pub max_bytes: usize,
+}
+
+/// [`CaptureStore::with_limits`] refused its limits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "max_bytes {max_bytes} is below the minimum {MIN_MAX_BYTES} (two {MAX_BODY_BYTES}-byte bodies plus the request line): one large exchange would be refused and close the store until the next take"
+)]
+pub struct LimitsError {
+    /// The rejected `max_bytes`.
     pub max_bytes: usize,
 }
 
@@ -126,12 +145,22 @@ pub struct CaptureStore {
 
 impl Default for CaptureStore {
     fn default() -> Self {
-        Self::with_limits(Limits::default())
+        Self::unchecked(Limits::default())
     }
 }
 
 impl CaptureStore {
-    pub fn with_limits(limits: Limits) -> Self {
+    /// A store holding at most `limits`. Fails when `max_bytes` is below [`MIN_MAX_BYTES`]: a
+    /// capture can be that large, and refusing it closes the store until the next take.
+    /// `max_captures` may be anything, `0` included (the store then refuses everything).
+    pub fn with_limits(limits: Limits) -> Result<Self, LimitsError> {
+        if limits.max_bytes < MIN_MAX_BYTES {
+            return Err(LimitsError { max_bytes: limits.max_bytes });
+        }
+        Ok(Self::unchecked(limits))
+    }
+
+    fn unchecked(limits: Limits) -> Self {
         CaptureStore { inner: Arc::new(Shared { limits, held: Mutex::default() }) }
     }
 
@@ -147,21 +176,31 @@ impl CaptureStore {
     /// logs a handful of lines however long it lasts and a later one is never silent.
     #[must_use = "false means the exchange was not captured"]
     pub fn push(&self, mut capture: Capture) -> bool {
-        // Bodies grow by doubling; give back the spare capacity so `max_bytes` bounds real memory.
-        capture.request_body.shrink_to_fit();
-        capture.response_body.shrink_to_fit();
         let size = capture.size();
         let limits = self.inner.limits;
-        let (refused, held_captures, held_bytes) = {
+        // `Capture::size` counts lengths, which shrinking does not change, so whether it fits is
+        // known before any copy. Ask first (closed or too big: refuse without touching the
+        // bodies, which can be 64 MiB), shrink outside the lock, then ask again under it.
+        let fits = |held: &Held| {
+            held.refused == 0 && held.queue.len() < limits.max_captures && size <= limits.max_bytes.saturating_sub(held.bytes)
+        };
+        let refusal = {
             let mut held = lock(&self.inner.held);
-            let fits = held.refused == 0 && held.queue.len() < limits.max_captures && size <= limits.max_bytes.saturating_sub(held.bytes);
-            if fits {
+            if fits(&held) { None } else { Some(Self::refuse(&mut held)) }
+        };
+        let (refused, held_captures, held_bytes) = if let Some(r) = refusal {
+            r
+        } else {
+            // Bodies grow by doubling; give back the spare capacity so `max_bytes` bounds real memory.
+            capture.request_body.shrink_to_fit();
+            capture.response_body.shrink_to_fit();
+            let mut held = lock(&self.inner.held);
+            if fits(&held) {
                 held.bytes += size;
                 held.queue.push_back(capture);
                 return true;
             }
-            held.refused = held.refused.saturating_add(1);
-            (held.refused, held.queue.len(), held.bytes)
+            Self::refuse(&mut held)
         };
         // `capture` drops here, outside the lock.
         if refused.is_power_of_two() {
@@ -175,6 +214,12 @@ impl CaptureStore {
             );
         }
         false
+    }
+
+    /// Counts a refusal and returns it with what is held, for the log line.
+    fn refuse(held: &mut Held) -> (u64, usize, usize) {
+        held.refused = held.refused.saturating_add(1);
+        (held.refused, held.queue.len(), held.bytes)
     }
 
     /// Hands over every held capture, oldest first, with the number refused after them, and
@@ -304,8 +349,11 @@ impl<B: Body> Tee<B> {
                     started: ex.started,
                     elapsed: ex.capturer.clock.now().saturating_duration_since(ex.started_at),
                 };
-                tracing::debug!(method = %capture.method, path = %capture.path, status = capture.status, truncated = capture.truncated, "exchange captured");
-                if !ex.capturer.store.push(capture) {
+                let truncated = capture.truncated;
+                if ex.capturer.store.push(capture) {
+                    // Method and path only: no header, body or query.
+                    tracing::debug!(method = %ex.method, path = %ex.path, status = *status, truncated, "exchange captured");
+                } else {
                     // The store counted and logged it; this only marks the exchange.
                     tracing::debug!(status = *status, "exchange not captured: store refusing");
                 }
@@ -379,7 +427,7 @@ mod tests {
 
     #[test]
     fn the_count_limit_refuses_the_newest_and_keeps_the_oldest() {
-        let store = CaptureStore::with_limits(Limits { max_captures: 3, max_bytes: usize::MAX });
+        let store = CaptureStore::unchecked(Limits { max_captures: 3, max_bytes: usize::MAX });
         let stored: Vec<bool> = (0..10).map(|n| store.push(capture(n, 1))).collect();
         assert_eq!(stored, [true, true, true, false, false, false, false, false, false, false]);
         assert_eq!(store.len(), 3);
@@ -391,7 +439,7 @@ mod tests {
     #[test]
     fn the_byte_limit_bounds_memory_however_large_the_captures() {
         let each = 100 + OVERHEAD;
-        let store = CaptureStore::with_limits(Limits { max_captures: usize::MAX, max_bytes: each * 4 + 5 });
+        let store = CaptureStore::unchecked(Limits { max_captures: usize::MAX, max_bytes: each * 4 + 5 });
         for n in 0..50 {
             let _ = store.push(capture(n, 100));
             assert!(store.bytes() <= each * 4 + 5);
@@ -402,7 +450,7 @@ mod tests {
 
     #[test]
     fn a_capture_larger_than_the_byte_limit_is_always_refused() {
-        let store = CaptureStore::with_limits(Limits { max_captures: 10, max_bytes: 50 });
+        let store = CaptureStore::unchecked(Limits { max_captures: 10, max_bytes: 50 });
         assert!(!store.push(capture(0, 51)));
         let t = store.take();
         assert_eq!((t.captures.len(), t.refused_after), (0, 1));
@@ -413,7 +461,7 @@ mod tests {
     fn once_refusing_the_store_stays_closed_so_the_gap_is_always_at_the_end() {
         // A big capture does not fit but a small one would: storing it would put the gap in the
         // middle of the run, where refused_after cannot place it.
-        let store = CaptureStore::with_limits(Limits { max_captures: 10, max_bytes: 100 });
+        let store = CaptureStore::unchecked(Limits { max_captures: 10, max_bytes: 100 });
         assert!(store.push(capture(1, 10)));
         assert!(!store.push(capture(2, 90)));
         assert!(!store.push(capture(3, 1)), "closed until the next take");
@@ -424,7 +472,7 @@ mod tests {
 
     #[test]
     fn take_returns_captures_in_order_and_frees_the_room() {
-        let store = CaptureStore::with_limits(Limits { max_captures: 2, max_bytes: usize::MAX });
+        let store = CaptureStore::unchecked(Limits { max_captures: 2, max_bytes: usize::MAX });
         assert!(store.push(capture(1, 1)));
         assert!(store.push(capture(2, 1)));
         assert!(!store.push(capture(3, 1)));
@@ -442,7 +490,7 @@ mod tests {
     fn the_gap_is_reported_after_the_batch_it_follows() {
         // Fill, refuse k, take: the batch is [held run][gap of k]. Push more: the next batch
         // starts after the gap and has none of its own.
-        let store = CaptureStore::with_limits(Limits { max_captures: 4, max_bytes: usize::MAX });
+        let store = CaptureStore::unchecked(Limits { max_captures: 4, max_bytes: usize::MAX });
         for n in 0..4 {
             assert!(store.push(capture(n, 1)));
         }
@@ -458,37 +506,97 @@ mod tests {
         assert_eq!((bodies(&t), t.refused_after), (vec![10, 11], 0));
     }
 
-    #[test]
-    fn a_refusal_racing_a_take_is_counted_in_exactly_one_batch() {
+    /// One attempt: a pusher numbers its captures and records each outcome while a taker drains.
+    /// Returns how many pushes were stored; panics when a refusal is lost, counted twice or
+    /// counted in the wrong batch.
+    fn race_once(pushes: u32) -> u32 {
         use std::sync::atomic::AtomicBool;
         use std::thread;
-        const PUSHES: u64 = 20_000;
-        let store = CaptureStore::with_limits(Limits { max_captures: 1, max_bytes: usize::MAX });
+        let store = CaptureStore::unchecked(Limits { max_captures: 2, max_bytes: usize::MAX });
         let done = Arc::new(AtomicBool::new(false));
         let taker = {
             let (store, done) = (store.clone(), done.clone());
             thread::spawn(move || {
-                let (mut stored, mut refused) = (0u64, 0u64);
+                // One entry per take: the sequence numbers it held and its refused_after.
+                let mut batches: Vec<(Vec<u32>, u64)> = Vec::new();
                 loop {
                     let finished = done.load(Ordering::SeqCst);
                     let t = store.take();
-                    stored += t.captures.len() as u64;
-                    refused += t.refused_after;
+                    let seqs = t.captures.iter().map(|c| u32::from_le_bytes(c.request_body[..4].try_into().expect("4 bytes"))).collect();
+                    batches.push((seqs, t.refused_after));
                     if finished {
-                        return (stored, refused);
+                        return batches;
                     }
                     thread::yield_now();
                 }
             })
         };
-        let mut accepted = 0u64;
-        for _ in 0..PUSHES {
-            accepted += u64::from(store.push(capture(0, 1)));
+        let mut outcomes = Vec::new();
+        for n in 0..pushes {
+            let mut c = capture(0, 4);
+            c.request_body = n.to_le_bytes().to_vec();
+            outcomes.push(store.push(c));
+            // Give the taker a turn even on one core.
+            thread::yield_now();
         }
         done.store(true, Ordering::SeqCst);
-        let (stored, refused) = taker.join().expect("taker finished");
-        assert_eq!(stored, accepted, "every stored capture is handed over once");
-        assert_eq!(refused, PUSHES - accepted, "every refusal is in exactly one batch");
+        let batches = taker.join().expect("taker finished");
+
+        // Walk the pushes in order. Each batch must be a run of stored pushes followed by exactly
+        // `refused_after` refusals, and the next batch must begin right where it ended.
+        let mut next = 0usize;
+        for (seqs, refused_after) in &batches {
+            let stored = seqs.len();
+            let refused = usize::try_from(*refused_after).expect("fits");
+            let end = next + stored + refused;
+            assert!(end <= outcomes.len(), "a batch claims pushes that never happened");
+            let expect_seqs: Vec<u32> = (next..next + stored).map(|n| u32::try_from(n).expect("fits")).collect();
+            assert_eq!(seqs, &expect_seqs, "the held run is contiguous from the first push not yet taken");
+            assert!(outcomes[next..next + stored].iter().all(|ok| *ok), "held captures were accepted");
+            assert!(outcomes[next + stored..end].iter().all(|ok| !*ok), "this batch's refusals are the pushes right after its run");
+            next = end;
+        }
+        assert_eq!(next, outcomes.len(), "every push is in exactly one batch");
+        u32::try_from(outcomes.iter().filter(|ok| **ok).count()).expect("fits")
+    }
+
+    #[test]
+    fn a_refusal_racing_a_take_is_counted_in_exactly_one_batch() {
+        // Each attempt checks every refusal is in the batch whose take followed it. The check only
+        // means something if pushes and takes interleaved, so retry (bounded) until they did:
+        // with room for 2, more than 2 stored means a take reopened the store mid-run, and fewer
+        // than PUSHES means pushes were refused while it was closed.
+        const PUSHES: u32 = 2_000;
+        const ATTEMPTS: usize = 50;
+        for _ in 0..ATTEMPTS {
+            let accepted = race_once(PUSHES);
+            if accepted > 2 && accepted < PUSHES {
+                return;
+            }
+        }
+        panic!("pushes and takes never interleaved in {ATTEMPTS} attempts, so the race was not exercised");
+    }
+
+    #[test]
+    fn max_bytes_below_one_full_capture_is_rejected() {
+        let limits = |max_bytes| Limits { max_captures: 10, max_bytes };
+        assert_eq!(CaptureStore::with_limits(limits(MIN_MAX_BYTES - 1)).err(), Some(LimitsError { max_bytes: MIN_MAX_BYTES - 1 }));
+        assert!(CaptureStore::with_limits(limits(0)).is_err());
+        let err = CaptureStore::with_limits(limits(1)).err().expect("rejected").to_string();
+        assert!(err.contains("below the minimum"), "{err}");
+        assert!(CaptureStore::with_limits(limits(MIN_MAX_BYTES)).is_ok());
+        assert!(CaptureStore::with_limits(limits(usize::MAX)).is_ok());
+        assert!(CaptureStore::with_limits(Limits { max_captures: 0, max_bytes: MIN_MAX_BYTES }).is_ok());
+        const { assert!(DEFAULT_MAX_BYTES >= MIN_MAX_BYTES, "the default must itself be accepted") };
+    }
+
+    #[test]
+    fn a_store_at_the_minimum_still_takes_the_largest_capture() {
+        let store = CaptureStore::with_limits(Limits { max_captures: 1, max_bytes: MIN_MAX_BYTES }).expect("minimum accepted");
+        let mut c = capture(1, MAX_BODY_BYTES);
+        c.response_body = vec![2; MAX_BODY_BYTES];
+        assert!(store.push(c), "one full-size exchange must not close the store");
+        assert_eq!(store.take().refused_after, 0);
     }
 
     #[test]
@@ -523,7 +631,7 @@ mod tests {
         use std::thread;
         // Large bodies make a copy under the lock expensive; the writers must still all finish
         // while a taker keeps draining, and every stored capture is seen exactly once.
-        let store = CaptureStore::with_limits(Limits { max_captures: usize::MAX, max_bytes: usize::MAX });
+        let store = CaptureStore::unchecked(Limits { max_captures: usize::MAX, max_bytes: usize::MAX });
         let done = Arc::new(AtomicBool::new(false));
         let taker = {
             let (store, done) = (store.clone(), done.clone());
