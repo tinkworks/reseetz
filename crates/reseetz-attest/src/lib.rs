@@ -21,6 +21,7 @@ pub use statement::{Attestation, Statement};
 
 use ring::rand::SystemRandom;
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
+use zeroize::Zeroizing;
 
 /// Errors from keys, parsing and git.
 #[derive(Debug, thiserror::Error)]
@@ -59,9 +60,10 @@ pub struct Verified {
     pub checks: Vec<String>,
 }
 
-/// A new PKCS#8 Ed25519 private key.
-pub fn generate() -> Result<Vec<u8>, Error> {
-    Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map(|d| d.as_ref().to_vec()).map_err(|_| Error::Rng)
+/// A new PKCS#8 Ed25519 private key, wiped from memory when dropped. (ring's own buffer for it is
+/// not wiped; that is ring's to fix.)
+pub fn generate() -> Result<Zeroizing<Vec<u8>>, Error> {
+    Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map(|d| Zeroizing::new(d.as_ref().to_vec())).map_err(|_| Error::Rng)
 }
 
 /// The public key (32 bytes) of a PKCS#8 Ed25519 key.
@@ -137,7 +139,7 @@ mod tests {
         Statement { key: [0xab; 32], checks: vec!["fmt".into(), "clippy".into(), "test".into()], tools: [0xcd; 32], pass: true }
     }
 
-    fn setup() -> (Vec<u8>, Attestation, Signers) {
+    fn setup() -> (zeroize::Zeroizing<Vec<u8>>, Attestation, Signers) {
         let k = generate().expect("must succeed");
         let att = sign(&k, statement()).expect("must succeed");
         let signers = Signers::parse(&format!("{} alice\n", hex(&public_key(&k).expect("must succeed")))).expect("must succeed");

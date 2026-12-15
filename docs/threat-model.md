@@ -3,7 +3,7 @@
 What a receipt and a provider proof must show, and against whom. Every claim below names the test or
 design choice that stops the attack, or the issue that will. A claim with neither is not made.
 
-A **receipt** is the user's key signing one captured exchange at capture time (#3, #4; the format is
+A **receipt** is the user's key (made by #3) signing one captured exchange at capture time (#4; the format is
 `docs/receipt.md`, proposed in #46). A **provider proof** shows that the response bytes came from the
 provider's TLS server, made without the provider's help (#13 to #15). The survey of #11
 (`docs/research/provider-proofs.md`, proposed in #41) recommends TLSNotary-style MPC-TLS: the prover
@@ -35,7 +35,7 @@ line marked "not yet" is a requirement on the work that issue tracks, not a prop
 | What | Where | Who must not get it |
 | --- | --- | --- |
 | API key | the agent's request headers, the proxy's memory | everyone but the provider; never in a capture, log, receipt or proof |
-| User's signing key | a key file readable only by its owner (#3) | everyone but the user |
+| User's signing key | a key file readable only by its owner, in a directory only they can write (`docs/signing-key.md`) | everyone but the user |
 | Captured bodies and per-part salts | the user's machine | whoever the user does not disclose them to |
 | The notary's signing key | the notary (who runs it is open, #15) | the user |
 
@@ -189,10 +189,21 @@ answered, not whose API key paid for it.
 
 **Stopped by.**
 
-- The key file is created owner-only and never replaced (#3, reusing the `keyfile` pattern of
-  `reseetz-tls`). Not yet: #3.
-- Rotation adds a new key (#3); the spec carries the signer in each receipt, so rotation needs no
-  format change.
+- The key file is created owner-only, all or nothing (hidden temp file with `O_EXCL`, fsync, hard link
+  to the final name, fsync of the directory) and never replaced. Its directory is created 0700.
+  Tested: `reseetz-tls` `userkey` tests (`a_new_key_is_owner_only_and_loads_back`,
+  `a_second_create_refuses_and_leaves_the_key_alone`, `a_new_key_directory_is_owner_only`,
+  `a_leftover_temp_file_says_how_to_recover_and_is_never_trusted`).
+- Loading refuses a key that is not ours or that group or others can access, a symlink, a key in a
+  directory that is not ours or that group or others can write, and does it all on one open handle (no
+  check-then-reopen gap). Tested: `a_group_or_world_readable_key_is_refused_without_being_read`,
+  `a_group_or_world_writable_directory_refuses_create_and_load`, `a_symlinked_key_file_is_refused`.
+- The private bytes are held in `zeroize::Zeroizing` buffers, wiped on drop, and never in an error, a
+  `Debug` or a log line. Not covered: ring's own copy of the key inside `Ed25519KeyPair` during
+  generation and signing, and swap or core dumps; a user whose account or root is compromised loses the
+  key regardless.
+- Rotation adds a new key (`docs/signing-key.md`); the spec carries the signer in each receipt, so
+  rotation needs no format change.
 - Revocation: not in the v1 format ("No revocation or expiry"). Not yet: #52, which proposes
   accepting a revoked key's receipt only with a notary-attested time before the revocation.
 

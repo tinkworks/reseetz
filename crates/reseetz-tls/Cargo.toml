@@ -23,6 +23,10 @@ rustls.workspace = true
 rustls-pki-types.workspace = true
 thiserror.workspace = true
 webpki-roots.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]

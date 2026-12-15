@@ -50,6 +50,7 @@ hyper = { version = "1", default-features = false, features = ["http1", "http2",
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server-auto", "server-graceful", "service", "client-legacy", "http1", "http2"] }
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 ring = "0.17"
+rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -78,6 +79,7 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 opentelemetry-http = { version = "0.33", default-features = false }
 tracing-opentelemetry = { version = "0.34", default-features = false }
 webpki-roots = "1"
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
 # Property and model tests (dev-dependency only): tear's engine, with shrinking and `tpbt2_`
 # replay tokens (docs/development.md#property-and-model-tests). Not on crates.io: pinned to a
 # commit, and Dependabot bumps the rev. Dev-dependencies without a version are dropped on publish.

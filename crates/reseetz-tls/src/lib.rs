@@ -39,8 +39,18 @@ pub enum Error {
     KeyExists(String),
     #[error("{path} is accessible to others (mode {mode:o}); run `chmod 600 {path}` or make a new key")]
     KeyExposed { path: String, mode: u32 },
-    #[error("{0} is not a PKCS#8 Ed25519 key")]
+    #[error("the key directory {path} {why}; fix it (`chmod 700 {path}`) or use another directory")]
+    KeyDirUnsafe { path: String, why: &'static str },
+    #[error("{0} is not owned by you; refusing to use it as your key")]
+    KeyNotOwned(String),
+    #[error(
+        "{0} is not a PKCS#8 Ed25519 key; if it is empty or cut short by an interrupted write, move it aside and run `reseetz key new` (docs/signing-key.md)"
+    )]
     KeyInvalid(String),
+    #[error("an earlier key write left {0}; it holds no usable key: delete it and run `reseetz key new` again (docs/signing-key.md)")]
+    KeyTempLeftover(String),
+    #[error("the system random generator failed; no key was made")]
+    Rng,
     #[error("{0} is not supported on this platform")]
     Unavailable(&'static str),
 }
