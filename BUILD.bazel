@@ -47,6 +47,7 @@ filegroup(
         "//crates/reseetz-core:repo_files",
         "//crates/reseetz-db:repo_files",
         "//crates/reseetz-jobs:repo_files",
+        "//crates/reseetz-receipt:repo_files",
         "//crates/reseetz-server:repo_files",
         "//crates/reseetz-telemetry:repo_files",
         "//crates/reseetz-testkit:repo_files",

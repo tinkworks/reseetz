@@ -27,6 +27,7 @@ crate.from_cargo(
         "//crates/reseetz-core:Cargo.toml",
         "//crates/reseetz-db:Cargo.toml",
         "//crates/reseetz-jobs:Cargo.toml",
+        "//crates/reseetz-receipt:Cargo.toml",
         "//crates/reseetz-server:Cargo.toml",
         "//crates/reseetz-telemetry:Cargo.toml",
         "//crates/reseetz-testkit:Cargo.toml",

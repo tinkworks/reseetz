@@ -1,0 +1,1025 @@
+//! Receipt format v1: build, encode and strictly parse signed receipts.
+//!
+//! This crate implements `docs/receipt.md`, the contract: a receipt is one CBOR data item in a
+//! restricted profile (see the `cbor` module), the signature is checked before the body it
+//! covers is decoded, and every field rule of the spec is a rejection, never a warning.
+//! [`commitment`] and the disclosure check implement the per-part commitments that let a part's
+//! content stay hidden behind its hash.
+//!
+//! Building takes a caller-supplied Ed25519 signer (see [`Receipt::build`]): key custody stays
+//! with the caller — the proxy's key file, a test seed, a future key store — and this crate
+//! never parses a private key. Parsing and hashing need only `ring`, so the CLI, mek's server
+//! and the proxy can all share this crate.
+// Sizes from outside (the CBOR lengths in a receipt) use checked math throughout.
+#![deny(clippy::arithmetic_side_effects)]
+
+mod cbor;
+
+use cbor::Item;
+use ring::digest::{Context, SHA256};
+use ring::signature::{ED25519, UnparsedPublicKey};
+
+/// The only receipt version this crate implements.
+pub const VERSION: u64 = 1;
+/// A receipt larger than this is rejected before anything is decoded.
+pub const MAX_RECEIPT_BYTES: usize = 262_144;
+/// Arrays and maps nested inside one another, the item's own container included.
+pub const MAX_NESTING: u8 = 4;
+/// Longest `method`, in bytes.
+pub const MAX_METHOD_BYTES: usize = 16;
+/// Longest `path`, in bytes.
+pub const MAX_PATH_BYTES: usize = 2_048;
+/// Smallest accepted response status.
+pub const STATUS_MIN: u64 = 100;
+/// Largest accepted response status.
+pub const STATUS_MAX: u64 = 599;
+/// `flags` bit 0: the capture holds less than the full exchange.
+pub const FLAG_TRUNCATED: u64 = 1;
+/// The only `split` v1 defines: whole bodies.
+pub const SPLIT_WHOLE_BODIES: u64 = 0;
+/// Most parts a body may list.
+pub const MAX_PARTS: usize = 4_096;
+/// Most content bytes one disclosed part may carry.
+pub const MAX_CONTENT_BYTES: usize = 33_554_432;
+/// Part kind 1: the request body, whole.
+pub const PART_KIND_REQUEST_BODY: u64 = 1;
+/// Part kind 2: the response body, whole.
+pub const PART_KIND_RESPONSE_BODY: u64 = 2;
+/// Length of an Ed25519 public key (`signer`).
+pub const SIGNER_LEN: usize = 32;
+/// Length of an Ed25519 signature.
+pub const SIGNATURE_LEN: usize = 64;
+/// Length of a part commitment.
+pub const COMMITMENT_LEN: usize = 32;
+/// Length of a per-part salt.
+pub const SALT_LEN: usize = 32;
+/// Domain separator hashed before a part's CBOR array.
+pub const PART_DOMAIN: &[u8] = b"reseetz-part-v1\0";
+/// Domain separator at the start of every signed message.
+pub const RECEIPT_DOMAIN: &[u8] = b"reseetz-receipt\0";
+
+/// Why a receipt was rejected, or a body refused by the writer. Each variant names one rule of
+/// `docs/receipt.md`; a rejection is never a partial pass.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Error {
+    /// Rule 1: the input exceeds [`MAX_RECEIPT_BYTES`].
+    #[error("receipt exceeds {MAX_RECEIPT_BYTES} bytes")]
+    TooLarge,
+    /// Rule 1: the input is empty or truncated, or a length claims more than remains.
+    #[error("receipt is empty or truncated")]
+    Truncated,
+    /// Rule 2: an integer or length is not in its shortest form.
+    #[error("integer or length is not in its shortest form")]
+    NonShortestHead,
+    /// Rule 2: an indefinite length (0x1f) or a reserved argument (28–30).
+    #[error("indefinite length or reserved CBOR argument")]
+    IndefiniteOrReservedArgument,
+    /// Rule 2: a negative integer, tag, float or simple value.
+    #[error("CBOR major type outside the receipt profile")]
+    UnsupportedMajorType,
+    /// Rule 2: text that is not valid UTF-8.
+    #[error("text string is not UTF-8")]
+    InvalidUtf8,
+    /// Rule 2: more than [`MAX_NESTING`] containers nested.
+    #[error("nesting is deeper than {MAX_NESTING} containers")]
+    NestingTooDeep,
+    /// Rule 2: a map key that is not an unsigned integer.
+    #[error("map key is not an unsigned integer")]
+    MapKeyNotUnsignedInt,
+    /// Rule 2: a map key repeated.
+    #[error("map key is repeated")]
+    DuplicateMapKey,
+    /// Rule 2: map keys out of ascending order.
+    #[error("map keys are out of order")]
+    UnorderedMapKey,
+    /// Rule 2: bytes after the one item.
+    #[error("bytes after the receipt item")]
+    TrailingBytes,
+    /// Rules 3 and 6: a map without exactly the fields of its record (named).
+    #[error("{0} does not have exactly its specified fields")]
+    UnexpectedField(&'static str),
+    /// Rules 3 and 6: a field of the wrong type (named).
+    #[error("{0} has the wrong type")]
+    WrongType(&'static str),
+    /// Rules 3 and 7: a byte string of the wrong length (named).
+    #[error("{0} has the wrong length")]
+    WrongLength(&'static str),
+    /// Rule 4: a version this crate does not implement.
+    #[error("unknown receipt version {0}")]
+    UnknownVersion(u64),
+    /// Rule 5: the signature does not verify over the signed message.
+    #[error("signature does not verify")]
+    BadSignature,
+    /// Rule 7: `method` is not 1–16 upper-case ASCII letters.
+    #[error("method is outside the format's range")]
+    BadMethod,
+    /// Rule 7: `path` is not 1–2048 printable ASCII bytes starting with `/`, without `?` or `#`.
+    #[error("path is outside the format's range")]
+    BadPath,
+    /// Rule 7: `status` outside 100–599.
+    #[error("status is outside the format's range")]
+    BadStatus,
+    /// Rule 7: `flags` has a bit other than bit 0 set.
+    #[error("flags have a bit set other than truncated")]
+    BadFlags,
+    /// Rule 7: a `split` other than 0, rejected in v1.
+    #[error("unsupported split {0}")]
+    UnsupportedSplit(u64),
+    /// Rule 7: more than [`MAX_PARTS`] parts.
+    #[error("more than {MAX_PARTS} parts")]
+    TooManyParts,
+    /// Rule 7: in split 0 the parts are not exactly kind 1 then kind 2.
+    #[error("split 0 does not hold exactly a request part then a response part")]
+    BadPartKinds,
+    /// Size limits: disclosed content over [`MAX_CONTENT_BYTES`], checked before hashing.
+    #[error("disclosed content exceeds {MAX_CONTENT_BYTES} bytes")]
+    ContentTooLarge,
+    /// Rule 8: a disclosure naming an index the receipt does not have.
+    #[error("disclosed part index {0} is out of range")]
+    DisclosureIndexOutOfRange(usize),
+    /// Rule 8: a disclosure naming a kind the part at that index does not have.
+    #[error("disclosed part kind does not match the receipt")]
+    DisclosureKindMismatch,
+    /// Rule 8: the disclosed salt and content do not hash to the commitment at that index.
+    #[error("disclosed part does not match its commitment")]
+    CommitmentMismatch,
+}
+
+/// What was captured about one exchange: the request line without its query, the response
+/// status, and the times from the proxy's injected clock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capture {
+    /// The request method, e.g. `POST`.
+    pub method: String,
+    /// The request path, already percent-encoded and without its query.
+    pub path: String,
+    /// The upstream response status.
+    pub status: u64,
+    /// When the request arrived, nanoseconds since the Unix epoch.
+    pub started_ns: u64,
+    /// Nanoseconds from the request's arrival to the end of the response.
+    pub elapsed_ns: u64,
+    /// Bit 0 ([`FLAG_TRUNCATED`]) only.
+    pub flags: u64,
+}
+
+impl Capture {
+    /// The writer's gate (spec rules 1 and 7 of "Captures the format cannot encode"): the same
+    /// predicates the verifier applies, so a writer never issues a receipt its own verifier
+    /// rejects. `started_ns` and `elapsed_ns` are `u64` here, so no time can be outside them.
+    pub fn validate(&self) -> Result<(), Error> {
+        check_method(&self.method)?;
+        check_path(&self.path)?;
+        check_status(self.status)?;
+        check_flags(self.flags)
+    }
+}
+
+/// One part of a body: what it is, and the commitment to its (not included) content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The part's kind.
+    pub kind: u64,
+    /// `SHA-256` commitment to the part's content; see [`commitment`].
+    pub commitment: [u8; COMMITMENT_LEN],
+}
+
+/// The signed record of one exchange: the capture, how it is split into parts, and the parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Body {
+    /// The captured exchange metadata.
+    pub capture: Capture,
+    /// How the capture is divided into parts; 0 in v1.
+    pub split: u64,
+    /// The parts, in capture order.
+    pub parts: Vec<Part>,
+}
+
+impl Body {
+    /// The verifier's field rules for a whole body, in the verifier's order.
+    pub fn validate(&self) -> Result<(), Error> {
+        self.capture.validate()?;
+        if self.split != SPLIT_WHOLE_BODIES {
+            return Err(Error::UnsupportedSplit(self.split));
+        }
+        if self.parts.len() > MAX_PARTS {
+            return Err(Error::TooManyParts);
+        }
+        let [first, second] = self.parts.as_slice() else {
+            return Err(Error::BadPartKinds);
+        };
+        if first.kind != PART_KIND_REQUEST_BODY || second.kind != PART_KIND_RESPONSE_BODY {
+            return Err(Error::BadPartKinds);
+        }
+        Ok(())
+    }
+
+    /// The canonical encoding of this body. The fields are validated first, with the
+    /// verifier's predicates, so the bytes are never one a verifier would reject.
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.validate()?;
+        let capture = &self.capture;
+        let mut out = Vec::new();
+        cbor::write_head(&mut out, cbor::MAP_BASE, 3);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_head(&mut out, cbor::MAP_BASE, 6);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_text(&mut out, &capture.method);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_text(&mut out, &capture.path);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+        cbor::write_uint(&mut out, capture.status);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 4);
+        cbor::write_uint(&mut out, capture.started_ns);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 5);
+        cbor::write_uint(&mut out, capture.elapsed_ns);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 6);
+        cbor::write_uint(&mut out, capture.flags);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_uint(&mut out, self.split);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+        cbor::write_head(&mut out, cbor::ARRAY_BASE, cbor::len64(self.parts.len()));
+        for part in &self.parts {
+            cbor::write_head(&mut out, cbor::MAP_BASE, 2);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+            cbor::write_uint(&mut out, part.kind);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+            cbor::write_bytes(&mut out, &part.commitment);
+        }
+        Ok(out)
+    }
+
+    /// Checks a disclosed part against this body's commitment at `index` (spec rule 8): the
+    /// part there must have `kind`, and `salt` with `content` must recompute its commitment.
+    pub fn check_disclosed(&self, index: usize, kind: u64, salt: &[u8; SALT_LEN], content: &[u8]) -> Result<(), Error> {
+        check_parts(&self.parts, index, kind, salt, content)
+    }
+}
+
+/// A receipt: the version, the decoded body, the signer, its signature, and the exact bytes
+/// of the body as signed (kept so a verifier can check the signature before decoding, and so
+/// [`Receipt::encode`] re-emits the very bytes that were signed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    /// The receipt version; [`VERSION`] in v1.
+    pub version: u64,
+    /// The decoded body.
+    pub body: Body,
+    /// The 32-byte Ed25519 public key of the signer.
+    pub signer: [u8; SIGNER_LEN],
+    /// The 64-byte Ed25519 signature over [`signed_message`].
+    pub signature: [u8; SIGNATURE_LEN],
+    body_bytes: Vec<u8>,
+}
+
+impl Receipt {
+    /// Builds a v1 receipt for `body`, signed by `signer`.
+    ///
+    /// The caller supplies the signature, made with its own key over
+    /// `signed_message(VERSION, body_bytes)`: this crate never parses a private key, so the
+    /// proxy's key file, a test seed and any future key store all sign the same way, and the
+    /// deterministic signature is reproducible byte for byte. The body is validated and
+    /// encoded first; a body outside the format is refused here, before anything is signed.
+    pub fn build(body: &Body, signer: [u8; SIGNER_LEN], sign: impl FnOnce(&[u8]) -> [u8; SIGNATURE_LEN]) -> Result<Receipt, Error> {
+        let body_bytes = body.encode()?;
+        let message = signed_message(VERSION, &body_bytes);
+        let signature = sign(&message);
+        Ok(Receipt { version: VERSION, body: body.clone(), signer, signature, body_bytes })
+    }
+
+    /// Parses and verifies a receipt, in the spec's order of work: the size limit, the
+    /// envelope decode, the version, the signature — all before the body is decoded — then
+    /// the body decode and the field rules. Any failure is the [`Error`] naming its rule;
+    /// untrusted input never panics.
+    pub fn parse(bytes: &[u8]) -> Result<Receipt, Error> {
+        if bytes.len() > MAX_RECEIPT_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let envelope = cbor::decode(bytes)?;
+        let [version_item, body_item, signer_item, signature_item] = fields(&envelope, "receipt", &[1, 2, 3, 4])?[..] else {
+            return Err(Error::UnexpectedField("receipt"));
+        };
+        let version = uint(version_item, "version")?;
+        if version != VERSION {
+            return Err(Error::UnknownVersion(version));
+        }
+        let body_bytes = match body_item {
+            Item::Bytes(b) => b.clone(),
+            _ => return Err(Error::WrongType("body")),
+        };
+        let mut signer = [0u8; SIGNER_LEN];
+        signer.copy_from_slice(bytes_of(signer_item, "signer", SIGNER_LEN)?);
+        let mut signature = [0u8; SIGNATURE_LEN];
+        signature.copy_from_slice(bytes_of(signature_item, "signature", SIGNATURE_LEN)?);
+        let message = signed_message(version, &body_bytes);
+        UnparsedPublicKey::new(&ED25519, &signer).verify(&message, &signature).map_err(|_| Error::BadSignature)?;
+
+        let decoded = cbor::decode(&body_bytes)?;
+        let [capture_item, split_item, parts_item] = fields(&decoded, "body", &[1, 2, 3])?[..] else {
+            return Err(Error::UnexpectedField("body"));
+        };
+        let [method_item, path_item, status_item, started_item, elapsed_item, flags_item] =
+            fields(capture_item, "capture", &[1, 2, 3, 4, 5, 6])?[..]
+        else {
+            return Err(Error::UnexpectedField("capture"));
+        };
+        let method = text(method_item, "method")?;
+        let path = text(path_item, "path")?;
+        check_method(method)?;
+        check_path(path)?;
+        let status = uint(status_item, "status")?;
+        check_status(status)?;
+        let started_ns = uint(started_item, "started_ns")?;
+        let elapsed_ns = uint(elapsed_item, "elapsed_ns")?;
+        let flags = uint(flags_item, "flags")?;
+        check_flags(flags)?;
+        let split = uint(split_item, "split")?;
+        if split != SPLIT_WHOLE_BODIES {
+            return Err(Error::UnsupportedSplit(split));
+        }
+        let Item::Array(part_items) = parts_item else {
+            return Err(Error::WrongType("parts"));
+        };
+        if part_items.len() > MAX_PARTS {
+            return Err(Error::TooManyParts);
+        }
+        let mut parts = Vec::new();
+        for part_item in part_items {
+            let [kind_item, commitment_item] = fields(part_item, "part", &[1, 2])?[..] else {
+                return Err(Error::UnexpectedField("part"));
+            };
+            let mut commitment = [0u8; COMMITMENT_LEN];
+            commitment.copy_from_slice(bytes_of(commitment_item, "part commitment", COMMITMENT_LEN)?);
+            let kind = uint(kind_item, "part kind")?;
+            parts.push(Part { kind, commitment });
+        }
+        let [first, second] = parts.as_slice() else {
+            return Err(Error::BadPartKinds);
+        };
+        if first.kind != PART_KIND_REQUEST_BODY || second.kind != PART_KIND_RESPONSE_BODY {
+            return Err(Error::BadPartKinds);
+        }
+        let body = Body {
+            capture: Capture { method: method.to_owned(), path: path.to_owned(), status, started_ns, elapsed_ns, flags },
+            split,
+            parts,
+        };
+        Ok(Receipt { version, body, signer, signature, body_bytes })
+    }
+
+    /// The canonical encoding of this receipt: the envelope around the exact signed body
+    /// bytes. For a parsed receipt this is the input, byte for byte.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        cbor::write_head(&mut out, cbor::MAP_BASE, 4);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_uint(&mut out, self.version);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_bytes(&mut out, &self.body_bytes);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+        cbor::write_bytes(&mut out, &self.signer);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 4);
+        cbor::write_bytes(&mut out, &self.signature);
+        out
+    }
+
+    /// The exact bytes of the body, as signed. A verifier checks the signature over these
+    /// before decoding them (which [`Receipt::parse`] has already done).
+    pub fn body_bytes(&self) -> &[u8] {
+        &self.body_bytes
+    }
+
+    /// Checks a disclosed part against this receipt (spec rule 8); see
+    /// [`Body::check_disclosed`].
+    pub fn check_disclosed(&self, index: usize, kind: u64, salt: &[u8; SALT_LEN], content: &[u8]) -> Result<(), Error> {
+        self.body.check_disclosed(index, kind, salt, content)
+    }
+}
+
+/// The message a receipt signature covers:
+/// `"reseetz-receipt" 0x00 || cbor(version) || body`.
+pub fn signed_message(version: u64, body_bytes: &[u8]) -> Vec<u8> {
+    let mut message = Vec::new();
+    message.extend(RECEIPT_DOMAIN);
+    cbor::write_uint(&mut message, version);
+    message.extend(body_bytes);
+    message
+}
+
+/// The commitment to one part's content:
+/// `SHA-256("reseetz-part-v1" 0x00 || cbor([kind, index, salt, content]))`.
+///
+/// `kind` binds the part to what it is, `index` (its position in `parts`, from 0) binds it to
+/// where it is, and the fresh per-part `salt` makes a hidden part unguessable. The content is
+/// hashed in place, never copied. Callers disclosing content check it against
+/// [`MAX_CONTENT_BYTES`] first (see [`Receipt::check_disclosed`]).
+pub fn commitment(kind: u64, index: u64, salt: &[u8; SALT_LEN], content: &[u8]) -> [u8; COMMITMENT_LEN] {
+    let mut hasher = Context::new(&SHA256);
+    hasher.update(PART_DOMAIN);
+    let mut head = Vec::new();
+    cbor::write_head(&mut head, cbor::ARRAY_BASE, 4);
+    cbor::write_uint(&mut head, kind);
+    cbor::write_uint(&mut head, index);
+    cbor::write_bytes(&mut head, salt);
+    cbor::write_head(&mut head, cbor::BYTES_BASE, cbor::len64(content.len()));
+    hasher.update(&head);
+    hasher.update(content);
+    let mut out = [0u8; COMMITMENT_LEN];
+    out.copy_from_slice(hasher.finish().as_ref());
+    out
+}
+
+/// Checks a disclosure against a body's parts (spec rule 8): `content` over
+/// [`MAX_CONTENT_BYTES`] is refused before it is hashed, the index must exist, the part there
+/// must have `kind`, and `salt` with `content` must recompute its commitment.
+pub fn check_disclosed(body: &Body, index: usize, kind: u64, salt: &[u8; SALT_LEN], content: &[u8]) -> Result<(), Error> {
+    check_parts(&body.parts, index, kind, salt, content)
+}
+
+fn check_parts(parts: &[Part], index: usize, kind: u64, salt: &[u8; SALT_LEN], content: &[u8]) -> Result<(), Error> {
+    if content.len() > MAX_CONTENT_BYTES {
+        return Err(Error::ContentTooLarge);
+    }
+    let part = parts.get(index).ok_or(Error::DisclosureIndexOutOfRange(index))?;
+    if part.kind != kind {
+        return Err(Error::DisclosureKindMismatch);
+    }
+    let index64 = u64::try_from(index).unwrap_or(u64::MAX);
+    if commitment(kind, index64, salt, content) != part.commitment {
+        return Err(Error::CommitmentMismatch);
+    }
+    Ok(())
+}
+
+fn check_method(method: &str) -> Result<(), Error> {
+    if (1..=MAX_METHOD_BYTES).contains(&method.len()) && method.bytes().all(|b| b.is_ascii_uppercase()) {
+        Ok(())
+    } else {
+        Err(Error::BadMethod)
+    }
+}
+
+fn check_path(path: &str) -> Result<(), Error> {
+    let printable = path.bytes().all(|b| b.is_ascii_graphic() && b != b'?' && b != b'#');
+    if (1..=MAX_PATH_BYTES).contains(&path.len()) && path.starts_with('/') && printable { Ok(()) } else { Err(Error::BadPath) }
+}
+
+fn check_status(status: u64) -> Result<(), Error> {
+    if (STATUS_MIN..=STATUS_MAX).contains(&status) { Ok(()) } else { Err(Error::BadStatus) }
+}
+
+fn check_flags(flags: u64) -> Result<(), Error> {
+    if flags & !FLAG_TRUNCATED == 0 { Ok(()) } else { Err(Error::BadFlags) }
+}
+
+/// The fields of a map in key order, each required to be exactly `keys`.
+fn fields<'a>(item: &'a Item, context: &'static str, keys: &[u64]) -> Result<Vec<&'a Item>, Error> {
+    let Item::Map(entries) = item else {
+        return Err(Error::WrongType(context));
+    };
+    if entries.len() != keys.len() || !entries.iter().map(|(k, _)| *k).eq(keys.iter().copied()) {
+        return Err(Error::UnexpectedField(context));
+    }
+    Ok(entries.iter().map(|(_, v)| v).collect())
+}
+
+fn uint(item: &Item, field: &'static str) -> Result<u64, Error> {
+    match item {
+        Item::Uint(n) => Ok(*n),
+        _ => Err(Error::WrongType(field)),
+    }
+}
+
+fn text<'a>(item: &'a Item, field: &'static str) -> Result<&'a str, Error> {
+    match item {
+        Item::Text(t) => Ok(t),
+        _ => Err(Error::WrongType(field)),
+    }
+}
+
+fn bytes_of<'a>(item: &'a Item, field: &'static str, len: usize) -> Result<&'a [u8], Error> {
+    match item {
+        Item::Bytes(b) if b.len() == len => Ok(b),
+        Item::Bytes(_) => Err(Error::WrongLength(field)),
+        _ => Err(Error::WrongType(field)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    fn keypair(seed: u8) -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).expect("32-byte seed")
+    }
+
+    fn pubkey_array(pair: &Ed25519KeyPair) -> [u8; SIGNER_LEN] {
+        let mut out = [0u8; SIGNER_LEN];
+        out.copy_from_slice(pair.public_key().as_ref());
+        out
+    }
+
+    fn sig_array(pair: &Ed25519KeyPair, message: &[u8]) -> [u8; SIGNATURE_LEN] {
+        let mut out = [0u8; SIGNATURE_LEN];
+        out.copy_from_slice(pair.sign(message).as_ref());
+        out
+    }
+
+    fn nanos(d: Duration) -> u64 {
+        u64::try_from(d.as_nanos()).expect("fits in 64 bits")
+    }
+
+    fn valid_body() -> Body {
+        Body {
+            capture: Capture { method: "POST".into(), path: "/v1/messages".into(), status: 200, started_ns: 0, elapsed_ns: 0, flags: 0 },
+            split: 0,
+            parts: vec![
+                Part { kind: PART_KIND_REQUEST_BODY, commitment: [0u8; COMMITMENT_LEN] },
+                Part { kind: PART_KIND_RESPONSE_BODY, commitment: [0u8; COMMITMENT_LEN] },
+            ],
+        }
+    }
+
+    /// A body encoded without the writer's checks, for receipts a verifier must reject only
+    /// after the signature: exactly the shapes the field rules exist to refuse.
+    struct Raw<'a> {
+        method: &'a str,
+        path: &'a str,
+        status: u64,
+        flags: u64,
+        split: u64,
+        kinds: &'a [u64],
+        extra_capture_field: bool,
+        commitment_len: usize,
+    }
+
+    fn raw_good() -> Raw<'static> {
+        Raw {
+            method: "POST",
+            path: "/v1/messages",
+            status: 200,
+            flags: 0,
+            split: 0,
+            kinds: &[1, 2],
+            extra_capture_field: false,
+            commitment_len: COMMITMENT_LEN,
+        }
+    }
+
+    impl Raw<'_> {
+        fn encode(&self) -> Vec<u8> {
+            let mut out = Vec::new();
+            cbor::write_head(&mut out, cbor::MAP_BASE, 3);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+            cbor::write_head(&mut out, cbor::MAP_BASE, if self.extra_capture_field { 7 } else { 6 });
+            cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+            cbor::write_text(&mut out, self.method);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+            cbor::write_text(&mut out, self.path);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+            cbor::write_uint(&mut out, self.status);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 4);
+            cbor::write_uint(&mut out, 0);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 5);
+            cbor::write_uint(&mut out, 0);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 6);
+            cbor::write_uint(&mut out, self.flags);
+            if self.extra_capture_field {
+                cbor::write_head(&mut out, cbor::UINT_BASE, 7);
+                cbor::write_uint(&mut out, 0);
+            }
+            cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+            cbor::write_uint(&mut out, self.split);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+            cbor::write_head(&mut out, cbor::ARRAY_BASE, cbor::len64(self.kinds.len()));
+            for kind in self.kinds {
+                cbor::write_head(&mut out, cbor::MAP_BASE, 2);
+                cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+                cbor::write_uint(&mut out, *kind);
+                cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+                cbor::write_bytes(&mut out, &vec![0u8; self.commitment_len]);
+            }
+            out
+        }
+    }
+
+    /// An envelope around raw body bytes, validly signed under `version`, whatever the body
+    /// holds — so a rejection can only come from the rule under test.
+    fn sign_raw(body_bytes: &[u8], version: u64, pair: &Ed25519KeyPair) -> Vec<u8> {
+        let message = signed_message(version, body_bytes);
+        let mut out = Vec::new();
+        cbor::write_head(&mut out, cbor::MAP_BASE, 4);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_uint(&mut out, version);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_bytes(&mut out, body_bytes);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 3);
+        cbor::write_bytes(&mut out, &pubkey_array(pair));
+        cbor::write_head(&mut out, cbor::UINT_BASE, 4);
+        cbor::write_bytes(&mut out, &sig_array(pair, &message));
+        out
+    }
+
+    fn sign_raw_body(raw: &Raw<'_>, version: u64) -> Vec<u8> {
+        sign_raw(&raw.encode(), version, &keypair(1))
+    }
+
+    struct Example {
+        file: &'static str,
+        seed: u8,
+        request_body: &'static [u8],
+        response_body: &'static [u8],
+        status: u64,
+        started: Duration,
+        elapsed: Duration,
+        flags: u64,
+        salts: [[u8; SALT_LEN]; 2],
+    }
+
+    fn examples() -> Vec<Example> {
+        vec![
+            Example {
+                file: "complete-exchange.hex",
+                seed: 1,
+                request_body: br#"{"model":"claude-sonnet-5-5","max_tokens":16,"messages":[{"role":"user","content":"Say hi."}]}"#,
+                response_body: br#"{"id":"msg_01","type":"message","role":"assistant","content":[{"type":"text","text":"Hi."}],"stop_reason":"end_turn"}"#,
+                status: 200,
+                started: Duration::new(1_780_000_000, 250_000_000),
+                elapsed: Duration::from_millis(1_250),
+                flags: 0,
+                salts: [[0x11; SALT_LEN], [0x22; SALT_LEN]],
+            },
+            Example {
+                file: "truncated-exchange.hex",
+                seed: 2,
+                request_body: br#"{"model":"claude-sonnet-5-5","max_tokens":16,"stream":true,"messages":[]}"#,
+                response_body: b"event: message_start\ndata: {\"type\":\"message_start\"",
+                status: 200,
+                started: Duration::new(1_780_000_100, 0),
+                elapsed: Duration::from_secs(40),
+                flags: FLAG_TRUNCATED,
+                salts: [[0x33; SALT_LEN], [0x44; SALT_LEN]],
+            },
+        ]
+    }
+
+    fn expected_body(ex: &Example) -> Body {
+        Body {
+            capture: Capture {
+                method: "POST".into(),
+                path: "/v1/messages".into(),
+                status: ex.status,
+                started_ns: nanos(ex.started),
+                elapsed_ns: nanos(ex.elapsed),
+                flags: ex.flags,
+            },
+            split: 0,
+            parts: vec![
+                Part { kind: PART_KIND_REQUEST_BODY, commitment: commitment(PART_KIND_REQUEST_BODY, 0, &ex.salts[0], ex.request_body) },
+                Part { kind: PART_KIND_RESPONSE_BODY, commitment: commitment(PART_KIND_RESPONSE_BODY, 1, &ex.salts[1], ex.response_body) },
+            ],
+        }
+    }
+
+    fn read_hex(file: &str) -> Vec<u8> {
+        let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+        let path = dir.join("../../docs/receipt-examples").join(file);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let text = text.strip_suffix('\n').unwrap_or(&text);
+        assert!(
+            text.len().is_multiple_of(2) && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "{file}: one line of lowercase hex"
+        );
+        text.as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| {
+                let s = std::str::from_utf8(pair.as_slice()).expect("hex is ASCII");
+                u8::from_str_radix(s, 16).expect("hex")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn worked_examples_parse_and_rebuild_byte_for_byte() {
+        for ex in examples() {
+            let bytes = read_hex(ex.file);
+            let parsed = Receipt::parse(&bytes).expect("worked example verifies");
+            let pair = keypair(ex.seed);
+            let body = expected_body(&ex);
+            assert_eq!(parsed.version, VERSION, "{}", ex.file);
+            assert_eq!(parsed.body, body, "{}", ex.file);
+            assert_eq!(parsed.signer, pubkey_array(&pair), "{}", ex.file);
+            assert_eq!(parsed.body_bytes(), body.encode().expect("encodable").as_slice(), "{}", ex.file);
+            assert_eq!(parsed.encode(), bytes, "{}: parse then encode is the input", ex.file);
+            let rebuilt = Receipt::build(&body, pubkey_array(&pair), |m| sig_array(&pair, m)).expect("encodable");
+            assert_eq!(rebuilt.encode(), bytes, "{}: rebuild from the spec's inputs", ex.file);
+            assert_eq!(rebuilt, parsed, "{}", ex.file);
+        }
+    }
+
+    #[test]
+    fn flipping_any_byte_of_the_first_example_is_rejected() {
+        let good = read_hex("complete-exchange.hex");
+        for i in 0..good.len() {
+            let mut bad = good.clone();
+            bad[i] ^= 0x01;
+            assert!(Receipt::parse(&bad).is_err(), "flipping a bit of byte {i} was accepted");
+        }
+        let mut trailing = good.clone();
+        trailing.push(0);
+        assert_eq!(Receipt::parse(&trailing), Err(Error::TrailingBytes));
+        assert!(Receipt::parse(&good[..good.len().saturating_sub(1)]).is_err());
+        assert_eq!(Receipt::parse(&[]), Err(Error::Truncated));
+    }
+
+    #[test]
+    fn non_shortest_head_is_rejected() {
+        assert_eq!(Receipt::parse(&[0x18, 0x01]), Err(Error::NonShortestHead));
+    }
+
+    #[test]
+    fn nesting_five_is_rejected() {
+        assert_eq!(Receipt::parse(&[0x81, 0x81, 0x81, 0x81, 0x81, 0x80]), Err(Error::NestingTooDeep));
+    }
+
+    #[test]
+    fn unordered_and_duplicate_map_keys_are_rejected() {
+        assert_eq!(Receipt::parse(&[0xa2, 0x02, 0x00, 0x01, 0x00]), Err(Error::UnorderedMapKey));
+        assert_eq!(Receipt::parse(&[0xa2, 0x01, 0x00, 0x01, 0x00]), Err(Error::DuplicateMapKey));
+    }
+
+    #[test]
+    fn version_zero_and_two_are_rejected() {
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 0)), Err(Error::UnknownVersion(0)));
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 2)), Err(Error::UnknownVersion(2)));
+    }
+
+    #[test]
+    fn bad_signature_fails_before_the_field_rules() {
+        // A validly signed body with a bad method fails on the field rule...
+        let raw = Raw { method: "post", ..raw_good() };
+        let signed = sign_raw_body(&raw, 1);
+        assert_eq!(Receipt::parse(&signed), Err(Error::BadMethod));
+        // ...but the same body under a broken signature fails on the signature, first: the
+        // body is never decoded, so its field rules are never reached. The last envelope
+        // byte is the signature's.
+        let mut bad = signed.clone();
+        let last = bad.len().checked_sub(1).expect("non-empty");
+        bad[last] ^= 0x01;
+        assert_eq!(Receipt::parse(&bad), Err(Error::BadSignature));
+        // And a valid body under a broken signature is BadSignature too.
+        let mut bad2 = sign_raw_body(&raw_good(), 1);
+        let last2 = bad2.len().checked_sub(1).expect("non-empty");
+        bad2[last2] ^= 0x01;
+        assert_eq!(Receipt::parse(&bad2), Err(Error::BadSignature));
+    }
+
+    #[test]
+    fn split_other_than_zero_is_rejected() {
+        let raw = Raw { split: 1, ..raw_good() };
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw, 1)), Err(Error::UnsupportedSplit(1)));
+    }
+
+    #[test]
+    fn kind_three_in_split_zero_is_rejected() {
+        for kinds in [&[3u64, 2][..], &[1, 3][..], &[2, 1][..], &[1][..], &[1, 2, 3][..]] {
+            let raw = Raw { kinds, ..raw_good() };
+            assert_eq!(Receipt::parse(&sign_raw_body(&raw, 1)), Err(Error::BadPartKinds), "{kinds:?}");
+        }
+    }
+
+    #[test]
+    fn signed_bodies_with_bad_fields_are_rejected() {
+        let long_method = "A".repeat(MAX_METHOD_BYTES + 1);
+        for method in ["", "post", "Post", "M-SEARCH", "GE T", long_method.as_str()] {
+            let raw = Raw { method, ..raw_good() };
+            assert_eq!(Receipt::parse(&sign_raw_body(&raw, 1)), Err(Error::BadMethod), "{method:?}");
+        }
+        let longest_method = "A".repeat(MAX_METHOD_BYTES);
+        let raw = Raw { method: &longest_method, ..raw_good() };
+        assert!(Receipt::parse(&sign_raw_body(&raw, 1)).is_ok(), "a 16-byte method is in range");
+
+        let long_path = format!("/{}", "a".repeat(MAX_PATH_BYTES));
+        for path in ["", "*", "v1/messages", "/v1/messages?x=1", "/v1/messages#top", "/v1 /messages", long_path.as_str()] {
+            let raw = Raw { path, ..raw_good() };
+            assert_eq!(Receipt::parse(&sign_raw_body(&raw, 1)), Err(Error::BadPath), "{path:?}");
+        }
+        let longest_path = format!("/{}", "a".repeat(MAX_PATH_BYTES - 1));
+        let raw = Raw { path: &longest_path, ..raw_good() };
+        assert!(Receipt::parse(&sign_raw_body(&raw, 1)).is_ok(), "a 2048-byte path is in range");
+
+        for status in [0, 99, 600, 999] {
+            let raw = Raw { status, ..raw_good() };
+            assert_eq!(Receipt::parse(&sign_raw_body(&raw, 1)), Err(Error::BadStatus), "{status}");
+        }
+        let raw = Raw { flags: 2, ..raw_good() };
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw, 1)), Err(Error::BadFlags));
+        let raw = Raw { extra_capture_field: true, ..raw_good() };
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw, 1)), Err(Error::UnexpectedField("capture")));
+        let raw = Raw { commitment_len: 31, ..raw_good() };
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw, 1)), Err(Error::WrongLength("part commitment")));
+    }
+
+    #[test]
+    fn too_many_parts_is_rejected_by_count_not_size() {
+        let kinds = |n: usize| (0..n).map(|i| if i.is_multiple_of(2) { 1 } else { 2 }).collect::<Vec<u64>>();
+        let at_limit = kinds(MAX_PARTS);
+        let raw = Raw { kinds: &at_limit, ..raw_good() };
+        assert_eq!(
+            Receipt::parse(&sign_raw_body(&raw, 1)),
+            Err(Error::BadPartKinds),
+            "4096 parts is within the count limit, so it fails only on split 0 needing exactly two"
+        );
+        let over = kinds(MAX_PARTS + 1);
+        let raw = Raw { kinds: &over, ..raw_good() };
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw, 1)), Err(Error::TooManyParts));
+    }
+
+    #[test]
+    fn a_receipt_over_the_size_limit_is_rejected_for_its_size() {
+        assert_eq!(Receipt::parse(&vec![0u8; MAX_RECEIPT_BYTES + 1]), Err(Error::TooLarge));
+        // At the limit the size rule no longer applies: it fails later, on the encoding.
+        assert_ne!(Receipt::parse(&vec![0u8; MAX_RECEIPT_BYTES]), Err(Error::TooLarge));
+    }
+
+    #[test]
+    fn the_writer_refuses_a_body_the_verifier_would_reject() {
+        // The writer applies the verifier's predicates before signing anything.
+        let mut body = valid_body();
+        body.capture.method = "post".into();
+        assert_eq!(body.encode(), Err(Error::BadMethod));
+        let mut body = valid_body();
+        body.capture.path = "/v1/messages?key=secret".into();
+        assert_eq!(body.encode(), Err(Error::BadPath));
+        let mut body = valid_body();
+        body.capture.status = 600;
+        assert_eq!(body.encode(), Err(Error::BadStatus));
+        let mut body = valid_body();
+        body.capture.flags = 2;
+        assert_eq!(body.encode(), Err(Error::BadFlags));
+        let mut body = valid_body();
+        body.split = 1;
+        assert_eq!(body.encode(), Err(Error::UnsupportedSplit(1)));
+        let mut body = valid_body();
+        body.parts[1].kind = 3;
+        assert_eq!(body.encode(), Err(Error::BadPartKinds));
+        let mut body = valid_body();
+        body.parts = vec![body.parts[0]; 4097];
+        assert_eq!(body.encode(), Err(Error::TooManyParts));
+        assert!(valid_body().encode().is_ok());
+    }
+
+    #[test]
+    fn commitment_binds_kind_index_salt_and_content() {
+        let salt = [0x11u8; SALT_LEN];
+        let base = commitment(1, 0, &salt, b"request");
+        assert_ne!(commitment(2, 0, &salt, b"request"), base, "kind is bound");
+        assert_ne!(commitment(1, 1, &salt, b"request"), base, "index is bound");
+        assert_ne!(commitment(1, 0, &[0x22u8; SALT_LEN], b"request"), base, "salt is bound");
+        assert_ne!(commitment(1, 0, &salt, b"changed"), base, "content is bound");
+        assert_eq!(commitment(1, 0, &salt, b"request"), base, "deterministic");
+    }
+
+    #[test]
+    fn a_disclosed_part_checks_and_a_changed_one_does_not() {
+        let exs = examples();
+        let ex = &exs[0];
+        let parsed = Receipt::parse(&read_hex(ex.file)).expect("worked example verifies");
+        assert_eq!(parsed.check_disclosed(0, PART_KIND_REQUEST_BODY, &ex.salts[0], ex.request_body), Ok(()));
+        assert_eq!(parsed.check_disclosed(1, PART_KIND_RESPONSE_BODY, &ex.salts[1], ex.response_body), Ok(()));
+        assert_eq!(parsed.body.check_disclosed(0, PART_KIND_REQUEST_BODY, &ex.salts[0], ex.request_body), Ok(()));
+        assert_eq!(check_disclosed(&parsed.body, 0, PART_KIND_REQUEST_BODY, &ex.salts[0], ex.request_body), Ok(()));
+        assert_eq!(
+            parsed.check_disclosed(0, PART_KIND_REQUEST_BODY, &ex.salts[0], b"changed"),
+            Err(Error::CommitmentMismatch),
+            "wrong content"
+        );
+        assert_eq!(
+            parsed.check_disclosed(1, PART_KIND_RESPONSE_BODY, &ex.salts[0], ex.request_body),
+            Err(Error::CommitmentMismatch),
+            "wrong index: part 0's salt and content at part 1"
+        );
+        assert_eq!(
+            parsed.check_disclosed(0, PART_KIND_RESPONSE_BODY, &ex.salts[0], ex.request_body),
+            Err(Error::DisclosureKindMismatch),
+            "wrong kind for the part at that index"
+        );
+        assert_eq!(
+            parsed.check_disclosed(2, PART_KIND_REQUEST_BODY, &ex.salts[0], ex.request_body),
+            Err(Error::DisclosureIndexOutOfRange(2))
+        );
+    }
+
+    #[test]
+    fn disclosed_content_over_the_limit_is_refused_before_hashing() {
+        let parsed = Receipt::parse(&read_hex("complete-exchange.hex")).expect("verifies");
+        let big = vec![0u8; MAX_CONTENT_BYTES + 1];
+        assert_eq!(parsed.check_disclosed(0, PART_KIND_REQUEST_BODY, &[0x11u8; SALT_LEN], &big), Err(Error::ContentTooLarge));
+    }
+
+    /// Property tests (tear-pbt). A failure prints a `PBT_REPLAY=tpbt2_...` line that replays it.
+    mod props {
+        use super::*;
+        use tear_pbt::prelude::*;
+        use tear_pbt::property;
+
+        fn method() -> Gen<String> {
+            gens::vec(gens::u8_range(0..=25), 1..=16)
+                .map(|letters| letters.iter().map(|b| char::from(b'A'.checked_add(*b).unwrap_or(b'A'))).collect::<String>())
+        }
+
+        fn path() -> Gen<String> {
+            const ALPHABET: &[u8] = b"abcXYZ019-._~%/";
+            gens::vec(gens::u8_range(0..=15), 0..=64).map(|idxs| {
+                let mut out = String::from("/");
+                for i in &idxs {
+                    out.push(char::from(ALPHABET.get(usize::from(*i)).copied().unwrap_or(b'a')));
+                }
+                out
+            })
+        }
+
+        fn commitment32() -> Gen<[u8; COMMITMENT_LEN]> {
+            gens::bytes().min_len(COMMITMENT_LEN).max_len(COMMITMENT_LEN).map(|v: Vec<u8>| v.try_into().unwrap_or([0u8; COMMITMENT_LEN]))
+        }
+
+        fn valid_bodies() -> Gen<Body> {
+            gens::tuple((
+                method(),
+                path(),
+                gens::u64_range(STATUS_MIN..=STATUS_MAX),
+                gens::u64_range(0..=u64::MAX),
+                gens::u64_range(0..=u64::MAX),
+                gens::bool(),
+                commitment32(),
+                commitment32(),
+            ))
+            .map(|(method, path, status, started_ns, elapsed_ns, truncated, first, second)| Body {
+                capture: Capture { method, path, status, started_ns, elapsed_ns, flags: u64::from(truncated) },
+                split: SPLIT_WHOLE_BODIES,
+                parts: vec![
+                    Part { kind: PART_KIND_REQUEST_BODY, commitment: first },
+                    Part { kind: PART_KIND_RESPONSE_BODY, commitment: second },
+                ],
+            })
+        }
+
+        /// (a) Arbitrary bytes: parse never panics, and anything it accepts re-encodes to a
+        /// receipt it accepts again, equal.
+        #[test]
+        fn arbitrary_bytes_never_panic_the_parser() {
+            property(gens::bytes().min_len(0).max_len(2048), |_cx, bytes: Vec<u8>| {
+                if let Ok(parsed) = Receipt::parse(&bytes) {
+                    prop_assert_eq!(Receipt::parse(&parsed.encode()), Ok(parsed));
+                }
+            })
+            .check();
+        }
+
+        /// (b) Arbitrary valid bodies: encode, sign, parse round-trips equal, and re-encoding
+        /// is byte-identical.
+        #[test]
+        fn valid_bodies_round_trip_through_a_signed_receipt() {
+            property(valid_bodies(), |_cx, body: Body| {
+                let pair = keypair(7);
+                let receipt = Receipt::build(&body, pubkey_array(&pair), |m| sig_array(&pair, m)).expect("a valid body builds");
+                let encoded = body.encode().expect("valid body encodes");
+                prop_assert_eq!(receipt.body_bytes(), encoded.as_slice());
+                let bytes = receipt.encode();
+                let parsed = Receipt::parse(&bytes).expect("our own receipt verifies");
+                prop_assert_eq!(parsed, receipt);
+                prop_assert_eq!(parsed.encode(), bytes);
+            })
+            .check();
+        }
+
+        /// (c) Mutations of a valid receipt — byte flips and truncations: parse never panics.
+        #[test]
+        fn mutations_of_a_valid_receipt_never_panic_the_parser() {
+            property(
+                (gens::usize_range(0..=usize::MAX), gens::u8_range(1..=255), gens::bool()),
+                |_cx, (at, delta, truncate): (usize, u8, bool)| {
+                    let pair = keypair(9);
+                    let body = valid_body();
+                    let receipt = Receipt::build(&body, pubkey_array(&pair), |m| sig_array(&pair, m)).expect("valid body builds");
+                    let bytes = receipt.encode();
+                    if truncate {
+                        let keep = at % bytes.len().checked_add(1).unwrap_or(bytes.len());
+                        let _ = Receipt::parse(&bytes[..keep]);
+                    } else {
+                        let mut bad = bytes.clone();
+                        let i = at % bad.len();
+                        bad[i] = bad[i].wrapping_add(delta);
+                        let _ = Receipt::parse(&bad);
+                    }
+                },
+            )
+            .check();
+        }
+    }
+}
