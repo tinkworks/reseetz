@@ -59,6 +59,8 @@ struct Fake {
     release: Arc<Notify>,
     /// `/v1/silent` and `/v1/early-held` have read the request prefix ([`EARLY_PREFIX_LEN`]).
     prefix_read: Arc<Notify>,
+    /// `/v1/silent` has the request head: the proxy sent it, so its body is being read.
+    request_started: Arc<Notify>,
     /// `/v1/early-held` has read the rest of the request, to its end or a break.
     request_done: Arc<Notify>,
 }
@@ -147,6 +149,7 @@ async fn fake_provider(State(fake): State<Fake>, req: Request) -> Response {
         }
         // `/v1/silent` reads what it can, to the end or a break, and never answers.
         "/v1/silent" => {
+            fake.request_started.notify_one();
             let mut got = read_prefix(&mut request, EARLY_PREFIX_LEN).await.to_vec();
             fake.prefix_read.notify_one();
             got.extend_from_slice(&read_prefix(&mut request, usize::MAX).await);
@@ -853,6 +856,58 @@ async fn a_cut_request_the_provider_never_answers_is_captured_with_its_prefix() 
     }
 }
 
+#[tokio::test]
+async fn a_request_cut_before_one_body_byte_arrived_is_captured_empty() {
+    // The agent promises 1000 bytes, sends none, and cuts once the provider has the request head.
+    // The upstream client has started reading the body by then, though every read returned nothing:
+    // any read attempt counts, so the capture is an empty prefix, flagged cut, with no status.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (up, alpn) in UPSTREAMS {
+        for then in [Agent::StopSending, Agent::HangUp] {
+            let what = format!("{up}, {}", if matches!(then, Agent::HangUp) { "hang up" } else { "stop sending" });
+            let (store, capturer) = capturing(&FakeClock::default());
+            let h = harness_with(alpn, Some(capturer)).await;
+            let head = format!(
+                "POST /v1/silent HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n"
+            );
+            let mut s = TcpStream::connect(h.proxy).await.expect("connect");
+            s.write_all(head.as_bytes()).await.expect("write");
+            h.fake.request_started.notified().await;
+            if matches!(then, Agent::StopSending) {
+                s.shutdown().await.expect("half-close");
+                let mut resp = Vec::new();
+                let read = tokio::time::timeout(Duration::from_secs(30), s.read_to_end(&mut resp)).await.expect("the proxy closes");
+                let resp = String::from_utf8_lossy(&resp);
+                assert!(read.is_err() || resp.starts_with("HTTP/1.1 502"), "{what}: {resp}");
+            } else {
+                drop(s);
+            }
+            assert_empty_cut(&only_capture(&store).await, &what);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_h2_agent_cut_before_one_body_byte_arrived_is_captured_empty() {
+    for (up, alpn, how) in UPSTREAMS.into_iter().flat_map(|(up, alpn)| H2_CUTS.map(|how| (up, alpn, how))) {
+        let what = format!("{up}, {how:?}");
+        let (store, capturer) = capturing(&FakeClock::default());
+        let h = harness_with(alpn, Some(capturer)).await;
+        let agent = H2Agent::sending(h.proxy, "/v1/silent", &[]).await;
+        h.fake.request_started.notified().await;
+        agent.cut(how);
+        assert_empty_cut(&only_capture(&store).await, &what);
+    }
+}
+
+/// The capture of a request cut before any byte of its body arrived, which the provider never answered.
+fn assert_empty_cut(c: &Capture, what: &str) {
+    assert!(c.truncated, "{what}: a request cut with no body byte was not flagged");
+    assert_eq!((c.method.as_str(), c.path.as_str()), ("POST", "/v1/silent"), "{what}");
+    assert_eq!(c.request_body, b"", "{what}: a prefix from no bytes");
+    assert_eq!((c.status, c.response_body.as_slice()), (0, &b""[..]), "{what}: no provider said anything");
+}
+
 async fn unanswered_cut_request(alpn: &[&[u8]], then: Agent) {
     let (store, capturer) = capturing(&FakeClock::default());
     let h = harness_with(alpn, Some(capturer)).await;
@@ -1060,6 +1115,12 @@ enum Stall {
     SilentTls,
 }
 
+/// How long a proxy in front of a stalled upstream waits before it fails the request. Every test
+/// that uses it settles the same whichever side moves first (the agent leaves, or this limit ends
+/// the wait and the agent gets its 502): nothing is stored either way. The tests wait on events
+/// (`proxy_waiting`, `settled`), so a slow host only turns the first into the second.
+const STALL_LIMIT: Duration = Duration::from_millis(250);
+
 /// A stalled upstream: its address, and what keeps it stalled until dropped.
 struct Stalled {
     addr: SocketAddr,
@@ -1128,7 +1189,7 @@ impl Stalled {
     /// A capturing proxy in front of this upstream. Its limits end the wait soon, so an agent that
     /// stays gets its 502 and the exchange is settled either way.
     async fn proxy(&self, capturer: Capturer) -> (SocketAddr, oneshot::Sender<()>) {
-        let timeouts = reseetz_client::Timeouts { connect: Duration::from_secs(1), handshake: Duration::from_secs(1) };
+        let timeouts = reseetz_client::Timeouts { connect: STALL_LIMIT, handshake: STALL_LIMIT };
         let up = Upstream::with_timeouts(&format!("https://{}", self.addr), reseetz_tls::ClientOptions::default(), timeouts)
             .expect("upstream")
             .with_capture(capturer);
@@ -1163,12 +1224,22 @@ async fn an_http1_agent_that_leaves_before_the_upstream_reads_its_body_is_not_ca
     // request fails and the agent gets a 502; nothing is stored.
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let log = collect_logs();
+    // Filling a black hole's accept queue takes a probe wait, so one serves every case; a silent-TLS
+    // upstream tells each case apart by the connection it accepts, so each gets its own.
+    let black_hole = Stalled::new(Stall::BlackHole).await;
     for how in [Stall::BlackHole, Stall::SilentTls] {
         for sent in [1000, EARLY_PREFIX_LEN] {
             for hang_up in [true, false] {
                 let what = format!("{how:?}, sent {sent} of 1000, hang up {hang_up}");
                 let (store, capturer) = capturing(&FakeClock::default());
-                let stalled = Stalled::new(how).await;
+                let silent_tls;
+                let stalled = match how {
+                    Stall::BlackHole => &black_hole,
+                    Stall::SilentTls => {
+                        silent_tls = Stalled::new(how).await;
+                        &silent_tls
+                    }
+                };
                 let (proxy, _stop) = stalled.proxy(capturer).await;
                 let mut req = format!(
                     "POST /v1/messages HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n"

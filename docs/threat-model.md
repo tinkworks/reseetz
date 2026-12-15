@@ -26,10 +26,12 @@ line marked "not yet" is a requirement on the work that issue tracks, not a prop
 4. **A verifier never passes what it cannot check.** Unknown version, unknown field, missing proof
    when one is required: each is a failure.
 5. **A gap from a full store is not silent.** An exchange the proxy handled but the store refused is
-   counted where the next reader of the captures sees it. Two kinds of gap are not counted today: an
+   counted where the next reader of the captures sees it. Three kinds of gap are not counted today: an
    exchange whose upstream never answers although the agent sent its request whole (the proxy
-   returns 502 and records nothing), and, once #46 lands, a capture its writer refuses because the
-   format cannot encode it. #50 is asked to count both.
+   returns 502 and records nothing), an exchange the agent cut before the upstream client read any of
+   its request (the connect or the TLS handshake was still pending; nothing is recorded), and, once
+   #46 lands, a capture its writer refuses because the format cannot encode it. #50 is asked to count
+   all three.
 
 ### What is and is not captured when an exchange is cut
 
@@ -44,7 +46,7 @@ skipped for a cut one.
 | A body past `MAX_BODY_BYTES` | Its first `MAX_BODY_BYTES` bytes, `truncated` set | `a_response_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit`, `a_request_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit` |
 | Response cut or short | The response bytes that passed, `truncated` set | `a_response_cut_mid_stream_is_flagged_and_keeps_what_passed`, `a_response_shorter_than_its_content_length_is_flagged` |
 | Request cut, the provider answers before it ends (the cut comes after the response ends, or while it is still streaming) | The request bytes received by the time the response ended or was dropped, the response bytes that passed, `truncated` set | `a_request_cut_mid_body_is_flagged`; after the response starts: `an_http1_agent_cut_after_the_response_starts_keeps_the_prefix_and_the_answer` (HTTP/1.1 agent stops sending or hangs up), `an_h2_agent_cut_after_the_response_starts_keeps_the_prefix_and_what_passed` (HTTP/2 agent hangs up, resets its stream, or ends it short of its `content-length`), each against an HTTP/2 and an HTTP/1.1 upstream |
-| Request cut, no answer, after the upstream client started reading the body: an HTTP/1.1 agent stops sending or hangs up; an HTTP/2 agent hangs up, resets its stream, or ends it short of its `content-length` | The request bytes received, no response body, status `NO_RESPONSE` (0), `truncated` set | `a_cut_request_the_provider_never_answers_is_captured_with_its_prefix` (HTTP/1.1 agent), `an_h2_agent_cut_before_the_upstream_answers_is_captured_with_its_prefix` (HTTP/2 agent), each against an HTTP/2 and an HTTP/1.1 upstream |
+| Request cut, no answer, after the upstream client started reading the body: an HTTP/1.1 agent stops sending or hangs up; an HTTP/2 agent hangs up, resets its stream, or ends it short of its `content-length` | The request bytes received, no response body, status `NO_RESPONSE` (0), `truncated` set | `a_cut_request_the_provider_never_answers_is_captured_with_its_prefix` (HTTP/1.1 agent), `an_h2_agent_cut_before_the_upstream_answers_is_captured_with_its_prefix` (HTTP/2 agent), each against an HTTP/2 and an HTTP/1.1 upstream; with no body byte received, any read attempt counts, so the prefix is empty: `a_request_cut_before_one_body_byte_arrived_is_captured_empty`, `an_h2_agent_cut_before_one_body_byte_arrived_is_captured_empty` (only the second fails if a read must return bytes to count: an HTTP/1.1 agent's cut fails the body, which needs no read to count) |
 | No answer, and the upstream client never read the request body (its TCP connect or TLS handshake was still pending when the agent left or the request failed), whether the agent cut the body or sent it whole | Nothing, as before #58: no byte of the request passed, and a capture could not tell a cut body from a whole one | `an_http1_agent_that_leaves_before_the_upstream_reads_its_body_is_not_captured` (whole body or a prefix, then a hang-up or a half-close, against a black-holed and a silent-TLS upstream), `an_h2_agent_cut_before_the_upstream_reads_its_body_is_not_captured` (hang-up, reset, short end, against a silent-TLS upstream) |
 | Whole request, no answer (upstream unreachable or the request failed) | Nothing: no provider said anything and the agent did nothing a capture could show | `an_unanswered_exchange_is_not_captured` (HTTP/1.1 and HTTP/2 agents) |
 
