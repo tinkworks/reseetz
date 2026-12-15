@@ -1017,7 +1017,7 @@ mod tests {
 
     #[test]
     fn a_capturer_without_a_signer_writes_no_receipts() {
-        // No signer is today's behaviour byte for byte: nothing is created anywhere.
+        // No signer is today's behavior byte for byte: nothing is created anywhere.
         let scratch = reseetz_testkit::Scratch::new("capture-nosigner");
         let receipt_dir = scratch.path().join("receipts");
         let (store, ex) = exchange();
