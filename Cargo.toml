@@ -89,6 +89,11 @@ tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad0
 # RUSTFLAGS="--cfg loom", so ordinary builds never compile it.
 loom = { version = "0.7", default-features = false }
 
+# Unused for now: reseetz-receipt is consumed from #4 (signing at capture) and #8 (the
+# verifier); until then no crate depends on the workspace pin, so shear would call it unused.
+[workspace.metadata.cargo-shear]
+ignored = ["reseetz-receipt"]
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 # `cfg(loom)`: loom model tests; `cfg(kani)`: Kani proof harnesses (docs/verification.md).
