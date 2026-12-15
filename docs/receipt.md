@@ -238,7 +238,7 @@ provider sees.
 | --- | --- | --- | --- |
 | method | any token: lower case (`post`), digits, `-` and other tokens (`M-SEARCH`), any length | 1 to 16 upper-case ASCII letters | no receipt, reason `method` |
 | path | `*` (`OPTIONS *`), the empty path of `CONNECT`, bytes outside `0x21..=0x7e`, more than 2048 bytes | `/` first, then `0x21..=0x7e` without `?` or `#`, 1 to 2048 bytes | no receipt, reason `path` |
-| status | `100..=999` | `100..=599` | no receipt, reason `status` |
+| status | `100..=999`, and `0` (`NO_RESPONSE`: a cut request no response came for) | `100..=599` | no receipt, reason `status` |
 | `started_ns`, `elapsed_ns` | a `Duration`, which holds more than 64 bits of nanoseconds | `0..=2^64-1` | no receipt, reason `time` |
 
 Rules for the writer:

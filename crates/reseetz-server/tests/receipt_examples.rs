@@ -606,3 +606,22 @@ fn captures_the_format_cannot_encode_get_no_receipt() {
     late.elapsed = Duration::MAX;
     assert!(build(&k, &late, [&salt, &salt]).is_err_and(|e| e == "time"));
 }
+
+#[test]
+fn a_capture_no_response_came_for_gets_no_receipt() {
+    // A cut request the provider never answered (#58) is captured with status `NO_RESPONSE`, which
+    // is not an HTTP status: the writer refuses it, with the reason `status`, and signs nothing.
+    let cut = Capture {
+        method: "POST".into(),
+        path: "/v1/messages".into(),
+        request_body: b"{\"model\":".to_vec(),
+        response_body: vec![],
+        status: reseetz_server::capture::NO_RESPONSE,
+        started: Duration::from_secs(1),
+        elapsed: Duration::from_secs(1),
+        truncated: true,
+    };
+    assert_eq!(cut.status, 0);
+    assert_eq!(encodable(&cut).err().as_deref(), Some("status"));
+    assert_eq!(build(&key(1), &cut, [&[0x55; 32], &[0x55; 32]]).err().as_deref(), Some("status"));
+}
