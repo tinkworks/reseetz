@@ -26,17 +26,17 @@ honest but takes no part.
 
 ## Summary
 
-| Approach | Trust | Who runs the notary or witness | TLS 1.3 | Long SSE | License | Maturity |
-| --- | --- | --- | --- | --- | --- | --- |
-| TLSNotary, MPC mode | Notary does not collude with the prover | Any party the verifier trusts: a service, or mek | Not yet; next-release priority | Chunked bodies parsed since alpha.15; no size limit stated | Apache-2.0 or MIT | Pre-1.0 (v0.1.0-beta.1, 14 Nov 2026) |
-| TLSNotary, proxy mode | Network path between verifier and server is honest | The verifier | Not yet | As above | Apache-2.0 or MIT | Same, mode added in alpha.15 (21 May 2026) |
-| Reclaim (attestor) | Attestor does not collude with the prover | Reclaim's network, or self-hosted | Yes (TLS 1.2 and 1.3) | Not verified for streams; paper reports 1200 kB responses | AGPL-3.0 (attestor-core) | Production in Reclaim's apps |
-| DECO | Verifier in a 3-party handshake | The verifier | Not verified | Not verified | Academic; no repository found | Paper; licensed by Chainlink per secondary sources |
-| Opacity | TLSNotary-style MPC plus SGX notary plus slashing | Opacity's network | Not verified | Not verified | Not verified | Network product |
-| zkPass | Witness (proxy) with MPC as a fallback | zkPass | Not verified | Not verified | Not verified | Production, identity focus |
-| Pluto (TEE mode) | TEE hardware vendor and the notary's build | Pluto, or self-hosted | Not verified | Not verified | Apache-2.0 (web-prover) | Production; also MPC and "Origo" modes |
-| Plain TEE attestation (own or hosted proxy) | Hardware vendor and the code measured | Anyone with a TEE | Whatever the proxy's TLS stack does | Natural: a normal streaming proxy | Varies | Mature building blocks |
-| Provider's own signature | The provider | The provider | Not applicable | Not applicable | Not applicable | Not offered to API customers |
+| Approach | Trust | Who runs the notary or witness | TLS 1.3 | Long SSE | License | Maturity | Cost per request |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| TLSNotary, MPC mode | Notary does not collude with the prover | Any party the verifier trusts: a service, or mek | Not yet; next-release priority | Chunked bodies parsed since alpha.15; no size limit stated | Apache-2.0 or MIT | Pre-1.0 (v0.1.0-beta.1, 14 Nov 2026) | 3.43 s on fiber, 13.35 s on cable; about 30 MB upload; per session (TLSNotary's figures, Beta.1 post) |
+| TLSNotary, proxy mode | Network path between verifier and server is honest | The verifier | Not yet | As above | Apache-2.0 or MIT | Same, mode added in alpha.15 (21 May 2026) | 0.83 s on fiber, 1.30 s on cable (Beta.1 post) |
+| Reclaim (attestor) | Attestor does not collude with the prover | Reclaim's network, or self-hosted | Yes (TLS 1.2 and 1.3) | Not verified for streams; paper reports 1200 kB responses | AGPL-3.0 (attestor-core) | Production in Reclaim's apps | 2-4 s on a phone (Reclaim); eprint summary: 1200 kB in 7.28 s; not reproduced |
+| DECO | Verifier in a 3-party handshake | The verifier | Not verified | Not verified | Academic; no repository found | Paper; licensed by Chainlink per secondary sources | Not published in anything I read; not checked (paper not read) |
+| Opacity | TLSNotary-style MPC plus SGX notary plus slashing | Opacity's network | Not verified | Not verified | Not verified | Network product | Not published; not checked (inherits TLSNotary's MPC cost plus enclave and on-chain steps; unmeasured) |
+| zkPass | Witness (proxy) with MPC as a fallback | zkPass | Not verified | Not verified | Not verified | Production, identity focus | Not published; not checked |
+| Pluto (TEE mode) | TEE hardware vendor and the notary's build | Pluto, or self-hosted | Not verified | Not verified | Apache-2.0 (web-prover) | Production; also MPC and "Origo" modes | Not published in the posts I read; TEE mode is described as low latency, no figure; not checked |
+| Plain TEE attestation (own or hosted proxy) | Hardware vendor and the code measured | Anyone with a TEE | Whatever the proxy's TLS stack does | Natural: a normal streaming proxy | Varies | Mature building blocks | Near zero extra latency for one proxied request; no figure sourced; not checked |
+| Provider's own signature | The provider | The provider | Not applicable | Not applicable | Not applicable | Not offered to API customers | None (nothing to measure) |
 
 ## Options in detail
 
@@ -64,13 +64,14 @@ honest but takes no part.
   that a session can carry many HTTP requests; not benchmarked).
 - **TLS 1.3.** Not supported: the docs say "TLS 1.2 is currently supported. TLS 1.3 is on the roadmap",
   and the Beta.1 post names TLS 1.3 "the priority for the next release". None of the last four release
-  notes mention it ([releases](https://github.com/tlsnotary/tlsn/releases)). Not verified: which TLS
-  versions `api.anthropic.com` accepts (see "Not checked").
+  notes mention it ([releases](https://github.com/tlsnotary/tlsn/releases)). The server accepts TLS 1.2, so this is
+  usable as a stopgap (probe of 2026-12-15, see "Not checked").
 - **Streaming.** Alpha.15 parses chunked HTTP responses into byte ranges, and Beta.1 makes session end
   clean or an error when a peer disconnects. No size limit is stated: alpha.13 says selective disclosure
   works at "the order of megabytes today", and Beta.1 says that with ciphertext commitments much larger
   data is possible when selective disclosure is not needed
-  ([releases](https://github.com/tlsnotary/tlsn/releases)). A long SSE reply is one chunked response
+  ([alpha.13 release notes](https://github.com/tlsnotary/tlsn/releases) for the first claim;
+  [Beta.1 post](https://tlsnotary.org/blog/beta1-performance-next-steps/) for the second). A long SSE reply is one chunked response
   that grows over time; nothing I read says whether the prover can commit to it incrementally or
   only after it ends. Not verified.
 - **License.** Apache-2.0 or MIT ([repository](https://github.com/tlsnotary/tlsn)). Same as reseetz.
@@ -104,7 +105,7 @@ far lower (see above). Same TLS 1.2 limit and license.
   [eprint 2026/2187](https://eprint.iacr.org/2026/2187) (the PDF returned 403, so I read only search
   summaries), claims a formal (UC) security proof for a newer "Distributed-AEAD" design; not verified.
 - **Who runs it.** Reclaim's network, or self-hosted.
-- **Cost.** Reclaim reports 2-4 s on a phone; the eprint summary claims 1200 kB in 7.28 s and up to 25 kB
+- **Cost.** (Per attested session.) Reclaim reports 2-4 s on a phone; the eprint summary claims 1200 kB in 7.28 s and up to 25 kB
   in about 3 s on a lower-mid-range phone. Those are the authors' figures; not reproduced.
 - **TLS 1.3.** Yes: the attestor's TLS library implements 1.2 and 1.3, with AES-128-GCM, AES-256-GCM and
   ChaCha20-Poly1305 (npm package `@reclaimprotocol/tls`, via search summary). Its default redaction needs
@@ -121,13 +122,15 @@ far lower (see above). Same TLS 1.2 limit and license.
 
 - **DECO** is the academic protocol (Cornell; licensed to Chainlink per secondary sources) behind most
   MPC-based zkTLS. It is a three-party handshake in which the verifier takes part. I found no open
-  implementation to adopt. Not evaluated beyond secondary summaries
+  implementation to adopt. Cost per request: not published in the summaries I read; not checked (the
+  paper was not read). Not evaluated beyond secondary summaries
   ([Stanford Blockchain Review](https://review.stanfordblockchain.xyz/p/74-cryptography-research-spotlight)).
 - **Opacity** builds MPC-TLS on TLSNotary, requires the notary to run in an SGX enclave, picks the notary
   at random and slashes misbehavior on-chain ([Shoal Research](https://www.shoal.gg/p/zktls-verifiable-data-composability)).
-  Its token and chain are not needed for reseetz. I found no repository or license.
+  Its token and chain are not needed for reseetz. I found no repository or license. Cost per request: not
+  published in the sources I read; not checked.
 - **zkPass** started as MPC and now runs a proxy witness model in production with MPC as backup; it
-  targets identity data (summary of [Medium](https://medium.com/zkpass/zktls-the-cornerstone-of-verifiable-internet-da8609a32754)
+  targets identity data. Cost per request: not published in the sources I read; not checked (summary of [Medium](https://medium.com/zkpass/zktls-the-cornerstone-of-verifiable-internet-da8609a32754)
   and search results). No repository or license found.
 
 All three are tied to blockchain verification or hosted networks and give nothing a self-hosted,
@@ -140,7 +143,7 @@ Pluto's open-source `web-prover` (Rust, Apache-2.0) has client, notary and proof
 ([search result for the GitHub organization](https://github.com/pluto/legacy-web-prover),
 [TEE mode post](https://pluto.xyz/blog/web-proof-techniques-tee-mode), January 2025). TLS 1.3 support: not
 verified. The most recent activity in what I read dates from 2025; not verified that the project is
-still maintained. Its own post calls TEE mode a stop-gap for low latency while it invests in client-side
+still maintained. Cost per request: no figure in the posts I read; not checked. Its own post calls TEE mode a stop-gap for low latency while it invests in client-side
 ZK proving.
 
 ### TEE-based attestation
@@ -208,22 +211,29 @@ added later without a new receipt format.
 
 Reasons:
 
-1. It is the only option that meets the two hardest rules together: the key stays on the machine and out
-   of the proof, and a hostile user cannot forge a response unless the notary colludes. The notary can be
-   mek, which the platform already trusts to check that reseetz was used properly. Proxy-based designs
-   weaken the second; TEE designs break the first.
+1. It meets the two hardest rules together: the key stays on the machine and out of the proof, and a
+   hostile user cannot forge a response unless the notary colludes. The notary can be mek, which the
+   platform already trusts to check that reseetz was used properly. The Reclaim attestor rates the same
+   on both rules in the table above (key stays local; safe if the attestor is honest), so trust does not
+   separate them. Reclaim is ruled out by its AGPL-3.0 license (the "License compatible" row), not by
+   trust; it stays the first fallback.
+   TLSNotary's proxy mode weakens the second rule; TEE designs break the first.
 2. It matches the license (Apache-2.0 or MIT) and the language (Rust), and the verifier is a library we can
    call offline and deterministically. Selective disclosure with commitments is native, which is what
    erk integration needs (milestone 4).
-3. It is the most actively developed open implementation: four releases in the listing I read (alpha.13 to beta.1, October to November; the page shows no year for the earlier ones)
-   and a stated TLS 1.3 priority.
+3. It is an active open implementation: four releases in about 13 months (alpha.13, 15 Oct 2025;
+   alpha.14, 14 Jan 2026; alpha.15, 21 May 2026; beta.1, 14 Nov 2026; dates from the
+   [releases API](https://github.com/tlsnotary/tlsn/releases)), and a stated TLS 1.3 priority. A
+   release roughly every four months is steady, not fast.
 
 What this costs, stated plainly:
 
-- **TLS 1.3 is the blocker.** Until TLSNotary ships it, we can prove only a TLS 1.2 session. If the
-  Anthropic API still accepts TLS 1.2 on the day we prototype, the prover may restrict itself to 1.2 as
-  a stopgap (that downgrade is a security cost to record). If not, the prototype waits for TLS 1.3 or
-  falls back to Reclaim-style design (see next point). Verify first; this is the first prototype task.
+- **TLS 1.3 is the blocker, with a stopgap today.** Until TLSNotary ships it, we can prove only a TLS 1.2
+  session. On 2026-12-15 `api.anthropic.com` accepted both TLS 1.2 and TLS 1.3 (command in "Not
+  checked"), so the prover can restrict itself to 1.2 now (that downgrade is a security cost to record).
+  Re-probe on the day we prototype; if 1.2 is dropped, the prototype waits for TLS 1.3 or falls back to
+  a Reclaim-style design. First prototype check: whether TLSNotary supports the suite the server picked
+  (ECDHE-ECDSA-AES128-GCM-SHA256).
 - **Long SSE is unproven.** The prototype's first test is a multi-minute streamed reply, measuring memory,
   time and whether commitment happens only at the end. If it fails, split a call into bounded sessions
   or commit to ciphertext and disclose later.
@@ -240,7 +250,11 @@ organization, if the key-custody problem can be answered; (3) provider signature
 
 ## Not checked
 
-- Which TLS versions and cipher suites `api.anthropic.com` accepts, and whether a client can force TLS 1.2.
+- Cipher suites and certificate types beyond one probe. On 2026-12-15, with OpenSSL 3.0.2,
+  `openssl s_client -connect api.anthropic.com:443 -servername api.anthropic.com -tls1_2` negotiated
+  TLSv1.2 (ECDHE-ECDSA-AES128-GCM-SHA256) and the same command with `-tls1_3` negotiated TLSv1.3
+  (TLS_AES_256_GCM_SHA384); no API key was used. Both versions are accepted today and a client can
+  force 1.2. Not checked: other networks, whether this stays so, and whether TLSNotary accepts that suite.
 - Whether TLSNotary can carry more than one HTTP request per session, and its memory use and limits for
   a 5-minute SSE stream.
 - TLSNotary's security audits, named production users, and the proxy-mode security analysis.
