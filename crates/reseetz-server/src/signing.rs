@@ -1,4 +1,4 @@
-//! Signing each capture at capture time (#4): one v1 receipt per completed exchange.
+//! Signing each capture at capture time (#4): one chained v2 receipt per completed exchange.
 //!
 //! [`Capturer`](crate::capture::Capturer) calls [`ReceiptSigner::sign_capture`] from the one place
 //! every completed capture funnels through (`ExchangeShared::store`), before and independent of
@@ -15,10 +15,13 @@
 //! (docs/receipt.md); #16 owns disclosure packaging and may replace it.
 
 use crate::capture::Capture;
+use reseetz_core::clock::lock;
+use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Why [`ReceiptSigner::sign_capture`] wrote no receipt. The first four are docs/receipt.md's
@@ -35,7 +38,7 @@ pub enum RefusalReason {
     Time,
     /// The flags carry a bit other than truncated (not reachable from a captured exchange today).
     Flags,
-    /// The split or parts are outside what v1 allows (not reachable today: always split 0, two parts).
+    /// The split or parts are outside what the format allows (not reachable today: always split 0, two parts).
     Split,
     /// The receipt and salts files could not be written, or every sequence tried already existed.
     Write,
@@ -129,13 +132,24 @@ impl Counters {
 #[error("the signing key is not a usable Ed25519 key")]
 pub struct SigningKeyError;
 
-/// Signs captures into v1 receipts in a directory. Held by the
+/// The chain state under one mutex: the next sequence, the hash of the last receipt written,
+/// and the refused-total sample taken for it. seq, prev and the refused difference are
+/// allocated together under this lock and held across the write, so concurrent exchanges can
+/// never interleave a sequence with another receipt's link. The filename sequence and the
+/// body `seq` are the same number.
+struct ChainState {
+    next_seq: u64,
+    prev: [u8; reseetz_receipt::CHAIN_HASH_LEN],
+    refused_seen: u64,
+}
+
+/// Signs captures into chained v2 receipts in a directory. Held by the
 /// [`Capturer`](crate::capture::Capturer) behind an `Arc`; cheap to clone the `Arc`, never the key.
 pub struct ReceiptSigner {
     key_pair: Ed25519KeyPair,
     signer: [u8; reseetz_receipt::SIGNER_LEN],
     dir: PathBuf,
-    next_seq: AtomicU64,
+    chain: Mutex<ChainState>,
     next_temp: AtomicU64,
     counters: Counters,
 }
@@ -150,15 +164,16 @@ impl std::fmt::Debug for ReceiptSigner {
 impl ReceiptSigner {
     /// A signer with an already-parsed key pair, its public key, and the receipt directory
     /// receipts are written into. The directory is made (recursively) by the first write. The
-    /// sequence starts past any receipts already in it (a restarted proxy continues where the
-    /// last one stopped); the never-overwrite write still guards every name it tries.
+    /// sequence starts past any receipts already in it and `prev` is seeded from the highest
+    /// existing receipt (a restarted proxy continues its chain where the last one stopped);
+    /// the never-overwrite write still guards every name it writes.
     pub fn new(key_pair: Ed25519KeyPair, signer_pubkey: [u8; reseetz_receipt::SIGNER_LEN], dir: PathBuf) -> Self {
-        let next_seq = first_free_seq(&dir);
+        let (next_seq, prev) = scan_receipt_dir(&dir);
         ReceiptSigner {
             key_pair,
             signer: signer_pubkey,
             dir,
-            next_seq: AtomicU64::new(next_seq),
+            chain: Mutex::new(ChainState { next_seq, prev, refused_seen: 0 }),
             next_temp: AtomicU64::new(0),
             counters: Counters::default(),
         }
@@ -195,11 +210,21 @@ impl ReceiptSigner {
         reason
     }
 
-    /// Signs `capture` and writes its receipt and salts sidecar, returning the receipt's path.
-    /// A capture the format cannot encode, or a failed write, is refused by reason (counted and
-    /// logged) and writes no receipt file. Salts are 32 fresh CSPRNG bytes per part
-    /// (`ring::rand::SystemRandom`, never a non-cryptographic generator).
-    pub fn sign_capture(&self, capture: &Capture) -> Result<PathBuf, RefusalReason> {
+    /// Signs `capture` and writes its chained v2 receipt and salts sidecar, returning the
+    /// receipt's path. `refused_total` is the capture store's monotonic refused total, sampled
+    /// by the caller immediately before this call (before this capture's own push): the
+    /// receipt's `refused` is that sample minus the sample taken for the previous receipt
+    /// this signer wrote, so a refusal caused by this capture's own push lands in the next
+    /// receipt's field. A capture the format cannot encode, or a failed write, is refused by
+    /// reason (counted and logged) and writes no receipt file. Salts are 32 fresh CSPRNG
+    /// bytes per part (`ring::rand::SystemRandom`, never a non-cryptographic generator).
+    ///
+    /// Chain state advances only as the spec (docs/receipt.md, version 2) says: on a
+    /// successful write, `prev` becomes this receipt's hash and the refused sample is taken
+    /// as seen; on a write refusal both are unchanged and the sequence is skipped, a visible
+    /// gap rather than a forged link. A format refusal happens before any sequence is
+    /// allocated, so it consumes none.
+    pub fn sign_capture(&self, capture: &Capture, refused_total: u64) -> Result<PathBuf, RefusalReason> {
         let started_ns = u64::try_from(capture.started.as_nanos()).map_err(|_| self.refuse(RefusalReason::Time))?;
         let elapsed_ns = u64::try_from(capture.elapsed.as_nanos()).map_err(|_| self.refuse(RefusalReason::Time))?;
 
@@ -208,7 +233,23 @@ impl ReceiptSigner {
         for salt in &mut salts {
             rng.fill(salt).map_err(|_| self.refuse(RefusalReason::Internal))?;
         }
+        let parts = vec![
+            reseetz_receipt::Part {
+                kind: reseetz_receipt::PART_KIND_REQUEST_BODY,
+                commitment: reseetz_receipt::commitment(reseetz_receipt::PART_KIND_REQUEST_BODY, 0, &salts[0], &capture.request_body),
+            },
+            reseetz_receipt::Part {
+                kind: reseetz_receipt::PART_KIND_RESPONSE_BODY,
+                commitment: reseetz_receipt::commitment(reseetz_receipt::PART_KIND_RESPONSE_BODY, 1, &salts[1], &capture.response_body),
+            },
+        ];
 
+        // Allocate seq/prev/refused and hold the allocation across build and write: releasing
+        // it in between would let a concurrent exchange take the next seq against the same
+        // prev, forging a fork in the chain.
+        let mut chain = lock(&self.chain);
+        let seq = chain.next_seq;
+        let refused = refused_total.saturating_sub(chain.refused_seen);
         let body = reseetz_receipt::Body {
             capture: reseetz_receipt::Capture {
                 method: capture.method.clone(),
@@ -219,16 +260,8 @@ impl ReceiptSigner {
                 flags: if capture.truncated { reseetz_receipt::FLAG_TRUNCATED } else { 0 },
             },
             split: reseetz_receipt::SPLIT_WHOLE_BODIES,
-            parts: vec![
-                reseetz_receipt::Part {
-                    kind: reseetz_receipt::PART_KIND_REQUEST_BODY,
-                    commitment: reseetz_receipt::commitment(reseetz_receipt::PART_KIND_REQUEST_BODY, 0, &salts[0], &capture.request_body),
-                },
-                reseetz_receipt::Part {
-                    kind: reseetz_receipt::PART_KIND_RESPONSE_BODY,
-                    commitment: reseetz_receipt::commitment(reseetz_receipt::PART_KIND_RESPONSE_BODY, 1, &salts[1], &capture.response_body),
-                },
-            ],
+            parts,
+            chain: Some(reseetz_receipt::ChainFields { seq, prev: chain.prev, refused }),
         };
         // `Receipt::build` validates and encodes the body first (the writer applying the
         // verifier's predicates); its typed error is the refusal reason.
@@ -242,61 +275,77 @@ impl ReceiptSigner {
         let mut salts_bytes = Vec::with_capacity(salts[0].len() + salts[1].len());
         salts_bytes.extend_from_slice(&salts[0]);
         salts_bytes.extend_from_slice(&salts[1]);
-        self.write_pair(&salts_bytes, &receipt.encode()).map_err(|_| self.refuse(RefusalReason::Write))
+        if let Ok(path) = self.write_pair(seq, &salts_bytes, &receipt.encode()) {
+            chain.next_seq = seq.saturating_add(1);
+            chain.prev = receipt.chain_hash();
+            chain.refused_seen = refused_total;
+            Ok(path)
+        } else {
+            // Skip the sequence (a visible gap); prev and refused_seen stay, so the next
+            // receipt links to the last one actually written and carries every refusal
+            // since it.
+            chain.next_seq = seq.saturating_add(1);
+            Err(self.refuse(RefusalReason::Write))
+        }
     }
 
-    /// Writes the salts sidecar then the receipt for the next free sequence, trying at most 16
-    /// sequences. Each file is atomic and never-overwrite (see [`write_new_atomic`]); a sequence
-    /// whose receipt already exists is left exactly as it is, salts written for it on the way are
-    /// removed again, and the next sequence is tried.
-    fn write_pair(&self, salts: &[u8], receipt: &[u8]) -> std::io::Result<PathBuf> {
+    /// Writes the salts sidecar then the receipt for `seq`. Each file is atomic and
+    /// never-overwrite (see [`write_new_atomic`]); an existing file at `seq` is left exactly
+    /// as it is and the write fails, and salts written for a receipt that then fails are
+    /// removed again.
+    fn write_pair(&self, seq: u64, salts: &[u8], receipt: &[u8]) -> std::io::Result<PathBuf> {
         std::fs::create_dir_all(&self.dir)?;
-        for _ in 0..16 {
-            let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
-            let base = format!("{seq:020}");
-            let salts_path = self.dir.join(format!("{base}.receipt.salts"));
-            match write_new_atomic(&self.dir, &salts_path, salts, &self.next_temp) {
-                Ok(()) => {}
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-            let receipt_path = self.dir.join(format!("{base}.receipt"));
-            match write_new_atomic(&self.dir, &receipt_path, receipt, &self.next_temp) {
-                Ok(()) => return Ok(receipt_path),
-                Err(e) => {
-                    // The pair is ours alone (this sequence, hard-linked above): take the salts
-                    // back out rather than leave them beside a receipt that is not theirs.
-                    let _ = std::fs::remove_file(&salts_path);
-                    if e.kind() == ErrorKind::AlreadyExists {
-                        continue;
-                    }
-                    return Err(e);
-                }
+        let base = format!("{seq:020}");
+        let salts_path = self.dir.join(format!("{base}.receipt.salts"));
+        write_new_atomic(&self.dir, &salts_path, salts, &self.next_temp)?;
+        let receipt_path = self.dir.join(format!("{base}.receipt"));
+        match write_new_atomic(&self.dir, &receipt_path, receipt, &self.next_temp) {
+            Ok(()) => Ok(receipt_path),
+            Err(e) => {
+                // The pair is ours alone (this sequence, hard-linked above): take the salts
+                // back out rather than leave them beside a receipt that is not theirs.
+                let _ = std::fs::remove_file(&salts_path);
+                Err(e)
             }
         }
-        Err(std::io::Error::new(ErrorKind::AlreadyExists, "no free receipt sequence in 16 tries"))
     }
 }
 
-/// One past the highest sequence already in `dir` (receipts and salts sidecars alike), so a
-/// restarted signer does not spend its bounded retries walking over the last run's files. A
-/// missing or unreadable directory starts at 0; the writes themselves refuse by `write`.
-fn first_free_seq(dir: &Path) -> u64 {
+/// Seeds a restarted signer's chain from `dir`: one past the highest sequence already there
+/// (receipts and salts sidecars alike), and the SHA-256 of the highest-seq `.receipt` file's
+/// bytes as-is (the genesis zeros when there is none, or it cannot be read). A missing or
+/// unreadable directory starts at 0 with genesis prev; the writes themselves refuse by
+/// `write`. The refused sample always restarts at 0: a new process cannot know a dead
+/// process's store refusals, so its first receipt carries the refusals since this
+/// store/process began (docs/receipt.md, version 2).
+fn scan_receipt_dir(dir: &Path) -> (u64, [u8; reseetz_receipt::CHAIN_HASH_LEN]) {
+    let genesis = [0u8; reseetz_receipt::CHAIN_HASH_LEN];
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
+        return (0, genesis);
     };
     let mut highest: Option<u64> = None;
+    let mut highest_receipt: Option<(u64, PathBuf)> = None;
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
         };
+        let is_receipt = name.strip_suffix(".receipt").is_some() && !name.ends_with(".receipt.salts");
         let stem = name.strip_suffix(".receipt.salts").or_else(|| name.strip_suffix(".receipt")).unwrap_or(name);
         if let Ok(seq) = stem.parse::<u64>() {
             highest = Some(highest.map_or(seq, |h: u64| h.max(seq)));
+            if is_receipt && highest_receipt.as_ref().is_none_or(|(h, _)| seq >= *h) {
+                highest_receipt = Some((seq, entry.path()));
+            }
         }
     }
-    highest.map_or(0, |h| h.saturating_add(1))
+    let next_seq = highest.map_or(0, |h| h.saturating_add(1));
+    let prev = highest_receipt.and_then(|(_, path)| std::fs::read(path).ok()).map_or(genesis, |bytes| {
+        let mut hash = genesis;
+        hash.copy_from_slice(digest(&SHA256, &bytes).as_ref());
+        hash
+    });
+    (next_seq, prev)
 }
 
 /// Maps a receipt-format refusal to this writer's reason. Anything without a format reason is
@@ -404,7 +453,7 @@ mod tests {
         let signer = ReceiptSigner::new(pair, expected_signer, dir.clone());
         let c = capture();
 
-        let receipt_path = signer.sign_capture(&c).expect("signs");
+        let receipt_path = signer.sign_capture(&c, 0).expect("signs");
         assert_eq!(receipt_path, dir.join("00000000000000000000.receipt"));
         let entries = dir_entries(&dir);
         assert_eq!(entries.len(), 2, "{entries:?}");
@@ -412,6 +461,12 @@ mod tests {
         assert_eq!(salts.len(), 2 * reseetz_receipt::SALT_LEN);
 
         let receipt = reseetz_receipt::Receipt::parse(&std::fs::read(&receipt_path).expect("receipt")).expect("parses");
+        assert_eq!(receipt.version, reseetz_receipt::VERSION_V2);
+        assert_eq!(
+            receipt.body.chain,
+            Some(reseetz_receipt::ChainFields { seq: 0, prev: [0u8; reseetz_receipt::CHAIN_HASH_LEN], refused: 0 }),
+            "the first receipt a signer writes is the genesis receipt"
+        );
         assert_eq!(receipt.signer, expected_signer);
         assert_eq!(signer.public_key(), expected_signer);
         assert_eq!(receipt.body.capture.method, "POST");
@@ -430,7 +485,7 @@ mod tests {
         let scratch = reseetz_testkit::Scratch::new("sign-tamper");
         let signer = signer(scratch.path().to_path_buf(), 4);
         let c = capture();
-        let receipt_path = signer.sign_capture(&c).expect("signs");
+        let receipt_path = signer.sign_capture(&c, 0).expect("signs");
         let receipt_bytes = std::fs::read(&receipt_path).expect("receipt");
         let receipt = reseetz_receipt::Receipt::parse(&receipt_bytes).expect("parses");
         let salts = std::fs::read(scratch.join("00000000000000000000.receipt.salts")).expect("salts");
@@ -463,20 +518,44 @@ mod tests {
 
         let mut c = capture();
         c.method = "post".into();
-        assert_eq!(signer.sign_capture(&c), Err(RefusalReason::Method));
+        assert_eq!(signer.sign_capture(&c, 0), Err(RefusalReason::Method));
         assert_eq!(signer.refusals().method, 1);
 
         let mut c = capture();
         c.status = NO_RESPONSE;
-        assert_eq!(signer.sign_capture(&c), Err(RefusalReason::Status));
+        assert_eq!(signer.sign_capture(&c, 0), Err(RefusalReason::Status));
         assert_eq!(signer.refusals().status, 1);
 
         let mut c = capture();
         c.started = Duration::MAX;
-        assert_eq!(signer.sign_capture(&c), Err(RefusalReason::Time));
+        assert_eq!(signer.sign_capture(&c, 0), Err(RefusalReason::Time));
         assert_eq!(signer.refusals().time, 1);
 
         assert!(dir_entries(scratch.path()).is_empty(), "a refusal writes no files");
+
+        // A format refusal allocates no sequence: the next signed capture is still seq 0.
+        let path = signer.sign_capture(&capture(), 0).expect("signs after refusals");
+        assert_eq!(path, scratch.join("00000000000000000000.receipt"));
+    }
+
+    #[test]
+    fn the_refused_field_is_the_difference_between_consecutive_samples() {
+        let scratch = reseetz_testkit::Scratch::new("sign-refused-diff");
+        let signer = signer(scratch.path().to_path_buf(), 11);
+        let c = capture();
+        // First receipt: refused is the sample itself (refusals since this signer began).
+        let first_path = signer.sign_capture(&c, 5).expect("first signs");
+        // Second: only what accumulated since the first sample.
+        let second_path = signer.sign_capture(&c, 7).expect("second signs");
+
+        let first = reseetz_receipt::Receipt::parse(&std::fs::read(&first_path).expect("first receipt")).expect("parses");
+        let second = reseetz_receipt::Receipt::parse(&std::fs::read(&second_path).expect("second receipt")).expect("parses");
+        assert_eq!(first.body.chain.map(|ch| (ch.seq, ch.refused)), Some((0, 5)));
+        assert_eq!(second.body.chain.map(|ch| (ch.seq, ch.refused)), Some((1, 2)));
+        assert_eq!(second.body.chain.expect("chained").prev, first.chain_hash());
+        let report = reseetz_receipt::verify_chain(&[first, second]);
+        assert!(report.is_valid(), "{report:?}");
+        assert_eq!(report.total_refused, 7);
     }
 
     #[test]
@@ -487,7 +566,7 @@ mod tests {
         std::fs::write(&existing, b"someone else's receipt").expect("pre-create");
 
         let signer = signer(dir.clone(), 6);
-        let receipt_path = signer.sign_capture(&capture()).expect("signs at a later sequence");
+        let receipt_path = signer.sign_capture(&capture(), 0).expect("signs at a later sequence");
         assert_eq!(receipt_path, dir.join("00000000000000000001.receipt"));
         assert_eq!(std::fs::read(&existing).expect("existing"), b"someone else's receipt");
         assert!(!dir.join("00000000000000000000.receipt.salts").exists(), "no salts left beside the untouched receipt");
@@ -500,15 +579,18 @@ mod tests {
         let scratch = reseetz_testkit::Scratch::new("sign-restart");
         let dir = scratch.path().to_path_buf();
         let first = signer(dir.clone(), 8);
-        let one = first.sign_capture(&capture()).expect("first run signs");
+        let one = first.sign_capture(&capture(), 0).expect("first run signs");
         drop(first);
 
         let second = signer(dir.clone(), 8);
-        let two = second.sign_capture(&capture()).expect("restarted signer signs");
+        let two = second.sign_capture(&capture(), 0).expect("restarted signer signs");
         assert_eq!(one, dir.join("00000000000000000000.receipt"));
         assert_eq!(two, dir.join("00000000000000000001.receipt"));
-        assert!(reseetz_receipt::Receipt::parse(&std::fs::read(&one).expect("first receipt")).is_ok());
-        assert!(reseetz_receipt::Receipt::parse(&std::fs::read(&two).expect("second receipt")).is_ok());
+        let first = reseetz_receipt::Receipt::parse(&std::fs::read(&one).expect("first receipt")).expect("parses");
+        let second = reseetz_receipt::Receipt::parse(&std::fs::read(&two).expect("second receipt")).expect("parses");
+        assert_eq!(second.body.chain.map(|ch| ch.seq), Some(1), "the restarted signer continues the sequence");
+        assert_eq!(second.body.chain.expect("chained").prev, first.chain_hash(), "and links to the receipt the previous run wrote last");
+        assert!(reseetz_receipt::verify_chain(&[first, second]).is_valid());
     }
 
     #[test]
@@ -517,7 +599,7 @@ mod tests {
         let signer = signer(scratch.path().to_path_buf(), 7);
         let mut c = capture();
         c.truncated = true;
-        let path = signer.sign_capture(&c).expect("signs");
+        let path = signer.sign_capture(&c, 0).expect("signs");
         let receipt = reseetz_receipt::Receipt::parse(&std::fs::read(path).expect("receipt")).expect("parses");
         assert_eq!(receipt.body.capture.flags, reseetz_receipt::FLAG_TRUNCATED);
     }
@@ -530,7 +612,7 @@ mod tests {
         let key = reseetz_tls::userkey::create(&key_path).expect("create key");
         let dir = scratch.path().join("receipts");
         let signer = ReceiptSigner::from_user_key(&key, dir.clone()).expect("signer from user key");
-        let path = signer.sign_capture(&capture()).expect("signs");
+        let path = signer.sign_capture(&capture(), 0).expect("signs");
         let receipt = reseetz_receipt::Receipt::parse(&std::fs::read(path).expect("receipt")).expect("parses");
         assert_eq!(receipt.signer.as_slice(), key.public_key());
     }

@@ -3,7 +3,7 @@
 `reseetz proxy` sits between an agent and the Anthropic API. The agent sends its requests to the
 proxy, and the proxy forwards them to the provider unchanged and streams the answers back, SSE
 included. It captures each exchange as it passes and signs the capture at capture time (#4),
-writing a v1 receipt ([docs/receipt.md](receipt.md)) for it into the receipt directory.
+writing a chained v2 receipt ([docs/receipt.md](receipt.md)) for it into the receipt directory.
 
 ```bash
 reseetz key new        # once: the signing key, ~/.config/reseetz/key.pk8 (docs/signing-key.md)
@@ -50,10 +50,16 @@ Signing never changes or fails the exchange.
 Each receipt is two files, named by a sequence number zero-padded to 20 digits and never
 overwriting an existing file (taken numbers are skipped for later ones):
 
-- `<seq>.receipt`: the canonical v1 receipt bytes ([receipt.md](receipt.md)).
+- `<seq>.receipt`: the canonical chained v2 receipt bytes ([receipt.md](receipt.md)).
 - `<seq>.receipt.salts`: 64 raw bytes, the request and response salts (`salt1 || salt2`), kept
   next to the receipt so either body can later be disclosed against its commitment. This sidecar
   is interim storage; #16 owns how disclosures are packaged.
+
+Each receipt carries its per-signer sequence number, the SHA-256 of the previous receipt, and how
+many exchanges the capture store refused between the previous receipt and this one, so a gap
+inside one chain shows: `reseetz verify --chain <receipt-dir>` reports a dropped, repeated or
+reordered receipt and each recorded refusal gap. Chaining does not prevent starting a new chain
+or signing with a new key, and bypassing reseetz entirely shows nothing at all.
 
 A capture the format cannot encode (docs/receipt.md, "Captures the format cannot encode": a
 lower-case method, an `OPTIONS *` path, a status outside 100–599 including an unanswered

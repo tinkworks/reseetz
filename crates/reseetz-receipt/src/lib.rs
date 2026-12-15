@@ -1,4 +1,4 @@
-//! Receipt format v1: build, encode and strictly parse signed receipts.
+//! Receipt format versions 1 and 2: build, encode and strictly parse signed receipts.
 //!
 //! This crate implements `docs/receipt.md`, the contract: a receipt is one CBOR data item in a
 //! restricted profile (see the `cbor` module), the signature is checked before the body it
@@ -19,8 +19,12 @@ use cbor::Item;
 use ring::digest::{Context, SHA256};
 use ring::signature::{ED25519, UnparsedPublicKey};
 
-/// The only receipt version this crate implements.
-pub const VERSION: u64 = 1;
+/// Receipt version 1: an unchained receipt (body keys 1-3).
+pub const VERSION_V1: u64 = 1;
+/// Receipt version 2: a chained receipt (body keys 1-6, see [`ChainFields`]).
+pub const VERSION_V2: u64 = 2;
+/// The first receipt version this crate implements (kept for callers that pin "v1").
+pub const VERSION: u64 = VERSION_V1;
 /// A receipt larger than this is rejected before anything is decoded.
 pub const MAX_RECEIPT_BYTES: usize = 262_144;
 /// Arrays and maps nested inside one another, the item's own container included.
@@ -51,6 +55,8 @@ pub const SIGNER_LEN: usize = 32;
 pub const SIGNATURE_LEN: usize = 64;
 /// Length of a part commitment.
 pub const COMMITMENT_LEN: usize = 32;
+/// Length of a chain link: the SHA-256 of the previous receipt's canonical encoding.
+pub const CHAIN_HASH_LEN: usize = 32;
 /// Length of a per-part salt.
 pub const SALT_LEN: usize = 32;
 /// Domain separator hashed before a part's CBOR array.
@@ -184,15 +190,33 @@ pub struct Part {
     pub commitment: [u8; COMMITMENT_LEN],
 }
 
+/// The chain fields of a version 2 receipt (body keys 4-6): where this receipt sits in its
+/// signer's chain, the link to the previous receipt, and the capture-store refusals recorded
+/// between the previous receipt and this one. Continuity (sequence, link, signer) is a
+/// chain-level check ([`verify_chain`]), never a body-level one: a body carries these values
+/// as signed claims.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainFields {
+    /// Per-signer sequence number: 0 for the first receipt a signer ever writes, then +1 each.
+    pub seq: u64,
+    /// SHA-256 of the previous receipt's canonical encoding; 32 zero bytes at genesis (seq 0).
+    pub prev: [u8; CHAIN_HASH_LEN],
+    /// Capture-store refusals between the previous receipt and this one, by the snapshot
+    /// semantics of docs/receipt.md ("Version 2: chained receipts").
+    pub refused: u64,
+}
+
 /// The signed record of one exchange: the capture, how it is split into parts, and the parts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Body {
     /// The captured exchange metadata.
     pub capture: Capture,
-    /// How the capture is divided into parts; 0 in v1.
+    /// How the capture is divided into parts; 0 in v1 and v2.
     pub split: u64,
     /// The parts, in capture order.
     pub parts: Vec<Part>,
+    /// The chain fields: `None` is version 1 (body keys 1-3), `Some` is version 2 (keys 1-6).
+    pub chain: Option<ChainFields>,
 }
 
 impl Body {
@@ -220,7 +244,7 @@ impl Body {
         self.validate()?;
         let capture = &self.capture;
         let mut out = Vec::new();
-        cbor::write_head(&mut out, cbor::MAP_BASE, 3);
+        cbor::write_head(&mut out, cbor::MAP_BASE, if self.chain.is_some() { 6 } else { 3 });
         cbor::write_head(&mut out, cbor::UINT_BASE, 1);
         cbor::write_head(&mut out, cbor::MAP_BASE, 6);
         cbor::write_head(&mut out, cbor::UINT_BASE, 1);
@@ -246,6 +270,14 @@ impl Body {
             cbor::write_head(&mut out, cbor::UINT_BASE, 2);
             cbor::write_bytes(&mut out, &part.commitment);
         }
+        if let Some(chain) = &self.chain {
+            cbor::write_head(&mut out, cbor::UINT_BASE, 4);
+            cbor::write_uint(&mut out, chain.seq);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 5);
+            cbor::write_bytes(&mut out, &chain.prev);
+            cbor::write_head(&mut out, cbor::UINT_BASE, 6);
+            cbor::write_uint(&mut out, chain.refused);
+        }
         Ok(out)
     }
 
@@ -261,7 +293,7 @@ impl Body {
 /// [`Receipt::encode`] re-emits the very bytes that were signed).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
-    /// The receipt version; [`VERSION`] in v1.
+    /// The receipt version: [`VERSION_V1`] or [`VERSION_V2`].
     pub version: u64,
     /// The decoded body.
     pub body: Body,
@@ -273,18 +305,20 @@ pub struct Receipt {
 }
 
 impl Receipt {
-    /// Builds a v1 receipt for `body`, signed by `signer`.
+    /// Builds a receipt for `body`, signed by `signer`: version 1 when `body.chain` is `None`,
+    /// version 2 when it is `Some`.
     ///
     /// The caller supplies the signature, made with its own key over
-    /// `signed_message(VERSION, body_bytes)`: this crate never parses a private key, so the
+    /// `signed_message(version, body_bytes)`: this crate never parses a private key, so the
     /// proxy's key file, a test seed and any future key store all sign the same way, and the
     /// deterministic signature is reproducible byte for byte. The body is validated and
     /// encoded first; a body outside the format is refused here, before anything is signed.
     pub fn build(body: &Body, signer: [u8; SIGNER_LEN], sign: impl FnOnce(&[u8]) -> [u8; SIGNATURE_LEN]) -> Result<Receipt, Error> {
         let body_bytes = body.encode()?;
-        let message = signed_message(VERSION, &body_bytes);
+        let version = if body.chain.is_some() { VERSION_V2 } else { VERSION_V1 };
+        let message = signed_message(version, &body_bytes);
         let signature = sign(&message);
-        Ok(Receipt { version: VERSION, body: body.clone(), signer, signature, body_bytes })
+        Ok(Receipt { version, body: body.clone(), signer, signature, body_bytes })
     }
 
     /// Parses and verifies a receipt, in the spec's order of work: the size limit, the
@@ -300,7 +334,7 @@ impl Receipt {
             return Err(Error::UnexpectedField("receipt"));
         };
         let version = uint(version_item, "version")?;
-        if version != VERSION {
+        if version != VERSION_V1 && version != VERSION_V2 {
             return Err(Error::UnknownVersion(version));
         }
         let body_bytes = match body_item {
@@ -315,9 +349,11 @@ impl Receipt {
         UnparsedPublicKey::new(&ED25519, &signer).verify(&message, &signature).map_err(|_| Error::BadSignature)?;
 
         let decoded = cbor::decode(&body_bytes)?;
-        let [capture_item, split_item, parts_item] = fields(&decoded, "body", &[1, 2, 3])?[..] else {
-            return Err(Error::UnexpectedField("body"));
-        };
+        // The version dispatches the body shape: v1 is exactly keys 1-3, v2 exactly 1-6. A
+        // version/body mismatch is an unexpected-field rejection like any other.
+        let body_fields =
+            if version == VERSION_V2 { fields(&decoded, "body", &[1, 2, 3, 4, 5, 6])? } else { fields(&decoded, "body", &[1, 2, 3])? };
+        let (capture_item, split_item, parts_item) = (body_fields[0], body_fields[1], body_fields[2]);
         let [method_item, path_item, status_item, started_item, elapsed_item, flags_item] =
             fields(capture_item, "capture", &[1, 2, 3, 4, 5, 6])?[..]
         else {
@@ -359,10 +395,22 @@ impl Receipt {
         if first.kind != PART_KIND_REQUEST_BODY || second.kind != PART_KIND_RESPONSE_BODY {
             return Err(Error::BadPartKinds);
         }
+        // Chain fields (v2 only): seq and refused are any u64 at parse; whether seq is
+        // continuous and prev links is a chain-level check ([`verify_chain`]), not this one's.
+        let chain = if version == VERSION_V2 {
+            let seq = uint(body_fields[3], "seq")?;
+            let mut prev = [0u8; CHAIN_HASH_LEN];
+            prev.copy_from_slice(bytes_of(body_fields[4], "prev", CHAIN_HASH_LEN)?);
+            let refused = uint(body_fields[5], "refused")?;
+            Some(ChainFields { seq, prev, refused })
+        } else {
+            None
+        };
         let body = Body {
             capture: Capture { method: method.to_owned(), path: path.to_owned(), status, started_ns, elapsed_ns, flags },
             split,
             parts,
+            chain,
         };
         Ok(Receipt { version, body, signer, signature, body_bytes })
     }
@@ -389,11 +437,157 @@ impl Receipt {
         &self.body_bytes
     }
 
+    /// The chain link the next receipt in this signer's chain carries as its `prev`:
+    /// SHA-256 of this receipt's canonical encoding (the whole envelope).
+    pub fn chain_hash(&self) -> [u8; CHAIN_HASH_LEN] {
+        let mut out = [0u8; CHAIN_HASH_LEN];
+        out.copy_from_slice(ring::digest::digest(&SHA256, &self.encode()).as_ref());
+        out
+    }
+
     /// Checks a disclosed part against this receipt (spec rule 8); see
     /// [`Body::check_disclosed`].
     pub fn check_disclosed(&self, index: usize, kind: u64, salt: &[u8; SALT_LEN], content: &[u8]) -> Result<(), Error> {
         self.body.check_disclosed(index, kind, salt, content)
     }
+}
+
+/// One way a run of receipts is not a chain. Each problem invalidates the run; recorded
+/// refusal gaps ([`ChainGap`]) do not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ChainProblem {
+    /// The receipt at `index` was signed by a different key than the run's first receipt.
+    #[error("receipt {index} has a different signer than the first receipt in the run")]
+    MixedSigner {
+        /// Position of the receipt in the caller's slice.
+        index: usize,
+    },
+    /// The receipt at `index` is version 1: it carries no chain fields, so it cannot be chained.
+    #[error("receipt {index} is unchained (version 1)")]
+    Unchained {
+        /// Position of the receipt in the caller's slice.
+        index: usize,
+    },
+    /// The sequence jumped: `expected` should have followed, but `found` came next, so the
+    /// receipts between them are missing from the run.
+    #[error("missing seq {expected} (expected seq {expected} after the previous receipt, found seq {found})")]
+    MissingSeq {
+        /// The first missing sequence number.
+        expected: u64,
+        /// The sequence number that came instead.
+        found: u64,
+    },
+    /// The same sequence number as the previous receipt, again.
+    #[error("repeated seq {seq}")]
+    RepeatedSeq {
+        /// The repeated sequence number.
+        seq: u64,
+    },
+    /// A sequence number below the previous receipt's, other than a repeat: the run is out of order.
+    #[error("out-of-order seq {found} (expected seq {expected} after the previous receipt)")]
+    OutOfOrderSeq {
+        /// The sequence number that should have followed.
+        expected: u64,
+        /// The sequence number that came instead.
+        found: u64,
+    },
+    /// This receipt's `prev` is not SHA-256 of the previous receipt in the run (or, at seq 0,
+    /// not the 32 genesis zero bytes).
+    #[error("broken prev link at seq {seq}")]
+    BrokenPrevLink {
+        /// The sequence number of the receipt whose link is broken.
+        seq: u64,
+    },
+}
+
+/// One recorded refusal gap: a receipt whose `refused` is non-zero. Reported, never
+/// invalidating on its own (spec: "Version 2: chained receipts").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChainGap {
+    /// The sequence number after which the gap falls: the previous receipt's seq in the run,
+    /// or, for the run's first receipt, `seq - 1` for a window and `None` (before genesis)
+    /// at seq 0.
+    pub after_seq: Option<u64>,
+    /// The sequence number of the receipt carrying the `refused` count.
+    pub seq: u64,
+    /// How many exchanges the capture store refused between the previous receipt and `seq`.
+    pub refused: u64,
+}
+
+/// What [`verify_chain`] found in a run of receipts, in the caller's order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChainReport {
+    /// Every linkage, sequence or signer problem found; empty means the run is a chain.
+    pub problems: Vec<ChainProblem>,
+    /// Every recorded refusal gap, in run order.
+    pub gaps: Vec<ChainGap>,
+    /// The sum of every receipt's `refused` field (saturating).
+    pub total_refused: u64,
+}
+
+impl ChainReport {
+    /// Whether the run is a valid chain: no problems. Recorded gaps alone stay valid.
+    pub fn is_valid(&self) -> bool {
+        self.problems.is_empty()
+    }
+}
+
+/// Verifies a run of receipts as one signer's chain, in the caller's order (never sorted).
+///
+/// Valid iff: every receipt has the same signer; every receipt is version 2; `seq` increases
+/// by exactly 1 each step; each `prev` equals SHA-256 of the previous receipt-in-slice's
+/// canonical encoding; and a first receipt at seq 0 carries the 32 genesis zero bytes as
+/// `prev`. A run starting above seq 0 is a window: its first `prev` cannot be checked and is
+/// not a problem. Each receipt with `refused > 0` is reported as a gap ([`ChainGap`]) and
+/// summed into `total_refused`; gaps are reported, not invalidating. An empty run has no
+/// problems and no gaps. Never panics on any slice of parsed receipts.
+pub fn verify_chain(receipts: &[Receipt]) -> ChainReport {
+    let mut report = ChainReport::default();
+    let first_signer = receipts.first().map(|r| r.signer);
+    // The previous chained receipt in the slice: its seq and its chain hash, for the next link.
+    let mut previous: Option<(u64, [u8; CHAIN_HASH_LEN])> = None;
+    for (index, receipt) in receipts.iter().enumerate() {
+        if first_signer.is_some_and(|signer| receipt.signer != signer) {
+            report.problems.push(ChainProblem::MixedSigner { index });
+        }
+        let Some(chain) = &receipt.body.chain else {
+            report.problems.push(ChainProblem::Unchained { index });
+            continue;
+        };
+        report.total_refused = report.total_refused.saturating_add(chain.refused);
+        if chain.refused > 0 {
+            let after_seq = match previous {
+                Some((prev_seq, _)) => Some(prev_seq),
+                None => chain.seq.checked_sub(1),
+            };
+            report.gaps.push(ChainGap { after_seq, refused: chain.refused, seq: chain.seq });
+        }
+        match previous {
+            None => {
+                // First chained receipt in the slice: genesis must link to the zero bytes; a
+                // window (seq > 0) has nothing local to check its prev against.
+                if chain.seq == 0 && chain.prev != [0u8; CHAIN_HASH_LEN] {
+                    report.problems.push(ChainProblem::BrokenPrevLink { seq: chain.seq });
+                }
+            }
+            Some((prev_seq, prev_hash)) => {
+                match prev_seq.checked_add(1) {
+                    Some(expected) if chain.seq == expected => {}
+                    Some(_) if chain.seq == prev_seq => report.problems.push(ChainProblem::RepeatedSeq { seq: chain.seq }),
+                    Some(expected) if chain.seq > expected => {
+                        report.problems.push(ChainProblem::MissingSeq { expected, found: chain.seq });
+                    }
+                    Some(expected) => report.problems.push(ChainProblem::OutOfOrderSeq { expected, found: chain.seq }),
+                    None => report.problems.push(ChainProblem::OutOfOrderSeq { expected: u64::MAX, found: chain.seq }),
+                }
+                if chain.prev != prev_hash {
+                    report.problems.push(ChainProblem::BrokenPrevLink { seq: chain.seq });
+                }
+            }
+        }
+        previous = Some((chain.seq, receipt.chain_hash()));
+    }
+    report
 }
 
 /// The message a receipt signature covers:
@@ -540,6 +734,7 @@ mod tests {
                 Part { kind: PART_KIND_REQUEST_BODY, commitment: [0u8; COMMITMENT_LEN] },
                 Part { kind: PART_KIND_RESPONSE_BODY, commitment: [0u8; COMMITMENT_LEN] },
             ],
+            chain: None,
         }
     }
 
@@ -681,6 +876,7 @@ mod tests {
                 Part { kind: PART_KIND_REQUEST_BODY, commitment: commitment(PART_KIND_REQUEST_BODY, 0, &ex.salts[0], ex.request_body) },
                 Part { kind: PART_KIND_RESPONSE_BODY, commitment: commitment(PART_KIND_RESPONSE_BODY, 1, &ex.salts[1], ex.response_body) },
             ],
+            chain: None,
         }
     }
 
@@ -722,6 +918,136 @@ mod tests {
         }
     }
 
+    fn build_signed(body: &Body, seed: u8) -> Receipt {
+        let pair = keypair(seed);
+        Receipt::build(body, pubkey_array(&pair), |m| sig_array(&pair, m)).expect("body builds")
+    }
+
+    /// A chain of three receipts (seq 0, 1, 2) under one seed, linked by `prev`, with the
+    /// given `refused` count on each.
+    fn chain_of_three(refused: [u64; 3], seed: u8) -> Vec<Receipt> {
+        let mut body0 = valid_body();
+        body0.chain = Some(ChainFields { seq: 0, prev: [0u8; CHAIN_HASH_LEN], refused: refused[0] });
+        let r0 = build_signed(&body0, seed);
+        let mut body1 = valid_body();
+        body1.chain = Some(ChainFields { seq: 1, prev: r0.chain_hash(), refused: refused[1] });
+        let r1 = build_signed(&body1, seed);
+        let mut body2 = valid_body();
+        body2.chain = Some(ChainFields { seq: 2, prev: r1.chain_hash(), refused: refused[2] });
+        let r2 = build_signed(&body2, seed);
+        vec![r0, r1, r2]
+    }
+
+    #[test]
+    fn chained_genesis_golden_parses_and_rebuilds_byte_for_byte() {
+        let exs = examples();
+        let ex = &exs[0];
+        let mut body = expected_body(ex);
+        body.chain = Some(ChainFields { seq: 0, prev: [0u8; CHAIN_HASH_LEN], refused: 0 });
+        let bytes = read_hex("chained-exchange.hex");
+        let parsed = Receipt::parse(&bytes).expect("chained golden verifies");
+        let pair = keypair(ex.seed);
+        assert_eq!(parsed.version, VERSION_V2);
+        assert_eq!(parsed.body, body);
+        assert_eq!(parsed.signer, pubkey_array(&pair));
+        assert_eq!(parsed.encode(), bytes, "parse then encode is the input");
+        let rebuilt = Receipt::build(&body, pubkey_array(&pair), |m| sig_array(&pair, m)).expect("encodable");
+        assert_eq!(rebuilt.encode(), bytes, "rebuild from the spec's inputs");
+        assert_eq!(rebuilt.chain_hash(), parsed.chain_hash());
+    }
+
+    #[test]
+    fn chain_of_three_verifies() {
+        let chain = chain_of_three([0, 0, 0], 1);
+        assert!(chain.iter().all(|r| r.version == VERSION_V2));
+        // Each receipt also parses back from its own bytes.
+        for r in &chain {
+            assert_eq!(Receipt::parse(&r.encode()), Ok(r.clone()));
+        }
+        let report = verify_chain(&chain);
+        assert!(report.is_valid(), "{report:?}");
+        assert_eq!(report.problems, vec![]);
+        assert_eq!(report.gaps, vec![]);
+        assert_eq!(report.total_refused, 0);
+    }
+
+    #[test]
+    fn chain_verification_reports_a_dropped_receipt_as_missing() {
+        let chain = chain_of_three([0, 0, 0], 1);
+        let run = vec![chain[0].clone(), chain[2].clone()];
+        let report = verify_chain(&run);
+        assert!(!report.is_valid());
+        assert!(report.problems.contains(&ChainProblem::MissingSeq { expected: 1, found: 2 }), "{report:?}");
+        assert!(report.problems.contains(&ChainProblem::BrokenPrevLink { seq: 2 }), "{report:?}");
+    }
+
+    #[test]
+    fn chain_verification_reports_swapped_receipts_as_out_of_order() {
+        let chain = chain_of_three([0, 0, 0], 1);
+        let run = vec![chain[0].clone(), chain[2].clone(), chain[1].clone()];
+        let report = verify_chain(&run);
+        assert!(!report.is_valid());
+        assert!(report.problems.iter().any(|p| matches!(p, ChainProblem::OutOfOrderSeq { expected: 3, found: 1 })), "{report:?}");
+    }
+
+    #[test]
+    fn chain_verification_reports_a_replayed_receipt_as_repeated() {
+        let chain = chain_of_three([0, 0, 0], 1);
+        let run = vec![chain[0].clone(), chain[1].clone(), chain[1].clone(), chain[2].clone()];
+        let report = verify_chain(&run);
+        assert!(!report.is_valid());
+        assert!(report.problems.contains(&ChainProblem::RepeatedSeq { seq: 1 }), "{report:?}");
+    }
+
+    #[test]
+    fn chain_verification_reports_a_refused_gap_without_invalidating() {
+        let chain = chain_of_three([0, 0, 2], 1);
+        let report = verify_chain(&chain);
+        assert!(report.is_valid(), "{report:?}");
+        assert_eq!(report.gaps, vec![ChainGap { after_seq: Some(1), seq: 2, refused: 2 }]);
+        assert_eq!(report.total_refused, 2);
+    }
+
+    #[test]
+    fn chain_verification_reports_a_mixed_signer() {
+        let chain = chain_of_three([0, 0, 0], 1);
+        let mut body = valid_body();
+        body.chain = Some(ChainFields { seq: 2, prev: chain[1].chain_hash(), refused: 0 });
+        let foreign = build_signed(&body, 2);
+        let run = vec![chain[0].clone(), chain[1].clone(), foreign];
+        let report = verify_chain(&run);
+        assert!(!report.is_valid());
+        assert!(report.problems.contains(&ChainProblem::MixedSigner { index: 2 }), "{report:?}");
+    }
+
+    #[test]
+    fn chain_verification_reports_an_unchained_v1_receipt_in_a_run() {
+        let chain = chain_of_three([0, 0, 0], 1);
+        let v1 = build_signed(&valid_body(), 1);
+        assert_eq!(v1.version, VERSION_V1);
+        let run = vec![chain[0].clone(), v1];
+        let report = verify_chain(&run);
+        assert!(!report.is_valid());
+        assert!(report.problems.contains(&ChainProblem::Unchained { index: 1 }), "{report:?}");
+    }
+
+    #[test]
+    fn chain_verification_reports_a_wrong_genesis_prev() {
+        let mut body = valid_body();
+        body.chain = Some(ChainFields { seq: 0, prev: [9u8; CHAIN_HASH_LEN], refused: 0 });
+        let report = verify_chain(&[build_signed(&body, 1)]);
+        assert!(!report.is_valid());
+        assert!(report.problems.contains(&ChainProblem::BrokenPrevLink { seq: 0 }), "{report:?}");
+    }
+
+    #[test]
+    fn chain_window_starting_above_seq_zero_verifies_when_internally_linked() {
+        let chain = chain_of_three([0, 0, 0], 1);
+        let report = verify_chain(&chain[1..]);
+        assert!(report.is_valid(), "{report:?}");
+        assert_eq!(report.problems, vec![]);
+    }
+
     #[test]
     fn flipping_any_byte_of_the_first_example_is_rejected() {
         let good = read_hex("complete-exchange.hex");
@@ -754,9 +1080,13 @@ mod tests {
     }
 
     #[test]
-    fn version_zero_and_two_are_rejected() {
+    fn version_zero_and_unknown_versions_are_rejected() {
         assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 0)), Err(Error::UnknownVersion(0)));
-        assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 2)), Err(Error::UnknownVersion(2)));
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 3)), Err(Error::UnknownVersion(3)));
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), u64::MAX)), Err(Error::UnknownVersion(u64::MAX)));
+        // Version 2 is implemented, but its body must be exactly keys 1-6: a v1-shaped body
+        // under a v2 envelope is rejected on its fields, not silently read as v1.
+        assert_eq!(Receipt::parse(&sign_raw_body(&raw_good(), 2)), Err(Error::UnexpectedField("body")));
     }
 
     #[test]
@@ -948,24 +1278,32 @@ mod tests {
             gens::bytes().min_len(COMMITMENT_LEN).max_len(COMMITMENT_LEN).map(|v: Vec<u8>| v.try_into().unwrap_or([0u8; COMMITMENT_LEN]))
         }
 
+        fn chain_fields() -> Gen<Option<ChainFields>> {
+            gens::tuple((gens::bool(), gens::u64_range(0..=u64::MAX), commitment32(), gens::u64_range(0..=u64::MAX)))
+                .map(|(chained, seq, prev, refused)| if chained { Some(ChainFields { seq, prev, refused }) } else { None })
+        }
+
         fn valid_bodies() -> Gen<Body> {
+            // `gens::tuple` tops out at arity 8, so the two times and the chain fields each
+            // travel as one nested tuple element.
             gens::tuple((
                 method(),
                 path(),
                 gens::u64_range(STATUS_MIN..=STATUS_MAX),
-                gens::u64_range(0..=u64::MAX),
-                gens::u64_range(0..=u64::MAX),
+                gens::tuple((gens::u64_range(0..=u64::MAX), gens::u64_range(0..=u64::MAX))),
                 gens::bool(),
                 commitment32(),
                 commitment32(),
+                chain_fields(),
             ))
-            .map(|(method, path, status, started_ns, elapsed_ns, truncated, first, second)| Body {
+            .map(|(method, path, status, (started_ns, elapsed_ns), truncated, first, second, chain)| Body {
                 capture: Capture { method, path, status, started_ns, elapsed_ns, flags: u64::from(truncated) },
                 split: SPLIT_WHOLE_BODIES,
                 parts: vec![
                     Part { kind: PART_KIND_REQUEST_BODY, commitment: first },
                     Part { kind: PART_KIND_RESPONSE_BODY, commitment: second },
                 ],
+                chain,
             })
         }
 
@@ -1019,6 +1357,35 @@ mod tests {
                     }
                 },
             )
+            .check();
+        }
+
+        /// (d) Arbitrary runs of valid bodies (mixed v1/v2, mixed signers, arbitrary seqs):
+        /// `verify_chain` never panics, validity is exactly "no problems", and the gap total
+        /// is the saturating sum of the chained receipts' `refused` fields.
+        #[test]
+        fn verify_chain_never_panics_on_arbitrary_receipt_slices() {
+            property(gens::vec(valid_bodies(), 0..=8), |_cx, bodies: Vec<Body>| {
+                let receipts: Vec<Receipt> = bodies
+                    .iter()
+                    .enumerate()
+                    .map(|(i, body)| {
+                        let seed = if i.is_multiple_of(2) { 7 } else { 8 };
+                        let pair = keypair(seed);
+                        Receipt::build(body, pubkey_array(&pair), |m| sig_array(&pair, m)).expect("a valid body builds")
+                    })
+                    .collect();
+                let report = verify_chain(&receipts);
+                prop_assert_eq!(report.is_valid(), report.problems.is_empty());
+                let expected_total = receipts.iter().fold(0u64, |acc, r| match &r.body.chain {
+                    Some(chain) => acc.saturating_add(chain.refused),
+                    None => acc,
+                });
+                prop_assert_eq!(report.total_refused, expected_total);
+                prop_assert!(report.gaps.iter().all(|gap| gap.refused > 0));
+                let gap_total = report.gaps.iter().fold(0u64, |acc, gap| acc.saturating_add(gap.refused));
+                prop_assert_eq!(gap_total, expected_total);
+            })
             .check();
         }
     }

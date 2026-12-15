@@ -118,6 +118,10 @@ struct Held {
     /// Exchanges refused since the last [`CaptureStore::take`]. Non-zero closes the store (see
     /// [`CaptureStore`]); `take` resets it in the same locked step that empties the queue.
     refused: u64,
+    /// Every exchange ever refused by this store. Unlike `refused`, `take` never resets it: it
+    /// is the monotonic sample a receipt signer diffs against its previous receipt's sample to
+    /// record how many refusals fell between two receipts (docs/receipt.md, version 2).
+    refused_total: u64,
 }
 
 struct Shared {
@@ -235,9 +239,11 @@ impl CaptureStore {
         false
     }
 
-    /// Counts a refusal and returns it with what is held, for the log line.
+    /// Counts a refusal and returns it with what is held, for the log line. The monotonic
+    /// total counts the same event; only the per-take count is reset by a take.
     fn refuse(held: &mut Held) -> (u64, usize, usize) {
         held.refused = held.refused.saturating_add(1);
+        held.refused_total = held.refused_total.saturating_add(1);
         (held.refused, held.queue.len(), held.bytes)
     }
 
@@ -252,6 +258,14 @@ impl CaptureStore {
             (std::mem::take(&mut held.queue), refused_after)
         };
         Taken { captures: queue.into(), refused_after }
+    }
+
+    /// Every exchange this store has ever refused, across all takes. Monotonic: a take frees
+    /// room and resets the per-take count, never this total. A receipt signer samples it
+    /// before signing and records the difference from its previous sample as the gap between
+    /// two receipts.
+    pub fn refused_total(&self) -> u64 {
+        lock(&self.inner.held).refused_total
     }
 
     pub fn len(&self) -> usize {
@@ -493,7 +507,11 @@ impl ExchangeShared {
             // Sign at capture time, before and independent of the store push below: the receipt
             // file is the durable record even when the store refuses this capture. A refusal is
             // counted and logged inside the signer; it never changes or fails the exchange.
-            let _ = signer.sign_capture(&capture);
+            // The refused-total sample is taken immediately before signing (and so before this
+            // capture's own push): a refusal caused by this push lands in the NEXT receipt's
+            // refused field, by the snapshot semantics of docs/receipt.md (version 2).
+            let refused_total = self.capturer.store.refused_total();
+            let _ = signer.sign_capture(&capture, refused_total);
         }
         if self.capturer.store.push(capture) {
             // Method and path only: no header, body or query.
@@ -1059,6 +1077,76 @@ mod tests {
         let mut req_salt = [0u8; reseetz_receipt::SALT_LEN];
         req_salt.copy_from_slice(&salts[..reseetz_receipt::SALT_LEN]);
         assert_eq!(receipt.check_disclosed(0, reseetz_receipt::PART_KIND_REQUEST_BODY, &req_salt, b"abcd"), Ok(()));
+    }
+
+    #[test]
+    fn chained_receipts_record_store_refusals_between_them() {
+        use ring::signature::{Ed25519KeyPair, KeyPair as _};
+        let scratch = reseetz_testkit::Scratch::new("capture-chain");
+        let dir = scratch.path().join("receipts");
+        let pair = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).expect("32-byte seed");
+        let mut signer_pubkey = [0u8; reseetz_receipt::SIGNER_LEN];
+        signer_pubkey.copy_from_slice(pair.public_key().as_ref());
+        let signer = Arc::new(ReceiptSigner::new(pair, signer_pubkey, dir.clone()));
+        // Room for exactly one capture: after the first exchange the store refuses until taken.
+        let store = CaptureStore::with_limits(Limits { max_captures: 1, max_bytes: MIN_MAX_BYTES }).expect("limits");
+        let capturer = Capturer::new(store.clone(), Arc::new(reseetz_core::clock::Fake::default())).with_signer(signer);
+        let run_exchange = |capturer: &Capturer| {
+            let ex = capturer.begin(&http::Method::POST, &"/v1/messages?key=x".parse().expect("uri"));
+            let mut request = ex.request_body(body(&[b"ab", b"cd"], false));
+            drain(&mut request);
+            drop(request);
+            let mut response = ex.response_body(200, body(&[b"ok"], false));
+            drain(&mut response);
+            drop(response);
+        };
+        let read_receipt = |seq: u64| {
+            let path = dir.join(format!("{seq:020}.receipt"));
+            reseetz_receipt::Receipt::parse(&std::fs::read(path).expect("receipt file")).expect("receipt parses")
+        };
+
+        // A: stored, signed seq 0 at genesis with no refusals recorded.
+        run_exchange(&capturer);
+        let a = read_receipt(0);
+        assert_eq!(a.body.chain, Some(reseetz_receipt::ChainFields { seq: 0, prev: [0u8; reseetz_receipt::CHAIN_HASH_LEN], refused: 0 }));
+        assert_eq!(store.len(), 1);
+
+        // B: the store is full, so B's push is refused — but B is sampled and signed before
+        // that push, so B's own receipt still records refused 0. The refusal lands in C's.
+        run_exchange(&capturer);
+        let b = read_receipt(1);
+        assert_eq!(b.body.chain.map(|c| (c.seq, c.refused)), Some((1, 0)));
+        assert_eq!(store.refused_total(), 1);
+
+        // C: sampled after B's refusal, so C records gap 1 after seq 1; C's own push is
+        // refused too, which lands in D's field.
+        run_exchange(&capturer);
+        let c = read_receipt(2);
+        assert_eq!(c.body.chain.map(|ch| (ch.seq, ch.refused)), Some((2, 1)));
+        assert_eq!(store.refused_total(), 2);
+
+        // Taking reopens the store; the take also reports the same 2 refusals after A.
+        let taken = store.take();
+        assert_eq!((taken.captures.len(), taken.refused_after), (1, 2));
+
+        // D: stored again, links to C, and records the one refusal since C's sample. The sum
+        // of the refused fields is exactly the store's refusals before D.
+        run_exchange(&capturer);
+        let d = read_receipt(3);
+        assert_eq!(d.body.chain.map(|ch| (ch.seq, ch.refused)), Some((3, 1)));
+        assert_eq!(d.body.chain.expect("chained").prev, c.chain_hash());
+        assert_eq!(store.len(), 1, "D was stored after the take reopened the store");
+
+        let report = reseetz_receipt::verify_chain(&[a, b, c, d]);
+        assert!(report.is_valid(), "{report:?}");
+        assert_eq!(
+            report.gaps,
+            vec![
+                reseetz_receipt::ChainGap { after_seq: Some(1), seq: 2, refused: 1 },
+                reseetz_receipt::ChainGap { after_seq: Some(2), seq: 3, refused: 1 },
+            ]
+        );
+        assert_eq!(report.total_refused, 2);
     }
 
     #[test]
