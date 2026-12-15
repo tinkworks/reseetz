@@ -159,7 +159,8 @@ pub async fn forward(upstream: &Upstream, req: Request) -> Result<Response, Prox
     parts.headers.remove(header::HOST);
     mark_sensitive(&mut parts.headers);
     // Dropped while this waits (the agent went away), `exchange` counts as abandoned, and a request
-    // body the upstream client then drops short of its end as cut (`crate::capture`).
+    // body the upstream client then drops short of its end, after it started reading, as cut
+    // (`crate::capture`).
     let resp = match upstream.inner.client.request(Request::from_parts(parts, body)).await {
         Ok(resp) => resp,
         Err(e) => {
