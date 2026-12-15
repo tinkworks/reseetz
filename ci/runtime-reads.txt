@@ -4,6 +4,7 @@
 apps/                # e2e walks every crate's src/ for includes from outside the crate
 crates/              # e2e walks every crate's src/ for includes from outside the crate
 tools/               # reseetz-classify's audit scans every Rust source; e2e's license test reads every Cargo.toml
+docs/receipt-examples/ # reseetz-server's receipt_examples test reads every file
 fuzz/Cargo.toml      # e2e's license test reads every Cargo.toml # strip:fuzz
 ci/runtime-reads.txt # reseetz-classify reads these declarations
 a.rs                 # rules_agree_with_changes_sh feeds changes.sh a made-up top-level a.rs, which formal() greps for loom

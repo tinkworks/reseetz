@@ -17,7 +17,7 @@ transcript can be edited. reseetz sits in the path of every model call and keeps
   provider's help (TLSNotary style: MPC-TLS or a notary). It reveals neither the API key nor the parts
   that were redacted.
 
-A receipt is a small, versioned file. A command-line tool verifies it offline, and so does mek's server.
+A receipt is a small, versioned file ([format](docs/receipt.md)). A command-line tool verifies it offline, and so does mek's server.
 
 ## Where it sits
 

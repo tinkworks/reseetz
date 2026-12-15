@@ -1,0 +1,353 @@
+# Receipt format (version 1)
+
+A receipt is the signed record of one exchange the proxy handled. Three programs must agree on its
+bytes: the proxy that writes it, the CLI that verifies it offline, and mek's server that verifies it
+again. This page is the contract. The library that builds and parses receipts (#7) implements it;
+where code and this page differ, the page wins and the code has a bug.
+
+A receipt proves two things and nothing else: **these bytes were captured and signed by the holder of
+this key**, and **nothing signed was changed since**. It does not prove the provider said it. That
+needs the provider proof (item 3 of "Next" in AGENTS.md, "Provider proofs"), which arrives in a later version
+(see [What v1 does not do](#what-v1-does-not-do)).
+
+Key words: MUST, MUST NOT and MAY are used as in RFC 2119.
+
+## Choice of encoding
+
+The requirement is **exactly one byte string for a given receipt**: the signature covers bytes, the
+commitments hash bytes, and a verifier in another language has to arrive at the same bytes.
+
+| Option | For | Against |
+| --- | --- | --- |
+| Deterministic CBOR, RFC 8949 section 4.2 | A standard with decoders in every language. Byte strings are native, so hashes and keys cost no base64 (33% larger). Integers have one shortest form; lengths are explicit, so a parser never scans for a delimiter. Small. | General decoders accept non-canonical input (long integers, indefinite lengths, unsorted maps) and don't say so. A verifier has to check canonical form itself. |
+| Canonical JSON, RFC 8785 (JCS) | Readable. Every language parses it. | Canonical form depends on ECMAScript number formatting and on sorting keys by UTF-16 code units, which are easy to get wrong in a second language. No byte strings: keys, hashes and salts are base64, and a signed JSON blob inside JSON needs escaping or a second parse. Parsers disagree on duplicate keys, big numbers and lone surrogates. |
+| Hand-rolled length-prefixed binary | Smallest. No dependency. Trivial to make unique. | Every program writes its own parser from this page, with nothing to test against. No tools to inspect a file. Every later field needs a convention we invent. |
+
+**Chosen: CBOR in a restricted profile (below), checked strictly.** It is the only one of the three
+that gives a standard, inspectable format with byte strings and a single shortest-form rule, and
+the profile removes the usual CBOR traps by forbidding everything the format doesn't use: floats,
+tags, indefinite lengths, negative integers, text keys. A conforming verifier is a ~150-line parser
+(the test that reads the examples, `crates/reseetz-server/tests/receipt_examples.rs`, is one). The
+library MUST NOT hand a receipt to a general CBOR decoder and trust the result; it parses the
+profile directly and fails on anything outside it.
+
+Sources: RFC 8949 section 4.2 (core deterministic encoding), RFC 8785 (JSON canonicalization), RFC 8032
+(Ed25519), FIPS 180-4 (SHA-256).
+
+### The profile
+
+A receipt is **one CBOR data item with nothing after it**. Only these are allowed:
+
+- unsigned integers (major type 0) in `0..=2^64-1`;
+- byte strings (type 2) and text strings (type 3, valid UTF-8), definite length;
+- arrays (type 4), definite length;
+- maps (type 5), definite length, **keys unsigned integers**, in ascending order, none repeated.
+
+Every integer and every length is in its **shortest form** (`0..=23` in the initial byte; then 1, 2, 4
+and 8 bytes). Nesting is at most 4 deep. Anything else is a rejection: negative integers, tags,
+floats, `true`/`false`/`null`/`undefined`, indefinite lengths, a non-integer key, a repeated or
+unordered key, a non-shortest integer or length, bytes after the item. Ascending integer keys is the
+bytewise order of RFC 8949 section 4.2.1 for this key type, so the profile is a subset of core
+deterministic encoding: a deterministic encoder writes it unchanged.
+
+Maps are used for records, with small integer keys, so each field has one place and no name text is
+repeated in every receipt. Keys are never reused: a field that changes meaning gets a new key.
+
+## Structure
+
+```text
+Receipt (map)
+  1  version      uint            1
+  2  body         bytes           the encoded Body (below), as it is signed
+  3  signer       bytes[32]       Ed25519 public key
+  4  signature    bytes[64]       Ed25519 signature
+
+Body (map)
+  1  capture      map             Capture
+  2  split        uint            how the capture is divided into parts; 0 in v1
+  3  parts        array of Part   in order
+
+Capture (map)
+  1  method       text            "POST"
+  2  path         text            "/v1/messages"
+  3  status       uint            200
+  4  started_ns   uint            nanoseconds since the Unix epoch
+  5  elapsed_ns   uint            nanoseconds from request arrival to the end of the response
+  6  flags        uint            bit 0: truncated
+
+Part (map)
+  1  kind         uint            what the part is
+  2  commitment   bytes[32]      SHA-256 commitment to the part's content
+```
+
+The body is a byte string inside the receipt, not a nested map, so the signed bytes are the very bytes
+in the file: a verifier checks the signature before it decodes the body, and nothing is re-encoded
+and compared.
+
+Every map has exactly the keys listed, no more and no fewer. There are no optional fields in v1. A
+change that adds, removes or reinterprets a field is a new version.
+
+## Fields
+
+### `version` (receipt key 1)
+
+An unsigned integer; `1` for this page. It is the first field written, so a reader can tell a
+version it doesn't know before it reads anything else. A verifier MUST reject any value it does not
+implement, including `0` and every higher number: it never reads a newer receipt "as far as it
+understands". The version is signed (it is part of the signed message below), so it can't be
+changed to make an old verifier read a new receipt as an old one.
+
+### `body` (receipt key 2)
+
+A byte string holding the canonical encoding of the Body map. Maximum size: the receipt limit below.
+
+### `signer` (receipt key 3)
+
+The 32-byte Ed25519 public key of the user key (RFC 8032), the one `reseetz key new` makes (#3). The
+receipt carries it so a verifier can check the signature; whether this key is *trusted* is the
+verifier's policy (a key it was given, or the public key a user shared with mek). A valid signature
+by an unknown key proves only that someone with that key signed it. The signature is verified
+before any trust decision, and a receipt that fails it is never reported as "signed by" anyone.
+
+Rotation (#3) needs nothing in the format: each receipt names the key that signed it, and a verifier
+that trusts a user's old and new keys accepts both.
+
+### `signature` (receipt key 4)
+
+A 64-byte Ed25519 signature (RFC 8032, pure Ed25519, not Ed25519ph) over this **message**:
+
+```text
+"reseetz-receipt" 0x00  ||  cbor(version)  ||  body
+```
+
+where `cbor(version)` is the one byte `01` in v1 and `body` is the bytes of key 2. The text prefix
+separates this key's receipt signatures from anything else it might sign (an attestation, a
+token). Because the message includes the version, a signature made for version 1 never verifies as
+another version. Ed25519 is deterministic, so a receipt has one valid signature per key and body, and
+the examples in this repository can be rebuilt byte for byte.
+
+What is signed is the body only: method, path, status, times, flags, and the commitment to every
+part. The envelope fields (version, signer) are bound through the message and the key check. Nothing
+else is in a receipt: **no header, no API key, no query string, no content**. That follows
+`capture.rs`, which keeps no header and drops the query so that no credential can reach a receipt.
+
+### `body.capture.method` (1)
+
+Text, 1 to 16 bytes, ASCII upper-case letters only (`GET`, `POST`).
+
+### `body.capture.path` (2)
+
+Text, 1 to 2048 bytes, starting with `/`, printable ASCII (`0x21..=0x7e`) with no `?` and no `#`. It is the
+request path as the proxy saw it, already percent-encoded, with its query removed (`capture.rs`).
+
+### `body.capture.status` (3)
+
+The upstream response status, `100..=599`.
+
+### `body.capture.started_ns` (4)
+
+When the request arrived, nanoseconds since the Unix epoch, read from the proxy's injected clock
+(`Capture::started`). This is the only time a receipt carries; a verifier uses no other
+and never its own clock to judge the receipt. Whether the time is plausible is policy, and the time
+is the signer's claim until the provider proof binds it.
+
+### `body.capture.elapsed_ns` (5)
+
+Nanoseconds from the request's arrival to the end of the response body, on the clock's monotonic
+time (`Capture::elapsed`).
+
+### `body.capture.flags` (6)
+
+A bit set. Bit 0 (`1`) is `truncated`: the capture holds less than the full exchange (a body past
+`MAX_BODY_BYTES`, a hang-up, a body error). All other bits MUST be zero. A verifier reports a truncated receipt as
+truncated; it is valid, because it is true that this was captured, but a reader must not take it
+for the whole exchange.
+
+### `body.split` (2)
+
+How the capture is cut into parts, which decides the kind of every part.
+
+| Value | Meaning | Parts |
+| --- | --- | --- |
+| `0` | whole bodies | exactly two: kind 1 then kind 2 |
+| others | reserved for the Messages API cut of #16 | rejected in v1 |
+
+Any value other than `0` is a rejection in v1, not "unknown, skipped". The cut of #16 is
+introduced by a version that defines its rules (see [Plan for selective disclosure](#plan-for-selective-disclosure)).
+
+### `body.parts` (3)
+
+An array of at most 4096 Part maps, in capture order. In split 0 it is exactly two.
+
+### `part.kind` (1)
+
+What the part's content is.
+
+| Kind | Content | Used by |
+| --- | --- | --- |
+| 1 | the request body, whole | split 0 |
+| 2 | the response body, whole | split 0 |
+| 3 | system prompt | reserved (#16) |
+| 4 | message | reserved (#16) |
+| 5 | tool call | reserved (#16) |
+| 6 | tool result | reserved (#16) |
+| 7 | response block | reserved (#16) |
+
+Kinds `3` to `7` are rejected until the split that uses them is defined. A kind outside `1..=7` is
+always a rejection.
+
+### `part.commitment` (2)
+
+32 bytes, the commitment to the part's content:
+
+```text
+commitment = SHA-256( "reseetz-part-v1" 0x00 || cbor([kind, index, salt, content]) )
+```
+
+- `kind`: the part's kind, as above. It is in the hash so that a part can't be shown as another
+  kind (a tool result passed off as a system prompt).
+- `index`: the part's position in `parts`, from 0. It is in the hash so that parts can't be reordered
+  or moved to another receipt position.
+- `salt`: 32 bytes from a cryptographically secure random generator, **one fresh salt per part**.
+  A part that is hidden can't be guessed from its commitment, even when its content is short or
+  predictable ("yes", an empty body), and two commitments can't be compared for equal content.
+- `content`: the part's bytes, exactly as captured.
+
+The array is encoded in the profile (an array of an unsigned integer, an unsigned integer and two byte
+strings), so the hashed bytes are unique. The salt and the content are **not** in the receipt. The proxy
+keeps them next to it, and only whoever holds the content and the salt can show that a part matches its
+commitment.
+
+## Size limits
+
+A verifier MUST reject a receipt that exceeds any of these before it does other work, and the
+decoder keeps no allocation larger than the remaining input.
+
+| Limit | Value |
+| --- | --- |
+| Receipt, in bytes | 262,144 (256 KiB) |
+| Parts | 4096 (4096 parts take about 155 KB) |
+| Method | 16 bytes |
+| Path | 2048 bytes |
+| Nesting | 4 |
+| Content of one part, when disclosed | 33,554,432 (32 MiB), the `MAX_BODY_BYTES` of `capture.rs` |
+
+The two examples are 232 and 236 bytes. Size arithmetic on lengths read from a receipt uses checked
+operations (`usize` is 32 bits on some targets).
+
+## What a verifier must reject
+
+A verifier returns **valid** only when every rule below holds, and otherwise says which rule failed.
+It never returns a partial pass: a receipt it can't fully check is a failure, not a warning. It
+reads nothing but the receipt (and, to check a disclosed part, that part): no network, no clock.
+
+1. The input is larger than the receipt limit, empty, or truncated.
+2. The encoding leaves the profile: a negative integer, tag, float, simple value, indefinite length,
+   non-integer key, repeated or unordered key, non-shortest integer or length, text that is not
+   UTF-8, nesting past 4, or any byte after the item.
+3. The receipt is not a map with exactly keys 1, 2, 3 and 4, of the types above; the signer is not
+   32 bytes or the signature not 64.
+4. `version` is not a version the verifier implements (including 0).
+5. The signature does not verify over the message. This is checked before the body is decoded.
+6. The body is not exactly keys 1, 2 and 3, the capture exactly keys 1 to 6, or a part exactly keys 1 and 2,
+   or any field has the wrong type. An unknown or missing field is a failure, signed or not: a field
+   the verifier doesn't know is one it can't check.
+7. A field is out of range: method, path, status, flags with a bit other than bit 0, a count over a
+   limit, `split` other than 0, a kind that split 0 does not allow or in the wrong place, or a
+   commitment not 32 bytes.
+8. A disclosed part (see below) does not hash to the commitment at its index, or names an index
+   or kind the receipt does not have.
+9. The caller asks for a **provider proof** (mek's server does) and the receipt has none. A v1 receipt
+   never has one, so it fails that policy.
+
+The verifier never panics on any input, and every parser of receipts has a fuzz target.
+
+### Checking a disclosed part
+
+A disclosure is a part's `index`, `salt` and `content`. The verifier recomputes the commitment for
+the kind and index it finds in the receipt, and requires equality with the 32 bytes there. Parts that
+are not disclosed stay hidden, and the signature still verifies: that is what lets the content be
+redacted after capture and still be proven to have been committed to. A hidden part can't be forged,
+because its commitment was signed with the rest of the body at capture time; a changed part can't
+be passed off, because it would need a hash collision or the signer's key.
+
+How disclosures are packaged and carried, and the rules for redaction, belong to #16 and to the erk
+integration. They add no field to the receipt.
+
+## Plan for selective disclosure
+
+The receipt is shaped now so that #16 doesn't break it:
+
+- **Commitments are already per part.** v1 has two parts (the two bodies). The signature covers the
+  list of commitments, never the content. #16 adds more parts, not a new signed structure.
+- **Part kinds 3 to 7 and `split` are reserved**, and rejected until defined. The Messages cut
+  (system prompt, messages, tool calls and results, response blocks) is a new `split` value whose rules
+  say how the bodies are cut and in what order. The cut MUST be lossless and deterministic, so that
+  the parts can be shown to add up to the captured bodies; it is a rule of that version, not a
+  field of this one.
+- **The commitment function is final.** Domain-separated, salted per part, bound to kind and
+  index. A different function, or a tree instead of a list, is a new version, not a new
+  field.
+- **A list rather than a Merkle root.** A list costs 38 bytes a part, and a conversation of a few
+  hundred parts stays under the limit with a flat verification loop and no proof paths to get wrong.
+  If receipts ever need thousands of parts, version 2 can sign a Merkle root of the same commitments
+  and disclosures carry paths. Nothing in v1 prevents that.
+- **Metadata is not hidden.** Method, path, status, times and flags are in the clear. The path is
+  `/v1/messages` and the times are what a verifier needs to place the receipt. Redacting them is not
+  needed by #16.
+
+## What v1 does not do
+
+- **No provider proof.** v1 is the client's signature. A user can sign anything they like, so a v1
+  receipt shows what the user's proxy recorded, not that the provider said it. The proof (zkTLS or
+  a notary, item 3 of "Next" in AGENTS.md) is a body field added with a new version, inside the signed bytes so
+  it can't be stripped, and a verifier that requires it rejects v1 (rule 9).
+- **No key trust.** The format names the signer; policy decides whether to believe the name.
+- **No revocation or expiry.** There is no clock in verification other than `started_ns`.
+- **No confidentiality.** Content is not in the receipt, but the path, status and times are.
+
+## Worked examples
+
+Two receipts are stored as lowercase hex, one line each, in
+[`receipt-examples/`](receipt-examples/):
+
+| File | Bytes | What it shows |
+| --- | --- | --- |
+| `complete-exchange.hex` | 232 | `POST /v1/messages`, status 200, both bodies whole, `flags` 0 |
+| `truncated-exchange.hex` | 236 | the same path with a response cut short: `flags` 1 (truncated) |
+
+Both are signed with obviously fake keys (the seed is 32 bytes of `0x01` and `0x02`) and carry fixed
+salts (`0x11…`, `0x22…`; `0x33…`, `0x44…`), so they can be rebuilt exactly. Never use these seeds.
+The inputs are in the test, which is the working description of the format:
+`crates/reseetz-server/tests/receipt_examples.rs` reads both files, decodes them with a strict
+decoder of the profile, verifies the signature and the structure, rebuilds each from its inputs and
+requires the same bytes, checks a disclosed part against its commitment, and requires that flipping any one bit of any byte of the first example is rejected.
+
+The first example, cut at the fields (hex; the body is a byte string, shown decoded beneath its head):
+
+```text
+a4                                    Receipt: map of 4
+  01 01                               version = 1
+  02 58 7c <124 bytes>                body, a byte string:
+      a3                                Body: map of 3
+        01 a6                           capture: map of 6
+          01 64 504f5354                  method "POST"
+          02 6c 2f76312f6d6573736167 6573 path "/v1/messages"
+          03 18c8                         status 200
+          04 1b 18b3d491c318b280          started_ns
+          05 1a 4a817c80                  elapsed_ns = 1,250,000,000
+          06 00                           flags 0
+        02 00                           split 0
+        03 82                           parts: array of 2
+          a2 01 01 02 5820 f4b6db01…      kind 1 (request body), commitment
+          a2 01 02 02 5820 333dc67a…      kind 2 (response body), commitment
+  03 58 20 8a88e3dd…                  signer: 32-byte public key
+  04 58 40 85d795cd…                  signature: 64 bytes
+```
+
+## Changing the format
+
+A change to any byte of this page's rules is a new `version`. Adding a verifier rule is a
+compatible change only when every v1 receipt a conforming writer can make still passes. A writer
+makes exactly the bytes above: there is one encoding, so two writers given the same capture,
+salts and key produce the same receipt.
