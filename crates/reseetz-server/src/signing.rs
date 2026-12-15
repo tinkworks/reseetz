@@ -215,7 +215,7 @@ impl ReceiptSigner {
     }
 
     /// Signs `capture` and writes its chained receipt (version 3 cut into Messages parts when
-    /// [`crate::cut::cut`] cuts it exactly, version 2 over the whole bodies otherwise) and
+    /// the capture cuts exactly, version 2 over the whole bodies otherwise) and
     /// salts sidecar, returning the receipt's path. `refused_total` is the capture store's
     /// monotonic refused total, sampled by the caller immediately before this call (before
     /// this capture's own push): the receipt's `refused` is that sample minus the sample taken
