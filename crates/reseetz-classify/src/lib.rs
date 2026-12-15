@@ -140,7 +140,7 @@ mod tests {
                 }
             }
         }
-        assert!(used.contains("scripts/ci/target-cap.sh"), "found through recover.sh: {used:?}");
+        assert!(used.contains("scripts/ci/ci-setup.sh"), "found in ci.yml: {used:?}");
         let rules = rules::checkout_rules();
         let skipped: Vec<&String> = used.iter().filter(|p| rules.not_rust(p)).collect();
         assert!(skipped.is_empty(), "lint, cross or test runs these, and a change to them skips those jobs: {skipped:?}");

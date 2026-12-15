@@ -121,27 +121,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci
+          sparse-checkout: |
+            ci
+            scripts/ci
+      # Deletes the superseded copies, reports against the 8 GiB budget, and exits 1 if still over it.
       - env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          list() {
-            local page=1 rows
-            while :; do
-              # An API error fails the job: a short list would pass the budget check.
-              rows=$(gh api "repos/$REPO/actions/caches?per_page=100&page=$page" \
-                --jq '.actions_caches[] | [.id, .key, .size_in_bytes, .ref, .last_accessed_at] | @tsv') || exit 1
-              [[ -n "$rows" ]] || break
-              echo "$rows"
-              page=$((page + 1))
-            done
-          }
-          all=$(list)
-          for id in $(scripts/ci/cache-budget.sh --stale <<<"$all"); do
-            gh api -X DELETE "repos/$REPO/actions/caches/$id" --silent
-            echo "deleted superseded cache $id"
-          done
-          list >"$RUNNER_TEMP/caches.tsv"
-          scripts/ci/cache-budget.sh <"$RUNNER_TEMP/caches.tsv"
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci/ci-setup.sh prune --caches --delete

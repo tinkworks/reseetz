@@ -1,4 +1,4 @@
-"""How much of the workspace a PR rebuilds with scripts/ci/workspace-cache.sh, replayed on main.
+"""How much of the workspace a PR rebuilds with ci-setup workspace-cache, replayed on main.
 
     replay-rebuild.py [N]      main's last N first-parent commits (default 150), from a full clone
 

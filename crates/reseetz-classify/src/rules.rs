@@ -287,7 +287,7 @@ mod tests {
         check("rust=true", &[".github/workflows/release.yml"]);
         check("rust=false", &["scripts/ci/vm.py", "scripts/ci/vm.test.sh", "ci/vm/provision.sh"]);
         check("rust=false", &["scripts/prepush.sh", ".githooks/pre-push", "Makefile", "repo-rules.toml"]);
-        check("rust=true", &["scripts/ci/recover.sh"]);
+        check("rust=true", &["scripts/ci/ci-setup.sh"]);
         check("rust=true", &["scripts/release/version.sh"]);
         check("rust=true", &["scripts/ci/vm.py", "crates/reseetz-core/src/lib.rs"]);
         check("rust=false", &[".github/ISSUE_TEMPLATE/bug.yml", ".github/pull_request_template.md"]);
@@ -332,7 +332,7 @@ mod tests {
         check("release=true", &["crates/reseetz-testkit/src/lib.rs"]);
         check("release=true", &[".github/workflows/ci.yml"]);
         check("release=true", &["scripts/leak-check.sh"]);
-        check("release=true", &["scripts/ci/recover.sh"]);
+        check("release=true", &["scripts/ci/changes.sh"]);
         check("release=true", &["ci/tools.txt"]);
         check("release=false", &[]);
     }
