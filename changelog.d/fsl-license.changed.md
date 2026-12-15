@@ -1,0 +1,1 @@
+- reseetz is now licensed under FSL-1.1-ALv2 (Functional Source License, converting to Apache-2.0 after two years) instead of MIT OR Apache-2.0.

@@ -30,7 +30,7 @@ scripts/template/init.py --name acme --bin acme --repo you/acme-tools --license 
 - `--license` is the project's license, decided now: changing it after outside contributions needs
   every contributor's consent. `dual` (`MIT OR Apache-2.0`, the template's) is the Rust
   ecosystem's usual choice and what a project publishing crates usually wants: Apache-2.0 adds a
-  patent grant, MIT keeps GPLv2 compatibility. `mit` or `apache` sets that one license in every
+  patent grant, MIT keeps GPLv2 compatibility. `fsl` (FSL-1.1-ALv2, this repository's own), `mit` or `apache` sets that one license in every
   manifest, removes the other `LICENSE-*` file and each crate's link to it, and rewrites the
   README's License section and CONTRIBUTING's line. The release's image labels and Homebrew
   formula read it from `Cargo.toml` (`scripts/release/license.sh`); an e2e test fails if any of
