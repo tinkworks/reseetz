@@ -13,9 +13,12 @@
 //! a capture holding the prefix received by then.
 //!
 //! An exchange the upstream never answered is captured only when the agent cut its request
-//! short (the request body failed: the agent stopped sending, or hung up, before the length it
-//! promised): the capture holds the prefix received, status [`NO_RESPONSE`] and no response body,
-//! and is flagged truncated. One the agent sent whole is not captured: no provider said anything,
+//! short: the request body failed (the agent stopped sending, or hung up, before the length it
+//! promised), or the agent went away while the request was in flight, so the server dropped
+//! [`forward`](crate::proxy::forward) and the upstream client then dropped the request body before
+//! its end without reading it to the error (an HTTP/2 agent in front of an HTTP/1.1 upstream). The
+//! capture holds the prefix received, status [`NO_RESPONSE`] and no response body, and is flagged
+//! truncated. A request body whose end passed is never counted as cut. One the agent sent whole is not captured: no provider said anything,
 //! and the agent did nothing a capture could show. Every exchange is stored at most once. The
 //! store is bounded ([`Limits`]) and is emptied by [`CaptureStore::take`].
 
@@ -284,7 +287,7 @@ impl Capturer {
                 started_at: self.clock.now(),
                 progress: Mutex::default(),
             }),
-            answered: false,
+            outcome: Outcome::Abandoned,
         }
     }
 }
@@ -307,10 +310,23 @@ impl Copy {
     }
 }
 
-/// An exchange in progress. Dropped without [`Exchange::response_body`], it was never answered.
+/// An exchange in progress. Dropped without [`Exchange::response_body`], it was never answered:
+/// after [`Exchange::upstream_failed`] because the upstream request failed, otherwise because
+/// `forward` was dropped (the agent went away) before an answer came.
 pub(crate) struct Exchange {
     shared: Arc<ExchangeShared>,
-    answered: bool,
+    outcome: Outcome,
+}
+
+/// What became of an [`Exchange`] by the time it is dropped.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// `forward` was dropped while it waited: the agent went away.
+    Abandoned,
+    /// The upstream request failed and `forward` returned the error.
+    Failed,
+    /// A response came; its body carries the exchange on.
+    Answered,
 }
 
 /// What the request side, the response side and [`forward`](crate::proxy::forward) share.
@@ -331,8 +347,13 @@ struct Progress {
     request: Copy,
     /// The request body ended with an error: the agent stopped sending before the end.
     request_cut: bool,
+    /// The request body was dropped before its end, with no error seen (the upstream client stopped
+    /// reading it). A cut only when the exchange was also [`abandoned`](Progress::abandoned).
+    request_dropped: bool,
     /// No response came: the upstream request failed, or `forward` was dropped before one did.
     unanswered: bool,
+    /// `forward` was dropped before an answer or an upstream failure: the agent went away.
+    abandoned: bool,
     /// The capture was handed to the store (stored or refused). Nothing is added or stored after.
     stored: bool,
 }
@@ -345,16 +366,34 @@ impl Exchange {
 
     /// Tees the response body; the capture is stored when it ends or is dropped.
     pub(crate) fn response_body<B: Body>(mut self, status: u16, body: B) -> Tee<B> {
-        self.answered = true;
+        self.outcome = Outcome::Answered;
         Tee { inner: body, copy: Copy::default(), sink: Sink::Response(Box::new((self, status))), done: false }
+    }
+}
+
+impl Exchange {
+    /// The upstream request failed: no response will come, and the agent did not go away. A
+    /// request body the upstream client then drops before its end is not a cut.
+    pub(crate) fn upstream_failed(mut self) {
+        self.outcome = Outcome::Failed;
     }
 }
 
 impl Drop for Exchange {
     fn drop(&mut self) {
-        if !self.answered {
-            self.shared.unanswered();
+        match self.outcome {
+            Outcome::Answered => {}
+            Outcome::Failed => self.shared.unanswered(false),
+            Outcome::Abandoned => self.shared.unanswered(true),
         }
+    }
+}
+
+impl Progress {
+    /// The agent cut its request short: its body failed, or was dropped before its end after the
+    /// agent went away. Either way the request side is finished.
+    fn request_cut(&self) -> bool {
+        self.request_cut || (self.request_dropped && self.abandoned)
     }
 }
 
@@ -367,14 +406,15 @@ impl ExchangeShared {
         }
     }
 
-    /// The request body ended: cleanly, or (`cut`) with an error. A cut request that already
-    /// went unanswered is stored now.
+    /// The request body ended (`ended`), failed (`cut`), or was dropped before either. A cut
+    /// request that already went unanswered is stored now.
     fn request_finished(&self, ended: bool, cut: bool) {
         let request = {
             let mut p = lock(&self.progress);
             p.request.ended = ended;
             p.request_cut |= cut;
-            if !(p.request_cut && p.unanswered) || std::mem::replace(&mut p.stored, true) {
+            p.request_dropped |= !ended && !cut;
+            if !(p.request_cut() && p.unanswered) || std::mem::replace(&mut p.stored, true) {
                 return;
             }
             std::mem::take(&mut p.request)
@@ -382,13 +422,15 @@ impl ExchangeShared {
         self.store(None, request, Copy::default());
     }
 
-    /// No response will come. A cut request is stored now, or when its body finishes failing.
-    /// An unanswered request the agent sent whole is not captured: no provider said anything.
-    fn unanswered(&self) {
+    /// No response will come; `abandoned` when the agent went away. A cut request is stored now,
+    /// or when its body finishes failing or is dropped. An unanswered request the agent sent whole
+    /// is not captured: no provider said anything.
+    fn unanswered(&self, abandoned: bool) {
         let request = {
             let mut p = lock(&self.progress);
             p.unanswered = true;
-            if !p.request_cut || std::mem::replace(&mut p.stored, true) {
+            p.abandoned |= abandoned;
+            if !p.request_cut() || std::mem::replace(&mut p.stored, true) {
                 return;
             }
             std::mem::take(&mut p.request)
@@ -504,7 +546,8 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Tee<B> {
 
 impl<B: Body> Drop for Tee<B> {
     fn drop(&mut self) {
-        // A body hyper never polled to its end (an empty one) still counts as complete.
+        // A body whose end passed (an empty one too, even unpolled) counts as complete. Any other
+        // is dropped short of its end: a cut if the agent went away (see `Progress::request_cut`).
         self.finish(self.inner.is_end_stream(), false);
     }
 }
@@ -776,18 +819,95 @@ mod tests {
         }
     }
 
+    /// Polls one frame of `body` and returns its data.
+    fn first_frame<B: Body<Data = Bytes> + Unpin>(body: &mut B) -> Bytes
+    where
+        B::Error: std::fmt::Debug,
+    {
+        use futures_util::FutureExt;
+        use http_body_util::BodyExt;
+        body.frame().now_or_never().expect("ready").expect("frame").expect("ok").into_data().expect("data")
+    }
+
     #[test]
     fn an_unanswered_request_the_agent_sent_whole_or_was_never_read_is_not_stored() {
-        for (fail, poll) in [(false, true), (false, false)] {
+        // Read to its end, then the upstream failed or the agent went away: whole either way.
+        for abandoned in [true, false] {
             let (store, ex) = exchange();
-            let mut request = ex.request_body(body(&[b"ab"], fail));
-            if poll {
-                drain(&mut request);
+            let mut request = ex.request_body(body(&[b"ab"], false));
+            drain(&mut request);
+            if abandoned {
+                drop(ex);
+            } else {
+                ex.upstream_failed();
             }
-            drop(ex);
             drop(request);
-            assert!(store.is_empty(), "fail {fail}, poll {poll}");
+            assert!(store.is_empty(), "abandoned {abandoned}");
         }
+        // The upstream failed before it read the body (or part of it), and the client dropped it:
+        // the agent cut nothing.
+        for read_some in [false, true] {
+            let (store, ex) = exchange();
+            let mut request = ex.request_body(body(&[b"ab", b"cd"], false));
+            if read_some {
+                assert_eq!(first_frame(&mut request), &b"ab"[..]);
+            }
+            ex.upstream_failed();
+            drop(request);
+            assert!(store.is_empty(), "read some {read_some}");
+        }
+    }
+
+    #[test]
+    fn a_request_dropped_short_after_the_agent_went_away_is_stored_once_as_cut() {
+        // An HTTP/2 agent hangs up or resets: the server drops `forward` (the exchange is
+        // abandoned), and an HTTP/1.1 upstream client drops the request body without reading it
+        // to the error. Whichever is dropped first, the prefix is stored once.
+        for request_first in [true, false] {
+            let (store, ex) = exchange();
+            let mut request = ex.request_body(body(&[b"ab", b"cd"], false));
+            assert_eq!(first_frame(&mut request), &b"ab"[..]);
+            if request_first {
+                drop(request);
+                drop(ex);
+            } else {
+                drop(ex);
+                drop(request);
+            }
+            let t = store.take();
+            assert_eq!(t.captures.len(), 1, "request first: {request_first}");
+            let c = &t.captures[0];
+            assert_eq!((c.request_body.as_slice(), c.status, c.truncated), (&b"ab"[..], NO_RESPONSE, true));
+            assert_eq!(c.response_body.len(), 0);
+        }
+    }
+
+    #[test]
+    fn a_request_whose_end_passed_is_never_cut_by_its_drop() {
+        // The last frame was read (the body says it is at its end) but `None` was never polled.
+        let (store, ex) = exchange();
+        let mut request = ex.request_body(http_body_util::Full::new(Bytes::from_static(b"abcd")));
+        assert_eq!(first_frame(&mut request), &b"abcd"[..]);
+        drop(ex);
+        drop(request);
+        assert!(store.is_empty());
+    }
+
+    #[test]
+    fn a_request_dropped_short_after_the_response_started_keeps_its_prefix_with_the_answer() {
+        let (store, ex) = exchange();
+        let mut request = ex.request_body(body(&[b"ab", b"cd"], false));
+        assert_eq!(first_frame(&mut request), &b"ab"[..]);
+        let mut response = ex.response_body(200, body(&[b"first", b"rest"], false));
+        assert_eq!(first_frame(&mut response), &b"first"[..]);
+        drop(request);
+        assert!(store.is_empty(), "stored before the response ended");
+        drop(response);
+        let t = store.take();
+        assert_eq!(t.captures.len(), 1);
+        let c = &t.captures[0];
+        assert_eq!((c.request_body.as_slice(), c.response_body.as_slice()), (&b"ab"[..], &b"first"[..]));
+        assert_eq!((c.status, c.truncated), (200, true));
     }
 
     #[test]

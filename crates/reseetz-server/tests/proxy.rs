@@ -57,6 +57,10 @@ struct Fake {
     seen: Arc<Mutex<Vec<Seen>>>,
     /// The stream holds its tail back until this is notified.
     release: Arc<Notify>,
+    /// `/v1/silent` and `/v1/early-held` have read the request prefix ([`EARLY_PREFIX_LEN`]).
+    prefix_read: Arc<Notify>,
+    /// `/v1/early-held` has read the rest of the request, to its end or a break.
+    request_done: Arc<Notify>,
 }
 
 /// How much of a request the fake provider reads before it answers `/v1/early`.
@@ -129,8 +133,25 @@ async fn fake_provider(State(fake): State<Fake>, req: Request) -> Response {
             });
             prefix
         }
+        // `/v1/early-held` answers once it has the prefix, holding its stream open until released,
+        // and keeps reading the request to its end or a break.
+        "/v1/early-held" => {
+            let prefix = read_prefix(&mut request, EARLY_PREFIX_LEN).await;
+            fake.prefix_read.notify_one();
+            let done = fake.request_done.clone();
+            tokio::spawn(async move {
+                read_prefix(&mut request, usize::MAX).await;
+                done.notify_one();
+            });
+            prefix
+        }
         // `/v1/silent` reads what it can, to the end or a break, and never answers.
-        "/v1/silent" => read_prefix(&mut request, usize::MAX).await,
+        "/v1/silent" => {
+            let mut got = read_prefix(&mut request, EARLY_PREFIX_LEN).await.to_vec();
+            fake.prefix_read.notify_one();
+            got.extend_from_slice(&read_prefix(&mut request, usize::MAX).await);
+            Bytes::from(got)
+        }
         _ => request.collect().await.expect("request body").to_bytes(),
     };
     let authority =
@@ -176,6 +197,7 @@ async fn fake_provider(State(fake): State<Fake>, req: Request) -> Response {
             r
         }
         "/v1/early" => Response::new(Body::from("early")),
+        "/v1/early-held" => held_then(fake.release.clone(), None),
         "/v1/hop" => {
             let mut r = Response::new(Body::from("ok"));
             r.headers_mut().insert("connection", HeaderValue::from_static("x-hop"));
@@ -655,6 +677,10 @@ async fn an_unanswered_exchange_is_not_captured() {
     let (proxy, _stop) = spawn_proxy(proxy::router(up), None).await;
     let req = http::Request::post("/v1/messages").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
     assert_eq!(agent(proxy, false, req).await.status(), StatusCode::BAD_GATEWAY);
+    // A whole body the upstream client never read is not a cut either, over either protocol.
+    for h2_agent in [false, true] {
+        assert_eq!(agent(proxy, h2_agent, messages_request(proxy, h2_agent)).await.status(), StatusCode::BAD_GATEWAY);
+    }
     assert!(store.is_empty());
 }
 
@@ -811,18 +837,25 @@ fn letters(n: usize) -> Vec<u8> {
     (0..n).map(|i| b'a' + u8::try_from(i % 26).expect("below 26")).collect()
 }
 
+/// The upstream protocols a cut is tested against: the proxy prefers HTTP/2 when the provider
+/// offers it, so the first is an HTTP/2 upstream and the second an HTTP/1.1 one.
+const UPSTREAMS: [(&str, &[&[u8]]); 2] =
+    [("h2 upstream", &[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11]), ("http/1.1 upstream", &[reseetz_tls::ALPN_HTTP11])];
+
 #[tokio::test]
 async fn a_cut_request_the_provider_never_answers_is_captured_with_its_prefix() {
     // The agent promises 1000 bytes, sends 200 and stops sending (it still reads, and gets a 502)
     // or hangs up; the provider waits for the rest and never answers.
-    for then in [Agent::StopSending, Agent::HangUp] {
-        unanswered_cut_request(then).await;
+    for (_, alpn) in UPSTREAMS {
+        for then in [Agent::StopSending, Agent::HangUp] {
+            unanswered_cut_request(alpn, then).await;
+        }
     }
 }
 
-async fn unanswered_cut_request(then: Agent) {
+async fn unanswered_cut_request(alpn: &[&[u8]], then: Agent) {
     let (store, capturer) = capturing(&FakeClock::default());
-    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    let h = harness_with(alpn, Some(capturer)).await;
     let prefix = letters(EARLY_PREFIX_LEN);
     let mut req =
         format!("POST /v1/silent HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n")
@@ -854,5 +887,162 @@ async fn a_complete_exchange_is_captured_unchanged() {
         assert_eq!(c.request_body, REQUEST_BODY.as_bytes(), "h2 agent: {h2_agent}");
         assert_eq!(c.response_body, SSE_CHUNKS.concat().as_bytes(), "h2 agent: {h2_agent}");
         assert!(!c.truncated, "a whole exchange was flagged (h2 agent: {h2_agent})");
+    }
+}
+
+// An HTTP/2 agent in front of an HTTP/1.1 upstream (#58): when the agent goes away, the server
+// drops `forward` first, and the upstream client then drops the request body without reading it
+// to the error. The cut must still be captured.
+
+/// How an HTTP/2 agent cuts its request short.
+#[derive(Clone, Copy, Debug)]
+enum H2Cut {
+    /// Closes the TCP connection.
+    HangUp,
+    /// Resets the stream (its body fails, so the client sends `RST_STREAM`).
+    Reset,
+    /// Ends the stream (`END_STREAM`) short of the `content-length` it promised.
+    ShortEnd,
+}
+
+const H2_CUTS: [H2Cut; 3] = [H2Cut::HangUp, H2Cut::Reset, H2Cut::ShortEnd];
+
+type AgentFrame = Result<hyper::body::Frame<Bytes>, std::io::Error>;
+type AgentBody = http_body_util::StreamBody<std::pin::Pin<Box<dyn futures_util::Stream<Item = AgentFrame> + Send>>>;
+type AgentResponse = tokio::task::JoinHandle<hyper::Result<http::Response<hyper::body::Incoming>>>;
+
+/// An h2c agent that has sent a request head promising 1000 bytes, and a prefix of its body.
+struct H2Agent {
+    body: tokio::sync::mpsc::Sender<AgentFrame>,
+    response: AgentResponse,
+    conn: tokio::task::JoinHandle<()>,
+    _send: hyper::client::conn::http2::SendRequest<AgentBody>,
+}
+
+impl H2Agent {
+    async fn sending(proxy: SocketAddr, path: &str, prefix: &[u8]) -> H2Agent {
+        let io = TokioIo::new(TcpStream::connect(proxy).await.expect("connect"));
+        let (mut send, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io).await.expect("h2 handshake");
+        let conn = tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let frames = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|f| (f, rx)) });
+        let req = http::Request::post(format!("http://{proxy}{path}"))
+            .header("x-api-key", API_KEY)
+            .header("content-length", 1000)
+            .body(http_body_util::StreamBody::new(
+                Box::pin(frames) as std::pin::Pin<Box<dyn futures_util::Stream<Item = AgentFrame> + Send>>
+            ))
+            .expect("request");
+        let response = tokio::spawn(send.send_request(req));
+        tx.send(Ok(hyper::body::Frame::data(Bytes::copy_from_slice(prefix)))).await.expect("prefix queued");
+        H2Agent { body: tx, response, conn, _send: send }
+    }
+
+    /// The response head, once the proxy sends it.
+    async fn response(&mut self) -> http::Response<hyper::body::Incoming> {
+        let response = &mut self.response;
+        tokio::time::timeout(Duration::from_secs(30), response).await.expect("head in time").expect("joined").expect("head")
+    }
+
+    fn cut(self, how: H2Cut) {
+        match how {
+            H2Cut::HangUp => self.conn.abort(),
+            H2Cut::Reset => self.body.try_send(Err(std::io::Error::other("agent gave up"))).expect("room for the error"),
+            H2Cut::ShortEnd => drop(self.body),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_h2_agent_cut_before_the_upstream_answers_is_captured_with_its_prefix() {
+    for (up, alpn, how) in UPSTREAMS.into_iter().flat_map(|(up, alpn)| H2_CUTS.map(|how| (up, alpn, how))) {
+        let what = format!("{up}, {how:?}");
+        let (store, capturer) = capturing(&FakeClock::default());
+        let h = harness_with(alpn, Some(capturer)).await;
+        let prefix = letters(EARLY_PREFIX_LEN);
+        let agent = H2Agent::sending(h.proxy, "/v1/silent", &prefix).await;
+        // The provider has the whole prefix, so the proxy passed it: the capture must hold exactly it.
+        h.fake.prefix_read.notified().await;
+        agent.cut(how);
+        let c = only_capture(&store).await;
+        assert!(c.truncated, "{what}: an unanswered cut request was not flagged");
+        assert_eq!((c.method.as_str(), c.path.as_str()), ("POST", "/v1/silent"), "{what}");
+        assert!(c.request_body == prefix, "{what}: not exactly the prefix received: {:?}", String::from_utf8_lossy(&c.request_body));
+        assert_eq!((c.status, c.response_body.as_slice()), (0, &b""[..]), "{what}: no provider said anything");
+    }
+}
+
+#[tokio::test]
+async fn an_h2_agent_cut_after_the_response_starts_keeps_the_prefix_and_what_passed() {
+    // The response has started (the agent has its first event) when the agent cuts the request:
+    // the server drops the response body, and the upstream client the request body (an HTTP/1.1
+    // upstream drops it without reading it to the error).
+    for (up, alpn, how) in UPSTREAMS.into_iter().flat_map(|(up, alpn)| H2_CUTS.map(|how| (up, alpn, how))) {
+        let what = format!("{up}, {how:?}");
+        let (store, capturer) = capturing(&FakeClock::default());
+        let h = harness_with(alpn, Some(capturer)).await;
+        let prefix = letters(EARLY_PREFIX_LEN);
+        let mut agent = H2Agent::sending(h.proxy, "/v1/early-held", &prefix).await;
+        let resp = agent.response().await;
+        assert_eq!(resp.status(), StatusCode::OK, "{what}");
+        let mut resp_body = resp.into_body();
+        let first = tokio::time::timeout(Duration::from_secs(30), resp_body.frame()).await.expect("first event streamed");
+        assert_eq!(first.expect("frame").expect("ok").into_data().expect("data"), SSE_CHUNKS[0].as_bytes(), "{what}");
+        assert!(store.is_empty(), "{what}: stored before the response ended");
+        agent.cut(how);
+        let c = only_capture(&store).await;
+        assert!(c.truncated, "{what}: a request cut after the answer started was not flagged");
+        assert!(c.request_body == prefix, "{what}: not exactly the prefix received: {:?}", String::from_utf8_lossy(&c.request_body));
+        assert_eq!((c.status, c.response_body.as_slice()), (200, SSE_CHUNKS[0].as_bytes()), "{what}");
+        h.fake.release.notify_one();
+    }
+}
+
+#[tokio::test]
+async fn an_http1_agent_cut_after_the_response_starts_keeps_the_prefix_and_the_answer() {
+    // The agent reads the first event, then stops sending or hangs up. The provider sees the
+    // request break before it is released, so the cut reaches the proxy while the response is
+    // still open, and the answer ends after it.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (up, alpn) in UPSTREAMS {
+        for hang_up in [false, true] {
+            let what = format!("{up}, hang up {hang_up}");
+            let (store, capturer) = capturing(&FakeClock::default());
+            let h = harness_with(alpn, Some(capturer)).await;
+            let prefix = letters(EARLY_PREFIX_LEN);
+            let mut req = format!(
+                "POST /v1/early-held HTTP/1.1\r\nhost: localhost\r\nx-api-key: {API_KEY}\r\ncontent-length: 1000\r\nconnection: close\r\n\r\n"
+            )
+            .into_bytes();
+            req.extend_from_slice(&prefix);
+            let mut s = TcpStream::connect(h.proxy).await.expect("connect");
+            s.write_all(&req).await.expect("write");
+            let mut out = Vec::new();
+            let mut buf = [0u8; 4096];
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !String::from_utf8_lossy(&out).contains(SSE_CHUNKS[0]) {
+                    let n = s.read(&mut buf).await.expect("read");
+                    assert_ne!(n, 0, "closed before the first event");
+                    out.extend_from_slice(&buf[..n]);
+                }
+            })
+            .await
+            .expect("first event streamed");
+            assert!(out.starts_with(b"HTTP/1.1 200"), "{what}");
+            assert!(store.is_empty(), "{what}: stored before the response ended");
+            if hang_up {
+                drop(s);
+            } else {
+                s.shutdown().await.expect("half-close");
+            }
+            h.fake.request_done.notified().await;
+            h.fake.release.notify_one();
+            let c = only_capture(&store).await;
+            assert!(c.truncated, "{what}: a request cut after the answer started was not flagged");
+            assert!(c.request_body == prefix, "{what}: not exactly the prefix received: {:?}", String::from_utf8_lossy(&c.request_body));
+            assert_eq!((c.status, c.response_body.as_slice()), (200, SSE_CHUNKS[0].as_bytes()), "{what}");
+        }
     }
 }

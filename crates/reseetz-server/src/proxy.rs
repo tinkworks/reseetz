@@ -13,7 +13,8 @@
 //! upstream was given a [`Capturer`] with [`Upstream::with_capture`], both bodies are copied as
 //! they stream through, and the copy is stored when the response ends. A request the agent cut
 //! short that got no response is stored with the prefix received, once both the upstream request
-//! has failed and the request body has (see [`crate::capture`]); nothing waits or is spawned for it.
+//! has failed (or `forward` was dropped) and the request body has failed or been dropped short of
+//! its end (see [`crate::capture`]); nothing waits or is spawned for it.
 //!
 //! The API key travels in `x-api-key` or `Authorization`. The proxy forwards it and never logs a
 //! header or stores one in a capture; it marks both values sensitive, so `Debug` output redacts
@@ -144,21 +145,30 @@ async fn handle(State(upstream): State<Upstream>, req: Request) -> Response {
 /// Sends `req` to `upstream` and returns its response with a streaming body.
 pub async fn forward(upstream: &Upstream, req: Request) -> Result<Response, ProxyError> {
     let (mut parts, body) = req.into_parts();
+    let target = upstream.target(&parts.uri).map_err(|e| ProxyError::BadRequest(e.to_string()))?;
     let exchange = upstream.inner.capture.as_ref().map(|c| c.begin(&parts.method, &parts.uri));
     let body = match &exchange {
         Some(ex) => Body::new(ex.request_body(body)),
         None => body,
     };
-    parts.uri = upstream.target(&parts.uri).map_err(|e| ProxyError::BadRequest(e.to_string()))?;
+    parts.uri = target;
     // The agent may speak HTTP/2 to the proxy; the upstream version is settled by ALPN.
     parts.version = Version::HTTP_11;
     strip_hop_by_hop(&mut parts.headers);
     parts.headers.remove(header::HOST);
     mark_sensitive(&mut parts.headers);
-    let resp = upstream.inner.client.request(Request::from_parts(parts, body)).await.map_err(|e| {
-        tracing::warn!(error = %e, "upstream request failed");
-        ProxyError::Upstream
-    })?;
+    // Dropped while this waits (the agent went away), `exchange` counts as abandoned, and a request
+    // body the upstream client then drops short of its end as cut (`crate::capture`).
+    let resp = match upstream.inner.client.request(Request::from_parts(parts, body)).await {
+        Ok(resp) => resp,
+        Err(e) => {
+            tracing::warn!(error = %e, "upstream request failed");
+            if let Some(ex) = exchange {
+                ex.upstream_failed();
+            }
+            return Err(ProxyError::Upstream);
+        }
+    };
     let (mut parts, body) = resp.into_parts();
     strip_hop_by_hop(&mut parts.headers);
     let body = match exchange {

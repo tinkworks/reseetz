@@ -43,9 +43,15 @@ skipped for a cut one.
 | Whole request, whole response | Both bodies, the status, `truncated` unset | `a_complete_exchange_is_captured_unchanged` |
 | A body past `MAX_BODY_BYTES` | Its first `MAX_BODY_BYTES` bytes, `truncated` set | `a_response_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit`, `a_request_past_the_capture_limit_is_flagged_and_keeps_exactly_the_limit` |
 | Response cut or short | The response bytes that passed, `truncated` set | `a_response_cut_mid_stream_is_flagged_and_keeps_what_passed`, `a_response_shorter_than_its_content_length_is_flagged` |
-| Request cut, the provider answers before it ends | The request bytes received by the time the response ended, the whole response, `truncated` set | `a_request_cut_mid_body_is_flagged` |
-| Request cut (the agent stops sending or hangs up), no answer | The request bytes received, no response body, status `NO_RESPONSE` (0), `truncated` set | `a_cut_request_the_provider_never_answers_is_captured_with_its_prefix` |
-| Whole request, no answer (upstream unreachable or the request failed) | Nothing: no provider said anything and the agent did nothing a capture could show | `an_unanswered_exchange_is_not_captured` |
+| Request cut, the provider answers before it ends (the cut comes after the response ends, or while it is still streaming) | The request bytes received by the time the response ended or was dropped, the response bytes that passed, `truncated` set | `a_request_cut_mid_body_is_flagged`; after the response starts: `an_http1_agent_cut_after_the_response_starts_keeps_the_prefix_and_the_answer` (HTTP/1.1 agent stops sending or hangs up), `an_h2_agent_cut_after_the_response_starts_keeps_the_prefix_and_what_passed` (HTTP/2 agent hangs up, resets its stream, or ends it short of its `content-length`), each against an HTTP/2 and an HTTP/1.1 upstream |
+| Request cut, no answer: an HTTP/1.1 agent stops sending or hangs up; an HTTP/2 agent hangs up, resets its stream, or ends it short of its `content-length` | The request bytes received, no response body, status `NO_RESPONSE` (0), `truncated` set | `a_cut_request_the_provider_never_answers_is_captured_with_its_prefix` (HTTP/1.1 agent), `an_h2_agent_cut_before_the_upstream_answers_is_captured_with_its_prefix` (HTTP/2 agent), each against an HTTP/2 and an HTTP/1.1 upstream |
+| Whole request, no answer (upstream unreachable or the request failed) | Nothing: no provider said anything and the agent did nothing a capture could show | `an_unanswered_exchange_is_not_captured` (HTTP/1.1 and HTTP/2 agents) |
+
+A request counts as cut when its body fails, or when it is dropped short of its end after the agent
+went away (the server dropped `forward`): an HTTP/1.1 upstream client drops the body without reading
+it to the error, so the failure alone would miss an HTTP/2 agent's cut. A body whose end passed is
+never counted as cut, and neither is one the upstream client dropped after the upstream request
+failed.
 
 Not captured in any case: headers, the query string, request bytes that arrive after the response
 ended (the capture is already stored), and an exchange still waiting: a provider that never answers
@@ -55,7 +61,10 @@ receipt (status `100..=599`, docs/receipt.md), so once a writer exists it refuse
 capture the format cannot encode (#46, #50). The unit tests in `capture.rs` check that whichever side
 finishes first, a cut exchange is stored once
 (`a_cut_request_never_answered_is_stored_once_whichever_side_finishes_first`,
-`an_answer_before_the_request_ends_keeps_its_prefix_and_a_later_cut_stores_nothing_more`).
+`a_request_dropped_short_after_the_agent_went_away_is_stored_once_as_cut`,
+`an_answer_before_the_request_ends_keeps_its_prefix_and_a_later_cut_stores_nothing_more`,
+`a_request_dropped_short_after_the_response_started_keeps_its_prefix_with_the_answer`), and that a
+body whose end passed is not cut by its drop (`a_request_whose_end_passed_is_never_cut_by_its_drop`).
 
 ## Assets and trust
 
@@ -274,8 +283,9 @@ the key crosses a network only under TLS: see the first item below. A cut exchan
   `a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout`). It is also not counted, so it
   leaves no gap a reader can see; #50 is asked to count it. A body cut mid-stream is captured with
   `truncated` set (`a_response_cut_mid_stream_is_flagged_and_keeps_what_passed`, #55), and so is a
-  cut request that got no answer, with status `NO_RESPONSE`
-  (`a_cut_request_the_provider_never_answers_is_captured_with_its_prefix`, #58).
+  cut request that got no answer, with status `NO_RESPONSE`, from an HTTP/1.1 or an HTTP/2 agent
+  (`a_cut_request_the_provider_never_answers_is_captured_with_its_prefix`,
+  `an_h2_agent_cut_before_the_upstream_answers_is_captured_with_its_prefix`, #58).
 - Injected bytes: TLS record authentication, and under MPC-TLS the notary's share of the keys.
 - TLS 1.2: TLSNotary proves only TLS 1.2 sessions today, and api.anthropic.com accepts both 1.2 and
   1.3 (probe in #41). Forcing 1.2 for a proven session is a downgrade, recorded as a cost; #42 tracks
