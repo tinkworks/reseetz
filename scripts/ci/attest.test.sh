@@ -93,6 +93,23 @@ verify >/dev/null 2>&1 || rc=$?
 [[ "$rc" == 1 ]] || fail "verify without an allowlist: want 1, got $rc"
 grep -q 'base has no ci/attest-signers.txt' "$tmp/summary" || fail "no allowlist message"
 
+# A release/* PR with more changed paths than a pipe buffer: ineligible returns before reading
+# the diff, and fetch must not fail with SIGPIPE (141) from the closed pipe under pipefail (#90).
+(
+  scratch_git_env
+  git checkout -q --detach "$HEAD_SHA"
+  mkdir -p changes
+  for i in $(seq 1 1200); do echo x >"changes/a-changed-file-with-a-long-name-$i.rs"; done
+  git add changes && git commit -q -m many
+) || fail "scratch many-files commit"
+many_base="$(git rev-parse HEAD~1)" many_head="$(git rev-parse HEAD)"
+if ! out="$(HEAD_REF=release/v1.2.3 BASE_SHA="$many_base" HEAD_SHA="$many_head" fetch 2>/dev/null)"; then
+  fail "fetch failed for a release PR with many changed files (SIGPIPE?)"
+fi
+grep -qx 'verify=false' <<<"$out" || fail "release PR fetch: $out"
+grep -q 'Not eligible: a release PR runs full CI' "$tmp/summary" || fail "no release-PR summary"
+git checkout -q --detach "$HEAD_SHA"
+
 if ((failures > 0)); then
   echo "attest.test: $failures failure(s)" >&2
   exit 1
