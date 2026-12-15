@@ -1178,11 +1178,25 @@ impl Stalled {
     }
 
     /// Returns once the proxy is waiting on this upstream: in its TLS handshake for a silent-TLS
-    /// one. A black hole gives no sign, and the agent's request may still be reaching the proxy;
-    /// the caller then learns from the proxy's log that `forward` ran.
-    async fn proxy_waiting(&self, how: Stall) {
-        if let Stall::SilentTls = how {
-            self.accepted.notified().await;
+    /// one. A black hole gives no sign, so for one this waits until `log` shows an exchange begun
+    /// after `before` (see [`begun`]): `forward` then waits in the upstream client's connect.
+    ///
+    /// Before this, the agent must not leave. An HTTP/1 agent that half-closes or hangs up right
+    /// after its whole request can have its request, body and EOF read in one go; the server then
+    /// ends the connection ("connection closed before message completed") before it ever polls
+    /// the handler, so no exchange begins, and none ends (#66).
+    async fn proxy_waiting(&self, how: Stall, log: &Mutex<Vec<u8>>, before: usize) {
+        match how {
+            Stall::SilentTls => self.accepted.notified().await,
+            Stall::BlackHole => reseetz_core::wait::until(
+                &reseetz_core::clock::System,
+                &reseetz_client::TokioSleeper,
+                "the exchange to begin",
+                reseetz_core::wait::Budget::TEST,
+                || (begun(log) > before).then_some(()),
+            )
+            .await
+            .expect("the proxy began the exchange"),
         }
     }
 
@@ -1195,6 +1209,11 @@ impl Stalled {
             .with_capture(capturer);
         spawn_proxy(proxy::router(up), None).await
     }
+}
+
+/// The log lines that say an exchange began: `forward` ran and holds it.
+fn begun(log: &Mutex<Vec<u8>>) -> usize {
+    String::from_utf8_lossy(&log.lock().expect("lock")).matches("exchange begun").count()
 }
 
 /// The log lines that say an exchange ended unanswered: the agent went away (`forward` dropped)
@@ -1246,10 +1265,10 @@ async fn an_http1_agent_that_leaves_before_the_upstream_reads_its_body_is_not_ca
                 )
                 .into_bytes();
                 req.extend_from_slice(&letters(sent));
-                let before = unanswered(&log);
+                let (before, begun_before) = (unanswered(&log), begun(&log));
                 let mut s = TcpStream::connect(proxy).await.expect("connect");
                 s.write_all(&req).await.expect("write");
-                stalled.proxy_waiting(how).await;
+                stalled.proxy_waiting(how, &log, begun_before).await;
                 if hang_up {
                     drop(s);
                 } else {
@@ -1276,9 +1295,9 @@ async fn an_h2_agent_cut_before_the_upstream_reads_its_body_is_not_captured() {
         let (store, capturer) = capturing(&FakeClock::default());
         let stalled = Stalled::new(Stall::SilentTls).await;
         let (proxy, _stop) = stalled.proxy(capturer).await;
-        let before = unanswered(&log);
+        let (before, begun_before) = (unanswered(&log), begun(&log));
         let agent = H2Agent::sending(proxy, "/v1/messages", &letters(EARLY_PREFIX_LEN)).await;
-        stalled.proxy_waiting(Stall::SilentTls).await;
+        stalled.proxy_waiting(Stall::SilentTls, &log, begun_before).await;
         agent.cut(how);
         settled(&log, before).await;
         assert!(store.is_empty(), "{what}: stored a request the upstream never read: {:?}", store.take().captures);
