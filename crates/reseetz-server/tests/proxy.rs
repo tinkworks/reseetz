@@ -371,13 +371,23 @@ async fn a_silent_upstream_is_a_bad_gateway_within_the_handshake_timeout() {
     assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
 }
 
-/// Collects log lines so a test can read them.
-#[derive(Clone, Default)]
-struct LogBuf(Arc<Mutex<Vec<u8>>>);
+thread_local! {
+    /// Where the log lines emitted on this thread go; `None` outside a test that reads them.
+    static SINK: std::cell::RefCell<Option<Arc<Mutex<Vec<u8>>>>> = const { std::cell::RefCell::new(None) };
+}
 
-impl std::io::Write for LogBuf {
+/// Routes each log line to the buffer of the test running on the emitting thread. `#[tokio::test]`
+/// runs the whole exchange on its test thread, so a line lands in that test's buffer and no other's.
+#[derive(Clone, Copy)]
+struct LogRouter;
+
+impl std::io::Write for LogRouter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("lock").extend_from_slice(buf);
+        SINK.with(|s| {
+            if let Some(sink) = &*s.borrow() {
+                sink.lock().expect("lock").extend_from_slice(buf);
+            }
+        });
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -385,11 +395,27 @@ impl std::io::Write for LogBuf {
     }
 }
 
-impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogBuf {
-    type Writer = LogBuf;
-    fn make_writer(&'a self) -> LogBuf {
-        self.clone()
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for LogRouter {
+    type Writer = LogRouter;
+    fn make_writer(&'a self) -> LogRouter {
+        *self
     }
+}
+
+/// Starts collecting this thread's log lines, and returns the buffer they go to.
+///
+/// The subscriber is installed once, globally, not per test with `set_default`: a thread-local
+/// subscriber races with the callsite interest cache when other tests in this binary hit the same
+/// callsites at the same time, and the line was then dropped (#44).
+fn collect_logs() -> Arc<Mutex<Vec<u8>>> {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let subscriber = tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(LogRouter).finish();
+        tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber in this test binary");
+    });
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    SINK.with(|s| *s.borrow_mut() = Some(sink.clone()));
+    sink
 }
 
 fn capturing(clock: &FakeClock) -> (CaptureStore, Capturer) {
@@ -399,10 +425,7 @@ fn capturing(clock: &FakeClock) -> (CaptureStore, Capturer) {
 
 #[tokio::test]
 async fn a_capture_holds_the_exchange_and_never_the_key() {
-    let log = LogBuf::default();
-    let _logs = tracing::subscriber::set_default(
-        tracing_subscriber::fmt().with_max_level(tracing::Level::TRACE).with_ansi(false).with_writer(log.clone()).finish(),
-    );
+    let log = collect_logs();
     let (store, capturer) = capturing(&FakeClock::default());
     let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
     // Every way a credential travels: the two key headers, a proxy credential, a cookie, a query.
@@ -420,7 +443,7 @@ async fn a_capture_holds_the_exchange_and_never_the_key() {
     let got = resp.into_body().collect().await.expect("body").to_bytes();
     assert_eq!(got, SSE_CHUNKS.concat().as_bytes());
 
-    let captures = store.snapshot();
+    let captures = store.take().captures;
     assert_eq!(captures.len(), 1);
     let c = &captures[0];
     assert_eq!((c.method.as_str(), c.path.as_str(), c.status), ("POST", "/v1/messages", 200));
@@ -431,7 +454,7 @@ async fn a_capture_holds_the_exchange_and_never_the_key() {
     // No field, however it is rendered, and no log line carries the key.
     let fields = [c.method.as_bytes(), c.path.as_bytes(), &c.request_body, &c.response_body, format!("{c:?}").as_bytes()].concat();
     assert!(!String::from_utf8_lossy(&fields).contains(API_KEY));
-    let logs = String::from_utf8(log.0.lock().expect("lock").clone()).expect("utf8 log");
+    let logs = String::from_utf8(log.lock().expect("lock").clone()).expect("utf8 log");
     assert!(logs.contains("exchange captured"), "the capture logged nothing, so this proves little: {logs}");
     assert!(!logs.contains(API_KEY), "{logs}");
     // The provider still received the key: capture changed nothing in flight.
@@ -452,7 +475,7 @@ async fn capture_timing_comes_from_the_injected_clock() {
     clock.advance(Duration::from_millis(2500));
     h.fake.release.notify_one();
     body.collect().await.expect("rest");
-    let c = store.snapshot().remove(0);
+    let c = store.take().captures.remove(0);
     assert_eq!(c.started, Duration::from_secs(1_700_000_000));
     assert_eq!(c.elapsed, Duration::from_millis(2500));
 }
@@ -463,7 +486,7 @@ async fn an_error_response_is_captured_with_its_status() {
     let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
     let req = http::Request::post("/v1/rate-limited").header("host", "localhost").body(Full::new(Bytes::new())).expect("request");
     agent(h.proxy, false, req).await.into_body().collect().await.expect("body");
-    let c = store.snapshot().remove(0);
+    let c = store.take().captures.remove(0);
     assert_eq!((c.status, c.path.as_str()), (429, "/v1/rate-limited"));
     assert_eq!(c.request_body, b"");
     assert!(c.response_body.starts_with(br#"{"type":"error""#));
