@@ -462,6 +462,25 @@ async fn a_capture_holds_the_exchange_and_never_the_key() {
 }
 
 #[tokio::test]
+async fn a_refused_exchange_is_not_logged_as_captured() {
+    let log = collect_logs();
+    let store =
+        CaptureStore::with_limits(reseetz_server::capture::Limits { max_captures: 0, max_bytes: reseetz_server::capture::MIN_MAX_BYTES })
+            .expect("limits");
+    let capturer = Capturer::new(store.clone(), Arc::new(FakeClock::default()));
+    let h = harness_with(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11], Some(capturer)).await;
+    h.fake.release.notify_one();
+    let resp = agent(h.proxy, false, messages_request(h.proxy, false)).await;
+    let got = resp.into_body().collect().await.expect("body").to_bytes();
+    assert_eq!(got, SSE_CHUNKS.concat().as_bytes(), "a refusal never touches the exchange");
+    let t = store.take();
+    assert_eq!((t.captures.len(), t.refused_after), (0, 1));
+    let logs = String::from_utf8(log.lock().expect("lock").clone()).expect("utf8 log");
+    assert!(logs.contains("exchange not captured"), "{logs}");
+    assert!(!logs.contains("exchange captured"), "{logs}");
+}
+
+#[tokio::test]
 async fn capture_timing_comes_from_the_injected_clock() {
     let clock = FakeClock::at_unix(1_700_000_000);
     let (store, capturer) = capturing(&clock);
