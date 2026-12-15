@@ -70,17 +70,15 @@ deny.toml                       rust deny
 scripts/release/*               rust release
 scripts/leak-check.sh           rust release
 scripts/ci/changes.sh           rust release
-scripts/ci/recover.sh           rust release
-scripts/ci/target-cap.sh        rust
+scripts/ci/ci-setup.sh          rust
+scripts/ci/pinned-binary.sh     rust
 scripts/ci/tools.sh             rust
 scripts/ci/flaky.sh             rust
 scripts/cross-clippy.sh         rust
 scripts/stub-cc.sh              rust
-scripts/ci/workspace-cache.sh   rust
 # What a VM of the pool installs before a Rust job.
 scripts/ci/vm-tools.sh          rust
 scripts/cloud-env-setup.sh      rust
-scripts/low-disk.sh             rust
 scripts/ci/actionlint.sh        rust
 scripts/ci/stale-base.py        rust
 

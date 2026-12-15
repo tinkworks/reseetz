@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The gates to pass before a push, in one command: format, clippy, dependency policy, tests. On a
-# small VM it switches on low-disk mode first (scripts/low-disk.sh: no incremental output or
+# small VM it switches on low-disk mode first (scripts/ci/ci-setup.sh host: no incremental output or
 # debuginfo, build jobs capped by RAM), prunes what a build can do without, and checks free disk
 # before each build, so a full disk fails with "N GB free, need M" instead of ENOSPC mid-link.
 #
@@ -16,15 +16,15 @@ case ${1:-} in
 *) sed -n '7p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac
 
-lowdisk=$(scripts/low-disk.sh env)
+lowdisk=$(scripts/ci/ci-setup.sh host --prefix RESEETZ_ env)
 eval "$lowdisk"
-scripts/low-disk.sh status
-if [[ $RESEETZ_LOW_DISK == 1 ]]; then scripts/low-disk.sh prune; fi
+scripts/ci/ci-setup.sh host --prefix RESEETZ_ status
+if [[ $RESEETZ_LOW_DISK == 1 ]]; then scripts/ci/ci-setup.sh host --prefix RESEETZ_ prune; fi
 
 echo "== fmt"
 cargo fmt --all --check
 echo "== clippy"
-scripts/low-disk.sh preflight
+scripts/ci/ci-setup.sh host --prefix RESEETZ_ preflight
 cargo clippy --all-targets -- -D warnings
 echo "== deny"
 if command -v cargo-deny >/dev/null; then
@@ -34,7 +34,7 @@ else
 fi
 if $test; then
     echo "== test"
-    scripts/low-disk.sh preflight
+    scripts/ci/ci-setup.sh host --prefix RESEETZ_ preflight
     if command -v cargo-nextest >/dev/null; then cargo nextest run; else cargo test; fi
 fi
 echo "check: ok"

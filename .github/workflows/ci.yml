@@ -56,7 +56,7 @@ jobs:
       - id: setup
         if: runner.environment == 'github-hosted'
         continue-on-error: true
-        uses: tinkworks/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c # 0.2.0
+        uses: tinkworks/ci-setup@8ce5b2eabbefc963f45377bf8befe4baad3a087a # v0.3.8
         with:
           sha: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
@@ -138,7 +138,7 @@ jobs:
       - id: setup
         if: runner.environment == 'github-hosted'
         continue-on-error: true
-        uses: tinkworks/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c # 0.2.0
+        uses: tinkworks/ci-setup@8ce5b2eabbefc963f45377bf8befe4baad3a087a # v0.3.8
         with:
           sha: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
@@ -161,7 +161,7 @@ jobs:
       - if: steps.changes.outputs.rust == 'true' && steps.setup.outcome == 'failure'
         uses: ./.github/actions/toolchain
       # The workspace crates, which the dependencies' entry leaves out: main's last entry, its sources dated so
-      # cargo rebuilds only what this commit changed (scripts/ci/workspace-cache.sh, docs/ci.md).
+      # cargo rebuilds only what this commit changed (scripts/ci/ci-setup.sh workspace-cache, docs/ci.md).
       - id: workspace
         if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -170,22 +170,22 @@ jobs:
           key: workspace-lint-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: workspace-lint-${{ runner.os }}-${{ runner.arch }}-
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        run: scripts/ci/workspace-cache.sh unpack "$HOME/.cache/reseetz-workspace"
-      # recover.sh: a broken-cache failure gets its narrow fix and one retry, not a cold rebuild
+        run: scripts/ci/ci-setup.sh workspace-cache unpack "$HOME/.cache/reseetz-workspace"
+      # ci-setup recover: a broken-cache failure gets its narrow fix and one retry, not a cold rebuild
       # (docs/ci.md, "A broken target dir"); any other failure fails as it is.
       - if: steps.changes.outputs.rust == 'true'
-        run: scripts/ci/recover.sh cargo clippy --locked --all-targets --profile ci -- -D warnings
+        run: scripts/ci/ci-setup.sh recover -- cargo clippy --locked --all-targets --profile ci -- -D warnings
       # Optional features (OpenTelemetry, database backends) compile and lint too.
       - if: steps.changes.outputs.rust == 'true'
-        run: scripts/ci/recover.sh cargo clippy --locked --all-targets --all-features --profile ci -- -D warnings
+        run: scripts/ci/ci-setup.sh recover -- cargo clippy --locked --all-targets --all-features --profile ci -- -D warnings
       # Doctests are off, so this is what compiles the docs: broken intra-doc links fail here.
       - if: steps.changes.outputs.rust == 'true'
-        run: scripts/ci/recover.sh cargo doc --locked --workspace --no-deps --all-features --profile ci
+        run: scripts/ci/ci-setup.sh recover -- cargo doc --locked --workspace --no-deps --all-features --profile ci
         env:
           RUSTDOCFLAGS: -D warnings
       # Saved from main's pushes only, after the build passed (docs/ci.md "Caches").
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
-        run: scripts/ci/workspace-cache.sh pack "$HOME/.cache/reseetz-workspace"
+        run: scripts/ci/ci-setup.sh workspace-cache pack "$HOME/.cache/reseetz-workspace"
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -220,7 +220,7 @@ jobs:
       - id: setup
         if: runner.environment == 'github-hosted'
         continue-on-error: true
-        uses: tinkworks/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c # 0.2.0
+        uses: tinkworks/ci-setup@8ce5b2eabbefc963f45377bf8befe4baad3a087a # v0.3.8
         with:
           sha: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
@@ -244,7 +244,7 @@ jobs:
         run: scripts/ci/vm-tools.sh
       - if: steps.changes.outputs.rust == 'true' && steps.setup.outcome == 'failure'
         uses: ./.github/actions/toolchain
-      # The workspace crates for both targets, as in `lint` (scripts/ci/workspace-cache.sh, docs/ci.md).
+      # The workspace crates for both targets, as in `lint` (scripts/ci/ci-setup.sh workspace-cache, docs/ci.md).
       - id: workspace
         if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -253,7 +253,7 @@ jobs:
           key: workspace-cross-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: workspace-cross-${{ runner.os }}-${{ runner.arch }}-
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        run: scripts/ci/workspace-cache.sh unpack "$HOME/.cache/reseetz-workspace"
+        run: scripts/ci/ci-setup.sh workspace-cache unpack "$HOME/.cache/reseetz-workspace"
       # macOS- and Windows-only code (`cfg(unix)`/`cfg(not(unix))` arms, `target_os` gates) is
       # type-checked and linted here, on Linux: clippy stops before codegen, so no SDK or linker.
       - if: steps.changes.outputs.rust == 'true'
@@ -267,7 +267,7 @@ jobs:
         run: scripts/verify.sh --require loom
       # Saved from main's pushes only, after the build passed (docs/ci.md "Caches").
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
-        run: scripts/ci/workspace-cache.sh pack "$HOME/.cache/reseetz-workspace"
+        run: scripts/ci/ci-setup.sh workspace-cache pack "$HOME/.cache/reseetz-workspace"
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -414,7 +414,7 @@ jobs:
       - id: setup
         if: runner.environment == 'github-hosted'
         continue-on-error: true
-        uses: tinkworks/ci-setup@1c8b2a2177016a0659cbd1f4195477ceb609ba4c # 0.2.0
+        uses: tinkworks/ci-setup@8ce5b2eabbefc963f45377bf8befe4baad3a087a # v0.3.8
         with:
           sha: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
@@ -437,7 +437,7 @@ jobs:
       - if: steps.changes.outputs.rust == 'true' && steps.setup.outcome == 'failure'
         uses: ./.github/actions/toolchain
       # The workspace crates, which the dependencies' entry leaves out: main's last entry, its sources dated so
-      # cargo rebuilds only what this commit changed (scripts/ci/workspace-cache.sh, docs/ci.md).
+      # cargo rebuilds only what this commit changed (scripts/ci/ci-setup.sh workspace-cache, docs/ci.md).
       - id: workspace
         if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -446,7 +446,7 @@ jobs:
           key: workspace-test-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: workspace-test-${{ runner.os }}-${{ runner.arch }}-
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
-        run: scripts/ci/workspace-cache.sh unpack "$HOME/.cache/reseetz-workspace"
+        run: scripts/ci/ci-setup.sh workspace-cache unpack "$HOME/.cache/reseetz-workspace"
       - id: tools
         if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted'
         shell: bash
@@ -470,14 +470,14 @@ jobs:
           if [[ "$RELEASE" == false ]]; then
             filter=(-E 'not (binary(e2e) & test(/^(changelog_|first_publish_|publish_|release_|set_version_)/))')
           fi
-          scripts/leak-check.sh scripts/ci/recover.sh cargo nextest run --locked --cargo-profile ci --profile ci "${filter[@]}"
+          scripts/leak-check.sh scripts/ci/ci-setup.sh recover -- cargo nextest run --locked --cargo-profile ci --profile ci "${filter[@]}"
         env:
           PBT_SEED: "20261212"
           PBT_FAILURE_DIR: none
           RELEASE: ${{ steps.changes.outputs.release }}
       # Saved from main's pushes only, after the build passed (docs/ci.md "Caches").
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
-        run: scripts/ci/workspace-cache.sh pack "$HOME/.cache/reseetz-workspace"
+        run: scripts/ci/ci-setup.sh workspace-cache pack "$HOME/.cache/reseetz-workspace"
       - if: steps.changes.outputs.rust == 'true' && runner.environment == 'github-hosted' && github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -663,7 +663,7 @@ jobs:
 
   # After a main push saved its workspace entries (lint, cross, test): the copies they supersede go now,
   # not at the daily Audit, so one entry per job and push doesn't fill the 10 GB cache in a busy
-  # day (scripts/ci/cache-prune.sh, docs/ci.md "Caches"). Not in `ci`'s needs: a failed prune
+  # day (scripts/ci/ci-setup.sh prune --caches --delete, docs/ci.md "Caches"). Not in `ci`'s needs: a failed prune
   # doesn't judge the merge; the Audit sweep and budget check still run daily.
   cache-prune:
     if: always() && github.event_name == 'push' && (needs.lint.result == 'success' || needs.cross.result == 'success' || needs.test.result == 'success')
@@ -677,11 +677,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/ci
-      - run: scripts/ci/cache-prune.sh
+          sparse-checkout: |
+            ci
+            scripts/ci
+      # Drops superseded copies; the 8 GiB budget check is Audit's. Over GitHub's own 10 GB eviction line it fails.
+      - run: scripts/ci/ci-setup.sh prune --caches --delete --budget 10737418240
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
 
   # The one check to require: red if any job above failed or was cancelled, green if the rest
   # passed or were skipped. On main it also lists the merges this run covers; on a pull request,

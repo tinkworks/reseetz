@@ -26,7 +26,7 @@ runs:
         key: ${{ inputs.toolchain-key }}
     - if: inputs.deps-key != '' && inputs.deps != 'hit'
       shell: bash
-      run: scripts/ci/workspace-cache.sh trim
+      run: scripts/ci/ci-setup.sh workspace-cache trim
     - if: inputs.deps-key != '' && inputs.deps != 'hit'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
