@@ -16,9 +16,9 @@ eaee1fdd2005c84301be1af870b39753cb2e991196d64c12c395c0616989ce2d  release-plan-a
 42f52f10ef5cea33f67f2e6228ae37bce487c1eb624527e78d6c0d6701677475  repo-rules-x86_64-unknown-linux-musl-v0.2.0.tar.gz
 4684adf75d36a98a2f575eb9b340419bf3bb218525ab0ea78dda5dfbc03ac21d  repo-rules-aarch64-unknown-linux-musl-v0.2.0.tar.gz
 509ec6bc9a7fffb67f7fad8dfb7965f4f378cd33ac124999cf5755c87bfa57e9  repo-rules-aarch64-apple-darwin-v0.2.0.tar.gz
-daac0c6d68a4926f28cea43aaf1a6c3250f43538998b4d9016b2a6d678afc5ab  ci-setup-x86_64-unknown-linux-musl-v0.3.9.tar.gz
-fa9de1fdec659e6665991adbbb8d75f9dcee2bf969f7c053724a55060b7b9225  ci-setup-aarch64-unknown-linux-musl-v0.3.9.tar.gz
-d3b2ca5a6bb4f261983a006d3fd3d432f9b61ed42c0fae0f3986c4322cb77458  ci-setup-aarch64-apple-darwin-v0.3.9.tar.gz
+2392040203d83de243d02a21a975bb5450128101e095e8c851b0f7c0d04cb561  ci-setup-x86_64-unknown-linux-musl-v0.3.10.tar.gz
+abd00885899718526a05c65c65335adb48dbceb31afce0c5eca57efb408f04e9  ci-setup-aarch64-unknown-linux-musl-v0.3.10.tar.gz
+b41d8123b24b48a1445c08ced0fc1793eb99baec9d4ccc78c48b58312fe3c37d  ci-setup-aarch64-apple-darwin-v0.3.10.tar.gz
 015bd6df4d63a185173693a54735a956e0881c05ee582c73b54a185570d916ff  ci-verdict-x86_64-unknown-linux-musl-v0.4.3.tar.gz
 0dea2f773093b30637de8ac41899227105ac4039e532fef868df13e7dbc65799  ci-verdict-aarch64-unknown-linux-musl-v0.4.3.tar.gz
 b55d22de124a5a5fb0118a02c7e9255d0f6f155c2d20f15e88f31e1224e4a63f  ci-verdict-aarch64-apple-darwin-v0.4.3.tar.gz

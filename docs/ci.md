@@ -286,7 +286,7 @@ restored by ci-setup or `actions/cache/restore` and saved by an explicit `action
   `.cargo/` or toolchain file skips the entry (a full workspace build, as before). The gain
   depends on the PR: an edit in `apps/reseetz` rebuilds one crate, one in `reseetz-core` all of them.
   One entry per main push and job. After such a push, `ci.yml`'s
-  `cache-prune` job deletes the entries they supersede (`scripts/ci/ci-setup.sh prune --caches --delete`, which groups
+  `cache-prune` job deletes the entries they supersede (`scripts/ci/ci-setup.sh prune --caches --delete --no-budget`, which groups
   keys without the SHA as the daily `Audit` sweep does and keeps the newest), so they don't wait a
   day and push the dependency entries out.
 
