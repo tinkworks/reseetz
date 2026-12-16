@@ -1,0 +1,1 @@
+{"system":[{"type":"text","text":"be brief"}],"messages":[{"role":"user","content":[{"type":"text","text":"run it"},{"type":"tool_use","id":"t1","name":"lookup","input":{"q":1}}]},{"role":"assistant","content":[{"type":"tool_result","tool_use_id":"t1","content":"42"}]}]}

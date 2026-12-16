@@ -6,7 +6,7 @@
 
 mod api;
 pub mod capture;
-pub(crate) mod cut;
+pub mod cut;
 pub mod embed;
 mod error;
 mod health;
