@@ -1,0 +1,1 @@
+{"content":[{"type":"text","text":"a"},{"type":"tool_use","id":"t1","name":"lookup","input":{"q":1}}]}

@@ -17,6 +17,7 @@ members = ["."]
 libfuzzer-sys = "0.4"
 reseetz-core = { path = "../crates/reseetz-core" }
 reseetz-receipt = { path = "../crates/reseetz-receipt" }
+reseetz-server = { path = "../crates/reseetz-server" }
 reseetz-tokens = { path = "../crates/reseetz-tokens" }
 
 
@@ -44,6 +45,20 @@ bench = false
 [[bin]]
 name = "receipt_verify"
 path = "fuzz_targets/receipt_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proxy_cut_request"
+path = "fuzz_targets/proxy_cut_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "proxy_cut_response"
+path = "fuzz_targets/proxy_cut_response.rs"
 test = false
 doc = false
 bench = false

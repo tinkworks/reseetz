@@ -8,9 +8,11 @@
 //! of the bodies recomputes the same parts by parsing and cutting. (A second-language
 //! reimplementation of this serialization is future work, noted as such in docs/receipt.md.)
 //!
-//! [`cut`] returns `None` for every capture it cannot compute exactly — truncated, unparsable,
-//! or any shape below it does not state — and the signer falls back to a v2 split-0 receipt
-//! of the whole bodies. It never guesses.
+//! [`cut_bodies`] (and the crate-internal `cut(capture)` helper) returns `None` for every
+//! exchange it cannot compute exactly — truncated, unparsable, or any shape below it does not
+//! state — and the signer falls back to a v2 split-0 receipt of the whole bodies. It never
+//! guesses. The body-level entry point is public so tests and fuzz targets can exercise the
+//! request and response parsers directly; callers get `(kind, content)` pairs in capture order.
 
 use crate::capture::Capture;
 use reseetz_receipt::{
@@ -19,13 +21,20 @@ use reseetz_receipt::{
 use serde_json::Value;
 
 /// The parts of `capture` as `(kind, content)` pairs in capture order, or `None` when the
-/// exchange does not cut exactly (see the module docs). Request parts come first (system
-/// prompt kind 3, then messages), response blocks (kind 7) last.
+/// exchange does not cut exactly (see the module docs).
 pub(crate) fn cut(capture: &Capture) -> Option<Vec<(u64, Vec<u8>)>> {
-    if capture.truncated {
+    cut_bodies(&capture.request_body, &capture.response_body, capture.truncated)
+}
+
+/// Cuts a request body and a response body into `(kind, content)` pairs, or `None` when
+/// `truncated` or the exchange does not cut exactly (see the module docs). Request parts come
+/// first (system prompt kind 3, then messages), response blocks (kind 7) last. Exposed for
+/// fuzzing and callers that have the two bodies without a [`crate::capture::Capture`].
+pub fn cut_bodies(request_body: &[u8], response_body: &[u8], truncated: bool) -> Option<Vec<(u64, Vec<u8>)>> {
+    if truncated {
         return None;
     }
-    let request: Value = serde_json::from_slice(&capture.request_body).ok()?;
+    let request: Value = serde_json::from_slice(request_body).ok()?;
     let request = request.as_object()?;
     let messages = request.get("messages")?.as_array()?;
 
@@ -50,7 +59,7 @@ pub(crate) fn cut(capture: &Capture) -> Option<Vec<(u64, Vec<u8>)>> {
         }
     }
 
-    for content in response_parts(&capture.response_body)? {
+    for content in response_parts(response_body)? {
         parts.push((PART_KIND_RESPONSE_BLOCK, content));
     }
 
@@ -111,7 +120,7 @@ fn sse_parts(body: &[u8]) -> Option<Vec<Vec<u8>>> {
         }
         // Other SSE fields (id, retry, ...) carry nothing for the cut and are ignored.
     }
-    if blocks.iter().any(|b| !b.stopped) {
+    if blocks.is_empty() || blocks.iter().any(|b| !b.stopped) {
         return None;
     }
     let mut parts = Vec::with_capacity(blocks.len());
@@ -360,5 +369,43 @@ mod tests {
              event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
         );
         assert_eq!(cut(&bad_input), None);
+    }
+
+    #[test]
+    fn an_sse_body_with_no_content_block_falls_back_to_whole_bodies() {
+        let request = r#"{"messages":[{"role":"user","content":"hi"}]}"#;
+        // A stream that never starts a content block carries no response part; cutting it would
+        // leave the response uncommitted in the receipt, so it falls back to whole bodies.
+        for body in ["", "5\r\nhello\r\n0\r\n\r\n", "event: ping\ndata: {\"type\":\"ping\"}\n\n"] {
+            assert_eq!(cut(&capture(request, body)), None, "body {body:?} must not cut");
+        }
+    }
+
+    #[test]
+    fn the_public_body_entry_matches_cut_and_rejects_truncated_and_chunked_framing() {
+        use reseetz_receipt::{Body, ChainFields, Part, SPLIT_MESSAGES};
+        let c =
+            capture(r#"{"system":"be brief","messages":[{"role":"user","content":"hi"}]}"#, r#"{"content":[{"type":"text","text":"ok"}]}"#);
+        let parts = cut(&c).expect("cuts");
+        assert_eq!(cut_bodies(&c.request_body, &c.response_body, false), Some(parts.clone()));
+        assert_eq!(cut_bodies(&c.request_body, &c.response_body, true), None, "a truncated capture never cuts");
+        // A chunked HTTP body is framing, not JSON or SSE: it falls back rather than guessing.
+        assert_eq!(cut_bodies(b"5\r\nhello\r\n0\r\n\r\n", &c.response_body, false), None);
+        assert_eq!(cut_bodies(&c.request_body, b"5\r\nhello\r\n0\r\n\r\n", false), None);
+        // What the fuzz targets assert for every cut: its kinds are a valid split-1 body.
+        let body = Body {
+            capture: reseetz_receipt::Capture {
+                method: "POST".into(),
+                path: "/v1/messages".into(),
+                status: 200,
+                started_ns: 0,
+                elapsed_ns: 0,
+                flags: 0,
+            },
+            split: SPLIT_MESSAGES,
+            parts: parts.iter().map(|(kind, _)| Part { kind: *kind, commitment: [0u8; 32] }).collect(),
+            chain: Some(ChainFields { seq: 0, prev: [0u8; 32], refused: 0 }),
+        };
+        assert_eq!(body.validate(), Ok(()));
     }
 }

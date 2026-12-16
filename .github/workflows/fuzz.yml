@@ -21,6 +21,8 @@ on:
       - crates/reseetz-core/src/paginator.rs
       - crates/reseetz-receipt/Cargo.toml
       - crates/reseetz-receipt/src/**
+      - crates/reseetz-server/Cargo.toml
+      - crates/reseetz-server/src/cut.rs
 
 concurrency:
   group: fuzz-${{ github.ref }}
@@ -48,6 +50,8 @@ jobs:
           - cursor_decode
           - receipt_parse
           - receipt_verify
+          - proxy_cut_request
+          - proxy_cut_response
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
