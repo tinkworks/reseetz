@@ -11,7 +11,7 @@ either don't finish or need a proof project nobody maintains.
 | --- | --- | --- | --- | --- |
 | Unit, property and model tests (tear) | every parser, codec and state machine | `props`/`model` modules ([development.md](development.md#property-and-model-tests)) | every Rust change, fixed seed | 50,000 cases, random seed |
 | Fuzzing (`cargo fuzz`) | parsers of network input | `fuzz/` ([fuzzing.md](fuzzing.md)) | 30 s per target, when a fuzzed parser changes | 10 min per target <!-- strip:fuzz --> |
-| TLA+ (TLC) | a design with several actors and crash exits, before its code | [`JobLease.tla`](verification/JobLease.tla): reseetz-jobs' claim, rescue and finish | safety config, when a spec changes | every config, liveness included |
+| TLA+ (TLC) | a design with several actors and crash exits, before its code | [`JobLease.tla`](verification/JobLease.tla): reseetz-jobs' claim, rescue and finish; [`ReceiptProtocol.tla`](verification/ReceiptProtocol.tla): receipts, disclosure and the chain | safety config, when a spec changes | every config, liveness included |
 | loom | a lock-free protocol's atomic steps, in one dependency-free module | `reseetz_core::quota`: `reseetz loadgen`'s request budget | when that module changes | every loom test |
 
 Climb only as far as the bug needs. Tests and fuzzing cover what can be run; TLC covers a design
@@ -101,6 +101,64 @@ the worker was handed (`Fence = "attempt"`, `AND attempt = $2`), TLC finds no st
 model (three workers, up to ten claims), though `snooze` makes attempt numbers repeat; no new
 column would be needed. reseetz-jobs does not have that fence yet; the spec records the gap rather than
 failing a check on it.
+
+### The receipt protocol
+
+[`docs/verification/ReceiptProtocol.tla`](verification/ReceiptProtocol.tla) models the stable part of
+the receipt protocol ([receipt.md](receipt.md), versions 1 to 3): a signer captures an exchange and
+signs a receipt, chained receipts carry `seq`, `prev` and `refused`, a part is disclosed by its salt
+and content, and a verifier checks one receipt or a run. An attacker edits what is presented: a
+field, the body, the version, the signature, a commitment, or a disclosure (hidden, content, salt,
+kind or index replaced, moved to another index, fabricated), and drops, duplicates, reorders or
+withholds receipts of a run.
+
+| Config | Checks | Runs |
+| --- | --- | --- |
+| [`ReceiptProtocol.cfg`](verification/ReceiptProtocol.cfg) | an accepted receipt was signed over exactly its bytes; accepted disclosures and chains are exactly what was committed; a required proof is never passed; the chain report and recorded gaps are the declarative ones | PRs |
+
+**Proven** (the TLA+ invariants TLC checks): `AcceptedIsSigned`, `AcceptedVersion`,
+`AcceptedShape` and `AcceptedFields` (an accepted receipt is one the signer made, over exactly its
+bytes, with an implemented version and its fields in range); `AcceptedDisclosure`,
+`AcceptedDisclosureBound` and `AcceptedDisclosureWasCommitted` (an accepted disclosure is exactly
+the witness the signed commitment bound, at its index), and `HiddenPartsAreNotNeeded` (a hidden part
+does not stop verification); `PolicyRejectsUnproven` (a required provider proof is never passed);
+`VerdictIsAboutPresented`, `RejectionNamesARule` and `SignatureBeforeBody` (no stale or partial pass,
+and the signature is checked before the body); `ChainMatchesDeclarative` and `ChainGapsAreRecorded`
+(a run is accepted exactly when it is a chain -- same signer, chained receipts, contiguous `seq`,
+linked `prev`, the genesis rule, windows allowed -- and each recorded refusal is reported after the
+right `seq`); `NoCredentialInSignedBytes` (the API key never reaches a signed byte); `TypeOK`. Check
+that the model has teeth: remove the signature-over-these-bytes check and `AcceptedIsSigned` fails;
+remove the `prev` link check and `ChainMatchesDeclarative` fails.
+
+**Tested** (the Rust side, and the fuzzers): the receipt crate's tests
+`replace_content_salt_and_kind_fail_verification`,
+`reorder_moved_and_swapped_disclosures_fail_verification`,
+`swapping_disclosures_of_identical_content_parts_fails`,
+`hide_omitted_disclosure_parses_but_a_fabricated_claim_fails`,
+`hide_edited_body_with_reused_signature_fails_parse`, `redacted_copy_breaks_chain_link`,
+`any_single_bit_change_fails_parse`, and `chain_verification_reports_a_dropped_receipt_as_missing`,
+`chain_verification_reports_swapped_receipts_as_out_of_order`,
+`chain_verification_reports_a_replayed_receipt_as_repeated`,
+`chain_verification_reports_a_refused_gap_without_invalidating`,
+`chain_verification_reports_a_mixed_signer`,
+`chain_verification_reports_an_unchained_v1_receipt_in_a_run` and
+`chain_verification_reports_a_wrong_genesis_prev`; the server's
+`rejections_the_spec_lists_for_the_encoding` and `rejections_the_spec_lists_for_the_fields`
+([receipt_examples.rs](../crates/reseetz-server/tests/receipt_examples.rs)); the fuzz targets
+`receipt_parse` and `receipt_verify` ([fuzzing.md](fuzzing.md)).
+
+**Assumed** (not proven): SHA-256 and Ed25519 are abstracted as deterministic injective tuples, so
+collision resistance, one-wayness and unforgeability are assumed -- the attacker copies a signature
+but never makes one. The provider proof is a placeholder: no v1 to v3 receipt has one (`HasProof` is
+false), so only rule 9's rejection is checked; its internals are out of scope until #15 and #51. The
+verifier is offline and deterministic by construction (it reads the receipt and the disclosure, no
+clock, no network). The model is finite: two signers, three chained receipts each, at most two parts,
+runs of at most three receipts, one edit of a presented receipt, and disclosures from the committed
+witnesses plus four mutations each. The CBOR profile and the size limits are modeled as typed
+values and bounds, not at the byte level (the examples and fuzz targets cover the parser). The
+writer's snapshot sampling of the capture store's `refused` total is not modeled; the verifier's
+reporting of the signed `refused` field is. Out of the model, as [threat-model.md](threat-model.md)
+lists them: starting a new key or chain, bypassing the proxy, and forging before signing.
 
 ## loom: lock-free protocols
 
