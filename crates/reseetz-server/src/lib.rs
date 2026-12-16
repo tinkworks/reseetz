@@ -7,6 +7,7 @@
 mod api;
 pub mod capture;
 pub(crate) mod cut;
+pub mod embed;
 mod error;
 mod health;
 pub mod mcp;
@@ -19,6 +20,7 @@ mod store;
 mod traffic;
 
 pub use api::{HealthStatus, Info, TokenRequest, TokenResponse, metrics_router, router, router_with_fallback};
+pub use embed::ProxyServer;
 pub use error::{ApiError, ErrorDetail, ErrorEnvelope};
 pub use health::{Probe, ProbeFuture, ProbeResult};
 pub use serve::{PlaintextRefused, ServeOptions, check_plaintext_listener, serve, serve_proxy, shutdown_signal};
