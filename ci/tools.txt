@@ -34,3 +34,4 @@ lock-rules             0.2.0     -
 release-plan           0.4.5     -
 repo-rules             0.2.0     -
 ci-setup               0.3.9     -
+ci-verdict             0.4.3     -

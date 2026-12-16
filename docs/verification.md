@@ -36,7 +36,7 @@ Time the examples here and put the result in [benchmarks.md](benchmarks.md).
 ## Placement
 
 No check gets a per-PR job of its own. Each is a step inside a job that already runs, gated on the
-paths it checks (`scripts/ci/changes.sh` prints `tla`, `loom` and `kani` beside `rust`), and the
+paths it checks (`scripts/ci/verdict.sh plan` prints `tla`, `loom` and `rust` and `scripts/ci/verdict.sh kani` the Kani crates, all from `ci-verdict.toml`), and the
 slow configurations run in the nightly `Properties` workflow's `formal` job:
 
 | Check | Step in | Runs on a PR when | Pushes to main | Nightly (`properties.yml`) |
@@ -52,7 +52,8 @@ scripts/verify.sh tla                # TLC on each <Spec>.cfg (needs java; fetch
 scripts/verify.sh tla-all            # every config, liveness included
 scripts/verify.sh loom               # each crate's loom_tests, under --cfg loom
 scripts/verify.sh kani [crate...]    # Kani harnesses (default: every crate with one)
-git diff --name-only --no-renames origin/main... | scripts/ci/changes.sh --stdin   # which of them it touches (a PR runs no Kani)
+EVENT=pull_request scripts/ci/verdict.sh plan --check rust --check tla --check loom  # which of them this checkout's change touches
+scripts/ci/verdict.sh kani   # the Kani crates (a PR runs no Kani)
 ```
 
 There is no pre-push hook in this repository yet; run the line for what you changed.

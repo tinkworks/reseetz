@@ -1,0 +1,160 @@
+# Which CI checks a change needs (ci-verdict, https://github.com/tinkworks/ci-verdict; pinned in
+# ci/tools.txt). A pull request runs only the steps its files need; a push to main and a dispatch
+# run them all (`--all`). The checks are the change-scoped outputs the CI jobs and
+# `scripts/verify.sh` consume: `rust`, `release`, `tla`, `loom` and `kani` (the list of harness
+# crates comes from `ci-verdict kani`; the boolean is true when that list is non-empty).
+#
+# A pattern adds a check and never takes one away. In a glob, `*` stops at `/` and `**` doesn't.
+# Strict: a changed file no pattern covers fails the plan and is named. Give it a rule here. A
+# change to this file runs everything.
+strict = true
+
+# Prose, build plumbing and scripts no Rust job runs or reads. A path both here and in a check's
+# `paths` still runs that check.
+nothing = [
+    ".bazel*",
+    ".claude/**",
+    ".editorconfig",
+    ".githooks/**",
+    ".github/**",
+    ".shellcheckrc",
+    "CHANGELOG.md",
+    "CLAUDE.md",
+    "LICENSE*",
+    "Makefile",
+    "RELEASING.md",
+    "SECURITY.md",
+    "repo-rules.toml",
+    "_typos.toml",
+    "bacon.toml",
+    "bazel/**",
+    "changelog.d/**",
+    "ci/**",
+    "docs/**",
+    "fuzz/**",
+    "scripts/**",
+    "tools/**",
+]
+
+# The Rust jobs: crates, the CLI, and the scripts and files they run or tests read.
+[check.rust]
+paths = [
+    "**/Cargo.toml",
+    ".cargo/**",
+    ".config/nextest.toml",
+    ".devcontainer/devcontainer.json",
+    ".dockerignore",
+    ".gitattributes",
+    ".github/actions/**",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    ".gitignore",
+    ".template.toml",
+    "*.rs",
+    "AGENTS.md",
+    "BUILD.bazel",
+    "CONTRIBUTING.md",
+    "Cargo.lock",
+    "Cargo.toml",
+    "MODULE.bazel",
+    "README.md",
+    "apps/**",
+    "ci/attest-signers.txt",
+    "ci/paths.txt",
+    "ci/runtime-reads.txt",
+    "ci/tools.sha256",
+    "ci/tools.txt",
+    "clippy.toml",
+    "crates/**",
+    "deny.toml",
+    "rustfmt.toml",
+    "rust-toolchain.toml",
+    "docker-compose.yml",
+    "docs/benchmarks.md",
+    "docs/receipt-examples/**",
+    "scripts/ci/actionlint.sh",
+    "scripts/ci/changes.sh",
+    "scripts/ci/ci-setup.sh",
+    "scripts/ci/flaky.sh",
+    "scripts/ci/pinned-binary.sh",
+    "scripts/ci/stale-base.py",
+    "scripts/ci/tools.sh",
+    "scripts/ci/verdict.sh",
+    "scripts/ci/vm-tools.sh",
+    "scripts/cloud-env-setup.sh",
+    "scripts/cross-clippy.sh",
+    "scripts/leak-check.sh",
+    "scripts/release/**",
+    "scripts/stub-cc.sh",
+    "scripts/verify.sh",
+    "sql/**",
+    "tools/**",
+]
+
+# The e2e release-script tests (the slowest e2e tests).
+[check.release]
+paths = [
+    ".config/nextest.toml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    "**/Cargo.toml",
+    "Cargo.toml",
+    "Cargo.lock",
+    "apps/reseetz/tests/**",
+    "ci/paths.txt",
+    "ci/tools.txt",
+    "crates/reseetz-testkit/**",
+    "rust-toolchain.toml",
+    "scripts/ci/changes.sh",
+    "scripts/leak-check.sh",
+    "scripts/release/**",
+]
+
+# TLC on the TLA+ safety configs (docs/verification.md).
+[check.tla]
+paths = [
+    ".github/workflows/ci.yml",
+    "ci/tools.sha256",
+    "ci/tools.txt",
+    "docs/verification/**",
+    "scripts/verify.sh",
+]
+
+# The loom model tests, a step of `cross`.
+[check.loom]
+paths = [
+    ".github/workflows/ci.yml",
+    "Cargo.toml",
+    "Cargo.lock",
+    "ci/tools.txt",
+    "crates/reseetz-core/Cargo.toml",
+    "scripts/verify.sh",
+]
+contains = [
+    "cfg(loom)",
+    "all(loom, test)",
+    "all(test, loom)",
+    "[target.'cfg(loom)'.dev-dependencies]",
+]
+
+# The crates whose Kani harnesses to run (the list comes from `ci-verdict kani`).
+[check.kani]
+kani = true
+paths = [
+    ".github/workflows/ci.yml",
+    "ci/tools.txt",
+    "scripts/verify.sh",
+]
+
+# Jobs `ci-verdict explain` may inspect for rerun, with the job-level env their workflow gives
+# them. ci/test reruns its failed tests; ci/static's combined `Checks` step (together.sh output)
+# names no single command to ci-verdict 0.4.3, so a failure there is inferred rather than rerun
+# (docs/ci.md, "Why main is red").
+[[replay]]
+job = "ci/static"
+ignore = ["EVENT", "TLA"]
+
+[[replay]]
+job = "ci/test"
+copy = ["PBT_FAILURE_DIR", "PBT_SEED"]
+ignore = ["EVENT", "RELEASE"]

@@ -1,9 +1,10 @@
 //! Which CI jobs a change to a path needs: the rules of `scripts/ci/changes.sh`, in Rust.
 //!
 //! The path rules are data, `ci/paths.txt` ([`Rules`]), which `changes.sh` and `scripts/prepush.sh`
-//! read too; its header says how to read it. `changes.sh` still runs as each CI job's first step (it needs no
-//! toolchain); a test runs both over every tracked file and fails when they disagree, so the two
-//! matchers and the rules that read a file's contents stay in step.
+//! read too; its header says how to read it. CI jobs plan from `ci-verdict.toml` instead; this
+//! file and `changes.sh` are kept for local/prepush use. A test runs both over every tracked file
+//! and fails when they disagree, so the two matchers and the rules that read a file's contents
+//! stay in step.
 
 use std::path::Path;
 
