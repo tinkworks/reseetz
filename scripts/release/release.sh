@@ -2,8 +2,8 @@
 # Open the release PR. Usage: scripts/release/release.sh X.Y.Z[-pre]
 # Branches release/vX.Y.Z from origin/main, sets the version (set-version.sh), refreshes both
 # lockfiles without upgrading anything, folds the changelog.d/ fragments and any CHANGELOG.md
-# `## [Unreleased]` entries into `## [X.Y.Z] - today` (changelog.sh cut, which deletes the
-# fragments), commits, pushes and opens a PR whose body is that changelog section.
+# `## [Unreleased]` entries into `## [X.Y.Z] - today` (release-plan changelog cut, which deletes
+# the fragments), commits, pushes and opens a PR whose body is that changelog section.
 # The PR runs release.yml as a dry run (every target built, packaged and smoke-tested); merge it
 # once that passes. Merging the PR starts .github/workflows/release.yml, which tags vX.Y.Z only
 # once the release is published. (bump.sh is the manual path: commit and tag locally, push both.)
@@ -28,10 +28,11 @@ git switch -q -c "$branch" origin/main
 bash "$here/set-version.sh" "$new"
 # Refresh the lockfiles (workspace and path-crate versions) without upgrading anything.
 "$cargo" update --workspace --offline
-bash "$here/changelog.sh" cut "$new" "${RELEASE_DATE:-$(date -u +%F)}"
+plan=$(command -v release-plan || "$here/../ci/pinned-binary.sh" tinkworks/release-plan)
+"$plan" changelog cut "$new" "${RELEASE_DATE:-$(date -u +%F)}"
 
 body="$(mktemp)"; trap 'rm -f "$body"' EXIT
-bash "$here/changelog.sh" section "$new" > "$body"
+[[ -f CHANGELOG.md ]] && "$plan" changelog section "$new" > "$body"
 printf "\n---\n\nMerge once the Release workflow's dry run on this PR passes: merging publishes %s.\n" "$tag" >> "$body"
 git commit -qam "Release $tag"
 git push -q -u origin "$branch"

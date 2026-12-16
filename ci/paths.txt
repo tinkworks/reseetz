@@ -13,7 +13,7 @@
 # The checks:
 #   rust     CI's Rust jobs (lint, cross, test); locally, the tests. Tests read README.md, AGENTS.md,
 #            CONTRIBUTING.md, docs/benchmarks.md and every Cargo.toml (e2e's license test).
-#   release  the e2e release-script tests (publish, set-version, changelog, release, preflight): the
+#   release  the e2e release-script tests (first-publish, set-version, release, preflight, notes): the
 #            scripts, the manifests they copy, the tests and their support, the CI wiring that
 #            skips them. They build no workspace code, so a change to the crates alone skips them.
 #   tla      TLC on the TLA+ safety configs (docs/verification.md)

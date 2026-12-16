@@ -17,7 +17,7 @@ repository = "https://github.com/tinkworks/reseetz"
 keywords = ["http", "tls", "server", "cli"]
 categories = ["network-programming", "web-programming::http-server", "command-line-utilities"]
 # Opt-in crates.io publishing: a crate that drops `publish.workspace = true` is published by the
-# release workflow (scripts/release/publish.sh; README "Releases → crates.io").
+# release workflow (release-plan; README "Releases → crates.io").
 publish = false
 
 # Every crate inherits deps from here, so each dependency is built with one feature set no matter

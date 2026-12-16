@@ -30,7 +30,7 @@ later run can drop more.
 | `boundary-example` | `crates/reseetz-boundary-example` and `miri.yml`. The `allow` list of the rule `unsafe` in `repo-rules.toml` is then empty, so `unsafe` is allowed nowhere; `docs/unsafe-boundaries.md` says how to add the first crate. |
 
 Each component also leaves the workspace (`members`, `exclude`, `[workspace.dependencies]`),
-`Cargo.lock`, CI change detection (`ci/paths.txt`, `ci-verdict.toml`, `scripts/ci/fragment.sh`, `dispatch.sh`) and
+`Cargo.lock`, CI change detection (`ci/paths.txt`, `ci-verdict.toml`, `dispatch.sh`) and
 `docs/ci.md` along with the rest.
 
 ### Dependencies between components

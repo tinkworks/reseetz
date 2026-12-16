@@ -5,11 +5,16 @@
 # pushes straight to main, so `git log` is the change list (GitHub's --generate-notes would list
 # almost nothing but Dependabot PRs).
 set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tag="$1" version="${1#v}" rev="${2:-$1}" repo="${GITHUB_REPOSITORY:-tinkworks/reseetz}"
 prev="$(git describe --tags --abbrev=0 --match 'v*' "${rev}^" 2>/dev/null || true)"
 url="https://github.com/${repo}/releases/download/${tag}"
-section="$(bash "$(dirname "${BASH_SOURCE[0]}")/changelog.sh" section "$version")"
-[[ -n "$section" ]] && printf '%s\n\n' "$section"
+# release-plan errors on a missing CHANGELOG.md; a repo without one has no section, as before.
+if [[ -f CHANGELOG.md ]]; then
+  plan=$(command -v release-plan || "$here/../ci/pinned-binary.sh" tinkworks/release-plan)
+  section=$("$plan" changelog section "$version")
+  [[ -n "$section" ]] && printf '%s\n\n' "$section"
+fi
 echo "## Changes${prev:+ since $prev}"
 echo
 git log --no-merges --format='- %s (%h)' "${prev:+$prev..}$rev"
