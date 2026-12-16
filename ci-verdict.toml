@@ -146,7 +146,10 @@ paths = [
     "scripts/verify.sh",
 ]
 
-# Jobs `ci-verdict explain` may rerun, with the job-level env their workflow gives them.
+# Jobs `ci-verdict explain` may inspect for rerun, with the job-level env their workflow gives
+# them. ci/test reruns its failed tests; ci/static's combined `Checks` step (together.sh output)
+# names no single command to ci-verdict 0.4.3, so a failure there is inferred rather than rerun
+# (docs/ci.md, "Why main is red").
 [[replay]]
 job = "ci/static"
 ignore = ["EVENT", "TLA"]

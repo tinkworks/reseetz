@@ -126,12 +126,16 @@ issue, labeled `main-red-explained`, with what it found:
 
 It reruns only the jobs it can run as CI does: the `replay` table in `ci-verdict.toml` lists them
 (`ci/static` and `ci/test`), with the environment it copies from the workflow file at the red
-commit (`test`'s `PBT_SEED`). Any other job, such as `integration` (Postgres and Valkey services,
-features), a job for another host (the Windows and macOS jobs of `Hosts`), or a listed job whose
-workflow now sets something the config doesn't account for, is marked "Inferred, not rerun": the
-report names the only merge in the range, or the one that added the failed test, and says it
-inferred that. So it never calls a failure it couldn't rerun flaky. A check it has no command for
-is reported the same way.
+commit (`test`'s `PBT_SEED`). A job whose failed step is one plain `cargo …` or `scripts/…sh …`
+command is rerun; `ci/test` reruns its failed nextest tests. Note that the `static` job runs its
+checks together in one `Checks` step (`scripts/ci/together.sh`): ci-verdict 0.4.3 does not map its
+`== <name>: failed` lines to a single command, so a failure in that step is reported as "Inferred,
+not rerun: no command known for step 'Checks'" and judged from history like any other job it
+cannot rerun. Any other job, such as `integration` (Postgres and Valkey services, features), a job
+for another host (the Windows and macOS jobs of `Hosts`), or a listed job whose workflow now sets
+something the config doesn't account for, is inferred the same way: the report names the only
+merge in the range, or the one that added the failed test, and says it inferred that. So it never
+calls a failure it couldn't rerun flaky.
 
 Only a run of a push to this repository's main is explained, at a commit on main: `ci-verdict
 explain` refuses any other run (a pull request's, a fork's), since it runs the commit's code. The
