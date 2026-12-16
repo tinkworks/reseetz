@@ -24,4 +24,5 @@ scripts/cloud-env-setup.sh
 scripts/cross-clippy.sh
 scripts/stub-cc.sh
 scripts/verify.sh
+scripts/ci/verdict.sh
 !fuzz/fuzz_targets/  # the same; a fuzz target is neither, and the fuzz workflow builds them # strip:fuzz

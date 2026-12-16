@@ -1,5 +1,7 @@
-# Which checks a change to a path needs: the one list that scripts/ci/changes.sh (the first step of
-# every CI job), crates/reseetz-classify (src/rules.rs) and scripts/prepush.sh (`plan_steps`) all read.
+# Which local checks a change to a path needs: the list that scripts/ci/changes.sh,
+# crates/reseetz-classify (src/rules.rs) and scripts/prepush.sh (`plan_steps`) read. CI jobs plan
+# from ci-verdict.toml instead; this file is kept for local/prepush use until prepush calls
+# ci-verdict plan.
 #
 # One rule a line: a pattern, then the checks a path it matches needs, separated by spaces. `-`
 # alone means none. `#` starts a comment, also after a rule (strip markers go there: docs/strip.md).
@@ -70,6 +72,7 @@ deny.toml                       rust deny
 scripts/release/*               rust release
 scripts/leak-check.sh           rust release
 scripts/ci/changes.sh           rust release
+scripts/ci/verdict.sh           rust
 scripts/ci/ci-setup.sh          rust
 scripts/ci/pinned-binary.sh     rust
 scripts/ci/tools.sh             rust

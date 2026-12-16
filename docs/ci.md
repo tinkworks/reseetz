@@ -6,25 +6,24 @@ How CI is laid out, what a red main means and how to forward-fix it.
 
 - **Pull requests** get fast feedback. A PR's newer push cancels its older run. Each Rust job
   decides as its first step whether the PR touched anything Rust can see
-  (`scripts/ci/changes.sh`, from the path rules in `ci/paths.txt`, which `reseetz-classify` and
-  `scripts/prepush.sh` read too); a docs-only PR skips the steps, and the job still reports
+  (`scripts/ci/verdict.sh plan`, which wraps `ci-verdict plan` over `ci-verdict.toml`); a docs-only PR skips the steps, and the job still reports
   success, so required checks stay green. So does a PR of only workflows and scripts that no Rust
   job runs and no test reads; `static` still lints those and runs the scripts' tests. The decision is a step, not a separate `changes` job: a
   `needs:` would put a whole job in front of `test`, the critical path. The same step gates the
-  formal checks (TLC in `static`, loom in `cross`) on their own files
+  formal checks (TLC in `static`, loom in `cross`, Kani in `lint` from `scripts/ci/verdict.sh kani`) on their own files
   ([verification.md](verification.md#placement)), and `test` runs the e2e release-script tests
   (`changelog_*`, `first_publish_*`, `publish_*`, `release_*`, `set_version_*`) only when their
   inputs change: the release scripts, the manifests, the e2e tests and their support, and the files
   `test` runs them with (`scripts/leak-check.sh`, `scripts/ci/ci-setup.sh`, `ci/tools.txt`).
   The release tests copy the scripts into a throwaway workspace, so the changelog is not an input.
   A test takes one of those names only if it runs a release script (an e2e test checks it).
-  `crates/reseetz-classify` holds the same rules in
-  Rust (a test fails when the two disagree on any tracked path) and audits the files code reads
-  from the checkout: a test that reads a path whose change would skip the Rust jobs fails
-  (`reseetz-classify audit`), and so does a script that `lint`, `cross` or `test` runs
-  (`rust_jobs_scripts_are_rust`). Reads it can't see in the source, through a variable, are declared in
-  `ci/runtime-reads.txt`. On main, the `Reads` workflow runs the tests under strace and fails on
-  each path a test read that the scan and the declarations miss (`reseetz-classify trace`).
+  `ci/paths.txt` remains the local pre-push/classify list: `crates/reseetz-classify` (which audits
+  the files code reads from the checkout) and `scripts/prepush.sh` still read it. A test that reads
+  a path whose change would skip the Rust jobs fails (`reseetz-classify audit`), and so does a
+  script that `lint`, `cross` or `test` runs (`rust_jobs_scripts_are_rust`). Reads it can't see in
+  the source, through a variable, are declared in `ci/runtime-reads.txt`. On main, the `Reads`
+  workflow runs the tests under strace and fails on each path a test read that the scan and the
+  declarations miss (`reseetz-classify trace`).
 - **Left to main**: a pull request gets `static`, `lint`, `cross` and `test`
   (Linux, default features). These run after the merge instead, and what they catch is fixed forward:
   - `features`: every feature combination
@@ -39,14 +38,14 @@ How CI is laid out, what a red main means and how to forward-fix it.
   every harness (at a commit from before 2026-12-13 it runs none).
 - **Bazel**: the `bazel` workflow runs tests and clippy on grotz as a second, optional check ([bazel.md](bazel.md)). <!-- strip:bazel -->
 - **Attestations**: a PR whose head the pre-push gate signed (`scripts/prepush.sh --attest`) gets an
-  `attest` job that verifies the signature. For now it only reports; no job is skipped on its account
-  ([attest.md](attest.md)).
+  `attest` job that verifies the signature; the required `ci` check waits for it ([attest.md](attest.md)).
 - **Main** is checked after the merge, and runs are **coalesced**. Every push to main joins one
   concurrency group that never cancels a running run. While a run is going, the next push waits;
   a newer push replaces the waiting one. So one run covers every merge since the last finished
   run, CI never falls behind, and no run is wasted on a commit that's already been superseded.
-- **`static`** is every check that builds nothing: formatting, `unsafe`, the written rules, workflows,
-  shell scripts and their tests, spelling, links, `cargo deny` and `cargo shear`. They run at the same
+- **`static`** is every check that builds nothing: formatting, `unsafe`, the written rules, workflows
+  (`ci-verdict workflows`, which fails if the required `ci` check could fail to report), shell scripts
+  and their tests, spelling, links, `cargo deny` and `cargo shear`. They run at the same
   time on one runner (`scripts/ci/together.sh`), each with its own output and its own error, and all
   of them finish even when one fails. They share a job because every job waits for a runner: a pull
   request uses five (`static`, `lint`, `cross`, `test`, `ci`).
@@ -54,12 +53,14 @@ How CI is laid out, what a red main means and how to forward-fix it.
   pull request is done, so what needs neither's build runs beside them.
 - **`semver`** gets a runner only once a crate has a release. `static` looks that up, so from then on
   `semver` starts when `static` is done.
-- **The `ci` job** of `ci.yml` is the one check to require. It is red if any job failed or was
-  cancelled, or if a dispatch ran no job at all (a misspelled name, or `semver`, which only runs on
-  pull requests); green if the rest passed or were skipped. On main it also writes the coalesced
-  range to the run summary: which merges this run covers, what the previous verdict was, and, when
-  main just turned red, the commands to bisect it. On a pull request it says, for each failed job,
-  whether main was red the same way ([My PR is red](#my-pr-is-red-is-it-me)).
+- **The `ci` job** of `ci.yml` is the one check to require, judged by `ci-verdict gate`. It is red
+  if any job it needs failed or was cancelled, or if a dispatch ran no job at all (a misspelled
+  name, or `semver`, which only runs on pull requests); green if the rest passed or were skipped.
+  `cache-prune` is deliberately outside its needs: a failed prune doesn't judge the merge. On main
+  it also writes the coalesced range to the run summary: which merges this run covers, what the
+  previous verdict was, and, when main just turned red, the commands to bisect it. On a pull
+  request a `scripts/ci/stale-base.py explain` step says, for each failed job, whether main was red
+  the same way ([My PR is red](#my-pr-is-red-is-it-me)).
 - **Merge queue**: `ci.yml` also runs on `merge_group`, like a push to main (never cancelled,
   every job but `semver` and Kani). To turn it on in a derived repository: Settings → Rules → Rulesets → the default
   branch → "Require merge queue", and require the `ci` check.
@@ -107,7 +108,7 @@ the first column hides. Run it before and after a change to compare medians; its
 ### Why main is red: the explain-red issue
 
 Steps 1 and 2 usually run by themselves. When CI, Web or Hosts fails on a push to
-main, the `explain-red` workflow runs `scripts/ci/explain-red.sh` on the red run and keeps one open
+main, the `explain-red` workflow runs `ci-verdict explain` on the red run and keeps one open
 issue, labeled `main-red-explained`, with what it found:
 
 - **The last green commit, again.** It runs the failed check (only the failed tests, for a `test`
@@ -123,31 +124,30 @@ issue, labeled `main-red-explained`, with what it found:
   main), or skipped that job, or passed on an older main. In that last case it lists the merges the
   run never saw, and names the one that last changed the line the failure points at.
 
-It reruns only the jobs it can run as CI does: `REPLAYABLE` in the script lists them (`static` and
-`test` of CI), with the environment it copies from the workflow file at the red commit (`test`'s
-`PBT_SEED`). Any other job, such as `integration` (Postgres and Valkey services, features), a job for
-another host (the Windows and macOS jobs of `Hosts`), or a listed job whose workflow now sets
-something the script doesn't know, is marked "Inferred, not rerun": the script names the only merge
-in the range, or the one that added the failed test, and says it inferred that. So it never calls a
-failure it couldn't rerun flaky. A check it has no command for is reported the same way.
+It reruns only the jobs it can run as CI does: the `replay` table in `ci-verdict.toml` lists them
+(`ci/static` and `ci/test`), with the environment it copies from the workflow file at the red
+commit (`test`'s `PBT_SEED`). Any other job, such as `integration` (Postgres and Valkey services,
+features), a job for another host (the Windows and macOS jobs of `Hosts`), or a listed job whose
+workflow now sets something the config doesn't account for, is marked "Inferred, not rerun": the
+report names the only merge in the range, or the one that added the failed test, and says it
+inferred that. So it never calls a failure it couldn't rerun flaky. A check it has no command for
+is reported the same way.
 
-Only a run of a push to this repository's main is explained, at a commit on main: the script
-refuses any other run (a pull request's, a fork's), since it runs the commit's code. The job that
-runs it reads only, and the checks run without the token. A second job,
-`scripts/ci/explain-red-issue.sh`, posts the report as the issue's body, and as a comment when its
-verdict is new (in a comment by the bot; a marker anyone else pastes doesn't count), and posts
-nothing when a newer run of that workflow has finished on main since. If explain-red itself fails, the issue says so, with a link to its run. Which
-workflows are red is read from their latest runs on main each time, not from the issue, so jobs of
-different workflows need no lock; the issue closes once none is red. "Run workflow" on
-`explain-red` (on main) explains one run by its id. Locally, in a clone with main's history:
+Only a run of a push to this repository's main is explained, at a commit on main: `ci-verdict
+explain` refuses any other run (a pull request's, a fork's), since it runs the commit's code. The
+job that runs it reads only, and the checks run without the token. A second job runs
+`ci-verdict explain-issue report`, which posts the report as the issue's body, and as a comment
+when its verdict is new (in a comment by the bot; a marker anyone else pastes doesn't count), and
+posts nothing when a newer run of that workflow has finished on main since. If explain-red itself
+fails, the issue says so, with a link to its run. Which workflows are red is read from their latest
+runs on main each time, not from the issue, so jobs of different workflows need no lock; the issue
+closes once none is red. "Run workflow" on `explain-red` (on main) explains one run by its id.
+Locally, with the pinned binary (`scripts/ci/pinned-binary.sh tinkworks/ci-verdict`) and `gh`
+signed in:
 
 ```bash
-REPO=owner/name EXPLAIN_RED_DIR=../explain-red scripts/ci/explain-red.sh <run-id>
+GITHUB_REPOSITORY=owner/name ci-verdict explain <run-id>
 ```
-
-`EXPLAIN_RED_DIR` keeps its work tree and build for the next run. The tests,
-`scripts/ci/explain-red.test.sh` and `scripts/ci/explain-red-issue.test.sh`, use a throwaway
-repository, saved API answers, stand-in checks and a fake `gh` that keeps issues in a folder.
 
 Job ids: `ci`: `static`, `lint`, `cross`, `features`, `test`, `integration`, `coverage`,
 `build`. `hosts`: `macos`, `windows`. `reads`: `reads`.

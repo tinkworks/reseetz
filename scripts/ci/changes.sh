@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Which parts of CI a change needs, decided inside each job as its first step (not in a separate
-# `changes` job: `needs:` would put a whole job in front of `test`, the critical path). A job that
-# skips its steps still reports success, so required checks stay green.
+# Classifies a path list for local/pre-push use (`--needs`, tests) and keeps the
+# ci/paths.txt rules readable; CI jobs plan from ci-verdict.toml via scripts/ci/verdict.sh.
+# Follow-up: make ci-verdict plan the single source and retire this script and ci/paths.txt.
 #
 #   EVENT=pull_request scripts/ci/changes.sh   # PR checkout (fetch-depth: 2): diffs HEAD^1..HEAD
 #   scripts/ci/changes.sh --stdin < paths      # classify a list of paths (tests)

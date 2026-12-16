@@ -2,7 +2,7 @@ name: CI
 
 # Main CI coalesces: pushes to main share one concurrency group that never cancels, so while a run
 # goes, the newest push waits and replaces any older waiting one. One run then covers every merge
-# since the last finished run, and the `ci` job's summary lists that range (scripts/ci/result.sh).
+# since the last finished run, and the `ci` job's summary lists that range (`ci-verdict gate`).
 # PRs cancel their own superseded runs. Any job can be run alone at any commit to bisect or
 # forward-fix a red main: "Run workflow" (jobs, ref), or `scripts/ci/dispatch.sh ci <jobs> <ref>`
 # (repository_dispatch, which cloud agent sessions can send). docs/ci.md has the model.
@@ -68,8 +68,9 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
+      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
       - id: changes
-        run: scripts/ci/changes.sh
+        run: scripts/ci/verdict.sh plan --check tla
         env:
           EVENT: ${{ github.event_name }}
       - if: runner.environment == 'self-hosted'
@@ -94,6 +95,9 @@ jobs:
           tool: ${{ steps.tools.outputs.list }}
       - if: runner.environment == 'github-hosted'
         run: scripts/ci/actionlint.sh
+      # The required check must always report on pull requests and merge queue entries. `cache-prune`
+      # is deliberately outside `ci`'s needs: a failed prune doesn't judge the merge.
+      - run: ci-verdict workflows --outside ci.yml:cache-prune
       - name: Checks
         env:
           TLA: ${{ steps.changes.outputs.tla }}
@@ -152,8 +156,11 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
       # Docs-only PR: the steps below skip and the check stays green.
+      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
       - id: changes
-        run: scripts/ci/changes.sh
+        run: |
+          scripts/ci/verdict.sh plan --check rust
+          scripts/ci/verdict.sh kani
         env:
           EVENT: ${{ github.event_name }}
       - if: runner.environment == 'self-hosted' && steps.changes.outputs.rust == 'true'
@@ -236,8 +243,9 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
       # Docs-only PR: the steps below skip and the check stays green.
+      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
       - id: changes
-        run: scripts/ci/changes.sh
+        run: scripts/ci/verdict.sh plan --check rust --check loom
         env:
           EVENT: ${{ github.event_name }}
       - if: runner.environment == 'self-hosted' && steps.changes.outputs.rust == 'true'
@@ -297,8 +305,9 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
+      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
       - id: changes
-        run: scripts/ci/changes.sh
+        run: scripts/ci/verdict.sh plan --check rust
         env:
           EVENT: ${{ github.event_name }}
       - if: steps.changes.outputs.rust == 'true'
@@ -428,8 +437,9 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
       # Docs-only PR: the steps below skip and the check stays green.
+      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
       - id: changes
-        run: scripts/ci/changes.sh
+        run: scripts/ci/verdict.sh plan --check rust --check release
         env:
           EVENT: ${{ github.event_name }}
       - if: runner.environment == 'self-hosted' && steps.changes.outputs.rust == 'true'
@@ -462,7 +472,7 @@ jobs:
       # (reseetz_testkit::Scratch removes each on drop, panics included) or a process in its session
       # (one a test orphaned, which nextest's leak-timeout can't see once it lets go of the output).
       # The e2e release-script tests, the slowest, run on a pull request only when something they
-      # read changed (`release` in scripts/ci/changes.sh); main runs them all. A new one takes a
+      # read changed (`release` in ci-verdict.toml); main runs them all. A new one takes a
       # name this filter matches (apps/reseetz/tests/e2e.rs says which).
       - if: steps.changes.outputs.rust == 'true'
         run: |
@@ -525,8 +535,9 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
       # Docs-only PR: the steps below skip and the check stays green.
+      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
       - id: changes
-        run: scripts/ci/changes.sh
+        run: scripts/ci/verdict.sh plan --check rust
         env:
           EVENT: ${{ github.event_name }}
       # Postgres and Valkey start here, in the background, and are pulled and ready by the time the
@@ -598,8 +609,9 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
       # Docs-only PR: the steps below skip and the check stays green.
+      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
       - id: changes
-        run: scripts/ci/changes.sh
+        run: scripts/ci/verdict.sh plan --check rust
         env:
           EVENT: ${{ github.event_name }}
       - if: steps.changes.outputs.rust == 'true'
@@ -642,8 +654,9 @@ jobs:
           ref: ${{ inputs.ref || github.event.client_payload.ref }}
           fetch-depth: 2
       # Docs-only PR: the steps below skip and the check stays green.
+      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
       - id: changes
-        run: scripts/ci/changes.sh
+        run: scripts/ci/verdict.sh plan --check rust
         env:
           EVENT: ${{ github.event_name }}
       - if: steps.changes.outputs.rust == 'true'
@@ -690,7 +703,7 @@ jobs:
   # the base it tested and whether main was red there too.
   ci:
     if: always()
-    needs: [static, lint, cross, features, semver, test, integration, coverage, build]
+    needs: [static, lint, cross, features, semver, attest, test, integration, coverage, build]
     runs-on: ${{ vars.LINUX_VM_POOL && vars.LINUX_VM_POOL == github.event.pull_request.user.login && vars.LINUX_VM_POOL == github.actor && vars.LINUX_VM_POOL == github.triggering_actor && github.event.pull_request.head.repo.full_name == github.repository && format('vm-{0}-{1}-ci', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
@@ -702,13 +715,23 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts/ci
-      - run: scripts/ci/result.sh
+      # A pull request: record the base it tested and say whether main was red there too (#148).
+      - if: github.event_name == 'pull_request'
+        run: python3 -I scripts/ci/stale-base.py explain || echo "::warning title=stale-base::could not compare with main"
+        env:
+          WORKFLOW: ci.yml
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
+      - run: ci-verdict gate
         env:
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           WORKFLOW: ci.yml
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           RUN_ID: ${{ github.run_id }}
           GH_TOKEN: ${{ github.token }}
