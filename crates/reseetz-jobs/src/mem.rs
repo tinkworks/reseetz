@@ -58,7 +58,7 @@ impl MemStore {
 
     /// Errors recorded for a job (for tests and inspection).
     pub fn errors(&self, id: JobId) -> Vec<String> {
-        lock(&self.inner).rows.get(&id).map(|r| r.errors.clone()).unwrap_or_default()
+        lock(&self.inner).rows.get(&id).map_or_default(|r| r.errors.clone())
     }
 
     fn ready<T: Send + 'static>(v: T) -> BoxFut<'static, T> {
