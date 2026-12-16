@@ -197,12 +197,16 @@ fn quoted_path(args: &str) -> Option<String> {
     Some(format!("/{joined}"))
 }
 
-/// `binary::name` when an `execve` line starts a test: a binary under a `deps` directory run with
-/// `--exact <name>`. The binary's hash suffix is dropped (`e2e-1a2b3c` is `e2e`).
+/// `binary::name` when an `execve` line starts a test: a binary run with `--exact <name>`.
+/// The binary's hash suffix is dropped (`e2e-1a2b3c` is `e2e`). Cargo puts test binaries under
+/// `deps/`, but nextest can relink one into `build/<crate>/<hash>/out/` (it did from Rust
+/// 1.100.1 on), so the directory isn't part of the test: `--exact` is.
 fn test_name(rest: &str) -> Option<String> {
     let args = rest.strip_prefix("execve(")?;
     let (binary, after) = literal(args)?;
-    if !binary.contains("/deps/") {
+    // A test binary lives under cargo's `deps/`, or nextest's relink directory
+    // `build/<crate>/<hash>/out/`. Anything else (cargo itself) is not a test, whatever its argv.
+    if !binary.contains("/deps/") && !(binary.contains("/build/") && binary.contains("/out/")) {
         return None;
     }
     let mut list = after.trim_start().strip_prefix(',')?.trim_start().strip_prefix('[')?;
@@ -353,10 +357,27 @@ mod tests {
     }
 
     #[test]
+    fn a_relinked_test_binary_outside_deps_is_still_a_test() {
+        // Regression: nextest relinked unit-test binaries under build/<crate>/<hash>/out/
+        // after Rust 1.100.1, and the Reads workflow then found no test at all.
+        let line = "execve(\"/w/target/ci/build/reseetz-tls/ce9d/out/reseetz_tls-ce9d\", [\"/w/target/ci/build/reseetz-tls/ce9d/out/reseetz_tls-ce9d\", \"--exact\", \"keyfile::tests::a_mode\", \"--nocapture\"], 0x0) = 0";
+        assert_eq!(test_name(line).as_deref(), Some("reseetz_tls::keyfile::tests::a_mode"));
+    }
+
+    #[test]
     fn only_tests_execs_start_a_test() {
         assert_eq!(test_name("execve(\"/t/deps/e2e-ab\", [\"e2e\", \"--list\"], 0x0) = 0"), None);
         assert_eq!(test_name("execve(\"/usr/bin/cargo\", [\"cargo\", \"--exact\", \"x\"], 0x0) = 0"), None);
         assert_eq!(test_name("execve(\"/t/deps/e2e\", [\"e2e\", \"--exact\", \"x\"], 0x0) = 0").as_deref(), Some("e2e::x"));
+        // Nextest can relink a test binary under build/<crate>/<hash>/out/ (seen from 1.100.1):
+        // --exact still says it is a test.
+        assert_eq!(
+            test_name(
+                "execve(\"/t/ci/build/reseetz_tls-ce9d/out/reseetz_tls-ce9d\", [\"reseetz_tls-ce9d\", \"--exact\", \"m::t\"], 0x0) = 0"
+            )
+            .as_deref(),
+            Some("reseetz_tls::m::t")
+        );
         assert_eq!(quoted_path("AT_FDCWD, \"rel\", O_RDONLY"), None);
         assert_eq!(quoted_path("AT_FDCWD</a/b>, \"../c\", O_RDONLY").as_deref(), Some("/a/c"));
         assert_eq!(quoted_path("3</a>, \"\", AT_EMPTY_PATH"), None);
