@@ -97,3 +97,32 @@ const client = new Anthropic({ baseURL: "http://127.0.0.1:8080" });
 `http://127.0.0.1:8080` (or the `--listen` address) and leave the path as it is. A request to
 `http://127.0.0.1:8080/v1/messages` goes to `https://api.anthropic.com/v1/messages`. With
 `--upstream` set to a base URL with a path, that path is put in front of the agent's.
+
+## Embedding in a Rust program
+
+A Rust program can start the same proxy in-process instead of running the CLI. `ProxyServer::bind`
+takes an `Upstream` and `ServeOptions`, binds a listener (port `0` picks a free port), and applies
+the same loopback/plaintext check as `reseetz proxy`; point the agent's base URL at `base_url()`
+and stop it with `shutdown().await`, which drains in-flight requests. The capture and signing pieces
+are composed by the caller too: `Capturer` over a `CaptureStore` signs receipts through a
+`ReceiptSigner` when added with `Upstream::with_capture`, or an upstream can be forwarded without
+capture.
+
+```rust
+use reseetz_server::{ProxyServer, ServeOptions};
+use reseetz_server::proxy::Upstream;
+
+let upstream = Upstream::new("https://api.anthropic.com", reseetz_tls::ClientOptions::default())?;
+let proxy = ProxyServer::bind(upstream, "127.0.0.1:0".parse()?, ServeOptions::default()).await?;
+let base_url = proxy.base_url();
+// Point the agent at `base_url`, then stop when done:
+proxy.shutdown().await?;
+```
+
+The complete runnable wiring, with a fake provider, a capture store and a signed receipt, is in
+[`crates/reseetz-server/examples/embed.rs`](../crates/reseetz-server/examples/embed.rs)
+(`cargo run -p reseetz-server --example embed`).
+
+Programs that cannot embed Rust use the `reseetz proxy` command's local HTTP address instead:
+`reseetz proxy` listens on `http://127.0.0.1:8080` by default (or the address given to
+`--listen`), so point the program's base URL there and leave the path unchanged.
