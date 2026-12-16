@@ -206,7 +206,7 @@ fn test_name(rest: &str) -> Option<String> {
     let (binary, after) = literal(args)?;
     // A test binary lives under cargo's `deps/`, or nextest's relink directory
     // `build/<crate>/<hash>/out/`. Anything else (cargo itself) is not a test, whatever its argv.
-    if !binary.contains("/deps/") && !(binary.contains("/build/") && binary.contains("/out/")) {
+    if !(binary.contains("/deps/") || binary.contains("/build/") && binary.contains("/out/")) {
         return None;
     }
     let mut list = after.trim_start().strip_prefix(',')?.trim_start().strip_prefix('[')?;
