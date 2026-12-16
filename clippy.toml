@@ -2,7 +2,7 @@
 # [workspace.lints]; this file holds what those lints read.
 
 # Keep in step with `rust-version` in Cargo.toml (repo-rules.toml checks it).
-msrv = "1.99"
+msrv = "1.100"
 
 # Latency hides in fixed sleeps and per-call subprocesses, and neither shows as hot in a CPU
 # profile. A real need carries `#[expect(clippy::disallowed_methods, reason = "...")]`, so each one
