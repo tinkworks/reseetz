@@ -316,14 +316,6 @@ COMPONENTS = {
             Edit("README.md", "`valkey`, `web`; what releases", "`valkey`; what releases"),
             Edit("README.md", " (web UI included):", ":"),
             Edit("README.md", "docs- or web-only PRs skip", "docs-only PRs skip"),
-            Edit(
-                "README.md",
-                " `reseetz-web` embeds\n"
-                "  `web/dist` in a checkout; for the packaged crate the release copies the built UI into the\n"
-                "  crate's gitignored `dist/`, which its `include` packages, so a published `reseetz-web` serves the UI.\n"
-                "  cargo counts that copy as uncommitted, so `publish.sh` passes `--allow-dirty` only after\n"
-                "  checking that git shows no modified or untracked file.",
-            ),
             line("CONTRIBUTING.md", "- Web UI: bun, at the version in `web/package.json` `packageManager`."),
             Edit("CONTRIBUTING.md", ", plus `make web-test` if you touched `web/`", ""),
             Edit(".github/pull_request_template.md", " `make web-test`,", ""),
@@ -339,7 +331,6 @@ COMPONENTS = {
             Edit("docs/ci.md", "a docs- or web-only PR", "a docs-only PR"),
             Edit("docs/ci.md", " `web`: `web`, `e2e`.", ""),
             Edit("docs/ci.md", " `web`,", ""),
-            Edit("scripts/release/publish.sh", "(reseetz-web's dist/, the release's copy of web/dist)", "(a crate's generated dist/, say)"),
             line("scripts/ci/dispatch.sh", "#               web     web,e2e"),
             Edit(".github/workflows/ci.yml", "# Docs- or web-only PR:", "# Docs-only PR:", every=True),
             Edit(".github/workflows/hosts.yml", "# Docs- or web-only PR,", "# Docs-only PR,"),

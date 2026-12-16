@@ -11,17 +11,18 @@
 # crate is publishable) exists: only ever a warning, since GitHub creates a missing environment
 # when a job first uses it, just without the deployment rules that keep it to `main` and `v*`.
 # Secrets can't be read with the workflow token, so HOMEBREW_TAP_TOKEN isn't checked.
-# Env: GITHUB_REPOSITORY (owner/name), GH_TOKEN; CRATES_INDEX and CARGO as for publish.sh.
+# Env: GITHUB_REPOSITORY (owner/name), GH_TOKEN.
 set -euo pipefail
 
 level=${1:-}
 [[ "$level" == error || "$level" == warning ]] || { echo "usage: preflight.sh error|warning" >&2; exit 2; }
-here=$(dirname "$0")
+here=$(cd "$(dirname "$0")" && pwd)
+plan=$(command -v release-plan || "$here/../ci/pinned-binary.sh" tinkworks/release-plan)
 repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}
 problems=()
 
-publishable=$(bash "$here/publish.sh" list)
-unpublished=$(bash "$here/publish.sh" unpublished)
+publishable=$("$plan" publish list)
+unpublished=$("$plan" publish unpublished)
 if [[ -n "$unpublished" ]]; then
   problems+=("crates never published: $(tr '\n' ' ' <<<"$unpublished")- publish them once with a token (scripts/release/first-publish.sh, README \"First release\"), add each one's trusted publisher, then re-run")
 fi

@@ -1325,8 +1325,9 @@ fn a_test_named_like_a_release_test_without_the_harness_is_found() {
     );
 }
 
-// scripts/release/publish.sh and set-version.sh (crates.io publishing, README "Releases →
-// crates.io"), run against a throwaway workspace and a local sparse index: no network.
+// The release scripts (README "Releases"), run against throwaway repositories and workspaces with
+// stand-ins for cargo, gh and release-plan: no network, and what release-plan decides is tested in
+// its own repository.
 // CI's `test` job skips the tests named `changelog_`, `first_publish_`, `publish_`, `release_` and
 // `set_version_` on a pull request that changes none of their inputs (`release_tests` in
 // scripts/ci/changes.sh): a release-script test takes one of those names, and no other test does.
@@ -1347,28 +1348,69 @@ fn script(name: &str) -> std::path::PathBuf {
     repo_root().join("scripts/release").join(name)
 }
 
-/// Runs publish.sh `cmd` in `ws` with a local index and a cargo stand-in that records every call
-/// except `metadata`. Returns (success, stdout, recorded cargo calls).
 #[cfg(unix)]
-fn publish_sh(ws: &std::path::Path, index: &std::path::Path, cmd: &str) -> (bool, String, String) {
-    release_sh_with_fake_cargo("publish.sh", ws, index, &[cmd])
+fn executable(path: &std::path::Path) {
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod");
 }
 
-/// Runs the release script `name` with `args`, as `publish_sh` does.
+/// A stand-in `release-plan` in `dir/bin`: records each call in `$FAKE_CALLS` and answers from
+/// FAKE_* env vars (the scripts' changelog and publish commands). Returns `dir/bin`, first on PATH.
 #[cfg(unix)]
-fn release_sh_with_fake_cargo(name: &str, ws: &std::path::Path, index: &std::path::Path, args: &[&str]) -> (bool, String, String) {
+fn fake_release_plan(dir: &std::path::Path) -> std::path::PathBuf {
+    let bin = dir.join("bin");
+    write(
+        &bin.join("release-plan"),
+        r#"#!/bin/sh
+echo "$*" >> "$FAKE_CALLS"
+case "$*" in
+  "publish unpublished") printf '%s' "${FAKE_UNPUBLISHED:-}" ;;
+  "publish list") printf '%s' "${FAKE_LIST:-}" ;;
+  "changelog cut "*)
+    if [ "${FAKE_CUT_RC:-0}" != 0 ]; then
+      echo "release-plan: nothing under '## [Unreleased]' in CHANGELOG.md and no fragments in changelog.d/: add the user-visible changes first" >&2
+      exit "$FAKE_CUT_RC"
+    fi ;;
+  "changelog section "*) printf '%s' "${FAKE_SECTION:-}" ;;
+  *) echo "release-plan: unexpected $*" >&2; exit 2 ;;
+esac
+"#,
+    );
+    executable(&bin.join("release-plan"));
+    bin
+}
+
+/// The env for a script under test with `fake_release_plan(dir)`: PATH with it first, its calls
+/// file, and `vars`.
+#[cfg(unix)]
+fn fake_release_plan_env(dir: &std::path::Path, vars: &[(&str, &str)]) -> Vec<(String, String)> {
+    let bin = fake_release_plan(dir);
+    let _ = std::fs::remove_file(dir.join("plan-calls"));
+    let mut env = vec![
+        ("PATH".to_owned(), format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default())),
+        ("FAKE_CALLS".to_owned(), dir.join("plan-calls").display().to_string()),
+    ];
+    env.extend(vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+    env
+}
+
+/// Runs the release script `name` with `args` in `ws`, with a cargo stand-in that records every
+/// call except `metadata` and a release-plan stand-in (`vars` are its FAKE_* env).
+/// Returns (success, stdout, recorded cargo calls).
+#[cfg(unix)]
+fn release_sh_with_fake_cargo(name: &str, ws: &std::path::Path, args: &[&str], vars: &[(&str, &str)]) -> (bool, String, String) {
     let calls = ws.join("calls");
     let _ = std::fs::remove_file(&calls);
     let fake = ws.join("fake-cargo");
     write(&fake, &format!("#!/bin/sh\nif [ \"$1\" = metadata ]; then exec cargo \"$@\"; fi\necho \"$*\" >> '{}'\n", calls.display()));
-    std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod fake cargo");
+    executable(&fake);
+    let env = fake_release_plan_env(ws, vars);
     let out = std::process::Command::new("bash")
         .arg(script(name))
         .args(args)
         .current_dir(ws)
         .env("CARGO", &fake)
-        .env("CRATES_INDEX", index)
         .env("GITHUB_REPOSITORY", "owner/repo")
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .output()
         .expect("run a release script");
     let recorded = std::fs::read_to_string(&calls).unwrap_or_default();
@@ -1391,115 +1433,29 @@ fn publish_workspace(name: &str) -> reseetz_testkit::Scratch {
     ws
 }
 
-#[cfg(unix)]
-fn index_line(name: &str, vers: &str) -> String {
-    format!("{{\"name\":\"{name}\",\"vers\":\"{vers}\"}}\n")
-}
-
-/// `publish_workspace` with its sparse index (layout 2/ab, 3/a/abc, be/ta/beta): `ab` is up,
-/// `abc` has only an older release, `beta` has none. Returns (workspace, index).
-#[cfg(unix)]
-fn publish_workspace_with_index(name: &str) -> (reseetz_testkit::Scratch, std::path::PathBuf) {
-    let ws = publish_workspace(name);
-    let index = ws.join("index");
-    write(&index.join("2/ab"), &index_line("ab", "0.2.0"));
-    write(&index.join("3/a/abc"), &index_line("abc", "0.1.0"));
-    (ws, index)
-}
-
-// publish.sh's cases are separate tests, each on its own workspace, so nextest runs them in
-// parallel.
-
-#[test]
-#[cfg(unix)]
-fn publish_lists_packages_and_finds_the_crates_not_on_the_index() {
-    let (ws, index) = publish_workspace_with_index("publish-list");
-    let (ok, out, calls) = publish_sh(&ws, &index, "list");
-    assert!(ok && calls.is_empty());
-    assert_eq!(out, "ab 0.2.0\nabc 0.2.0\nbeta 0.2.0\n", "gamma has publish = false");
-    let (ok, _, calls) = publish_sh(&ws, &index, "package");
-    assert!(ok);
-    assert_eq!(calls, "package --locked -p ab -p abc -p beta\n", "package covers every publishable crate");
-    let (ok, out, _) = publish_sh(&ws, &index, "pending");
-    assert!(ok);
-    assert_eq!(out, "abc 0.2.0\nbeta 0.2.0\n");
-    let (ok, out, _) = publish_sh(&ws, &index, "unpublished");
-    assert!(ok);
-    assert_eq!(out, "beta\n", "only beta has no version at all: trusted publishing can't create it");
-}
-
-#[test]
-#[cfg(unix)]
-fn publish_skips_crates_on_the_index() {
-    let (ws, index) = publish_workspace_with_index("publish");
-    let (ok, _, calls) = publish_sh(&ws, &index, "semver");
-    assert!(ok);
-    assert_eq!(calls, "semver-checks check-release -p abc\n", "beta has no earlier release to compare with");
-    let (ok, _, calls) = publish_sh(&ws, &index, "publish");
-    assert!(ok);
-    assert_eq!(calls, "publish --locked -p abc -p beta\n");
-}
-
-#[test]
-#[cfg(unix)]
-fn publish_rerun_carries_on_and_a_finished_release_publishes_nothing() {
-    let (ws, index) = publish_workspace_with_index("publish-rerun");
-    // Stopped after abc reached the index (a rate limit, say): the rerun carries on with beta.
-    write(&index.join("3/a/abc"), &(index_line("abc", "0.1.0") + &index_line("abc", "0.2.0")));
-    let (ok, _, calls) = publish_sh(&ws, &index, "publish");
-    assert!(ok);
-    assert_eq!(calls, "publish --locked -p beta\n");
-
-    // Everything is up: rerunning the release publishes nothing and succeeds.
-    write(&index.join("be/ta/beta"), &index_line("beta", "0.2.0"));
-    let (ok, out, calls) = publish_sh(&ws, &index, "publish");
-    assert!(ok, "{out}");
-    assert!(calls.is_empty(), "a finished release published again: {calls}");
-    let (ok, _, calls) = publish_sh(&ws, &index, "semver");
-    assert!(ok && calls.is_empty());
-}
-
-#[test]
-#[cfg(unix)]
-fn publish_api_checks_released_crates_as_a_minor_release_until_bumped() {
-    let ws = publish_workspace("publish-api");
-    let index = ws.join("index");
-    // `ab` is at its published version (a PR between releases), `abc` is bumped past its release
-    // (a release PR), `beta` has never been published: no baseline.
-    write(&index.join("2/ab"), &index_line("ab", "0.2.0"));
-    write(&index.join("3/a/abc"), &index_line("abc", "0.1.0"));
-
-    let (ok, out, calls) = publish_sh(&ws, &index, "released");
-    assert!(ok && calls.is_empty());
-    assert_eq!(out, "ab 0.2.0\nabc 0.2.0\n", "beta has no release");
-    let (ok, _, calls) = publish_sh(&ws, &index, "api");
-    assert!(ok);
-    assert_eq!(
-        calls, "semver-checks check-release -p ab --release-type minor\nsemver-checks check-release -p abc\n",
-        "an unbumped crate is checked as a minor release, a bumped one as its bump"
-    );
-}
-
 /// Runs preflight.sh at `level` in `ws`, with a gh stand-in that answers 404 for the environments
-/// in `missing` and 200 for the rest. Returns (success, stdout).
+/// in `missing` and 200 for the rest, and a release-plan stand-in (`vars` are its FAKE_* env).
+/// Returns (success, stdout).
 #[cfg(unix)]
-fn preflight_sh(ws: &std::path::Path, index: &std::path::Path, level: &str, missing: &[&str]) -> (bool, String) {
-    let bin = ws.join("bin");
+fn preflight_sh(ws: &std::path::Path, level: &str, missing: &[&str], vars: &[(&str, &str)]) -> (bool, String) {
+    let bin = fake_release_plan(ws);
+    let _ = std::fs::remove_file(ws.join("plan-calls"));
     let mut gh = String::from("#!/bin/sh\ncase \"$2\" in\n");
     for env in missing {
         gh.push_str(&format!("  */environments/{env}) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n"));
     }
     gh.push_str("esac\nexit 0\n");
     write(&bin.join("gh"), &gh);
-    std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("chmod fake gh");
+    executable(&bin.join("gh"));
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
     let out = std::process::Command::new("bash")
         .arg(script("preflight.sh"))
         .arg(level)
         .current_dir(ws)
         .env("PATH", path)
-        .env("CRATES_INDEX", index)
         .env("GITHUB_REPOSITORY", "owner/repo")
+        .env("FAKE_CALLS", ws.join("plan-calls"))
+        .envs(vars.iter().map(|(k, v)| (*k, *v)))
         .output()
         .expect("run preflight.sh");
     (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned())
@@ -1509,26 +1465,31 @@ fn preflight_sh(ws: &std::path::Path, index: &std::path::Path, level: &str, miss
 #[cfg(unix)]
 fn release_preflight_fails_on_unpublished_crates_and_warns_on_missing_environments() {
     let ws = publish_workspace("preflight");
-    let index = ws.join("index");
-    write(&index.join("2/ab"), &index_line("ab", "0.2.0"));
-    write(&index.join("3/a/abc"), &index_line("abc", "0.1.0"));
+    let list = "ab 0.2.0\nabc 0.2.0\nbeta 0.2.0\n";
+    let unpublished = [("FAKE_LIST", list), ("FAKE_UNPUBLISHED", "beta\n")];
 
-    let (ok, out) = preflight_sh(&ws, &index, "error", &["crates-io"]);
+    let (ok, out) = preflight_sh(&ws, "error", &["crates-io"], &unpublished);
     assert!(!ok, "a release fails in its first job:\n{out}");
     assert!(out.contains("::error::crates never published: beta "), "{out}");
     assert!(out.contains("::warning::environment 'crates-io' is missing"), "a missing environment only warns: {out}");
     assert!(!out.contains("'release' is missing"), "{out}");
+    let calls = std::fs::read_to_string(ws.join("plan-calls")).expect("read plan-calls");
+    assert_eq!(calls, "publish list\npublish unpublished\n", "preflight asks release-plan for both lists");
 
-    let (ok, out) = preflight_sh(&ws, &index, "warning", &["crates-io"]);
+    let (ok, out) = preflight_sh(&ws, "warning", &["crates-io"], &unpublished);
     assert!(ok, "a dry run only warns:\n{out}");
     assert!(out.contains("::warning::crates never published: beta "), "{out}");
 
-    write(&index.join("be/ta/beta"), &index_line("beta", "0.1.0"));
-    let (ok, out) = preflight_sh(&ws, &index, "error", &[]);
+    let on_index = [("FAKE_LIST", list), ("FAKE_UNPUBLISHED", "")];
+    let (ok, out) = preflight_sh(&ws, "error", &[], &on_index);
     assert!(ok, "{out}");
     assert!(out.starts_with("release setup: ok (release crates-io;"), "{out}");
 
-    let (ok, out) = preflight_sh(&ws, &index, "Error", &[]);
+    let none_publishable = [("FAKE_LIST", ""), ("FAKE_UNPUBLISHED", "")];
+    let (ok, out) = preflight_sh(&ws, "error", &[], &none_publishable);
+    assert!(ok && out.starts_with("release setup: ok (release"), "no crates-io environment with nothing publishable: {out}");
+
+    let (ok, out) = preflight_sh(&ws, "Error", &[], &none_publishable);
     assert!(!ok && out.is_empty(), "an unknown level is a usage error, not a silent pass: {out}");
 }
 
@@ -1536,77 +1497,17 @@ fn release_preflight_fails_on_unpublished_crates_and_warns_on_missing_environmen
 #[cfg(unix)]
 fn first_publish_publishes_only_crates_the_index_has_never_seen() {
     let ws = publish_workspace("first-publish");
-    let index = ws.join("index");
     // `ab` is up to date and `abc` has an older release: neither is new, so neither goes up with
     // the personal token (abc 0.2.0 waits for the release). `beta` was never published.
-    write(&index.join("2/ab"), &index_line("ab", "0.2.0"));
-    write(&index.join("3/a/abc"), &index_line("abc", "0.1.0"));
-    let (ok, out, calls) = release_sh_with_fake_cargo("first-publish.sh", &ws, &index, &[]);
+    let vars = [("FAKE_UNPUBLISHED", "beta\n"), ("FAKE_LIST", "ab 0.2.0\nabc 0.2.0\nbeta 0.2.0\n")];
+    let (ok, out, calls) = release_sh_with_fake_cargo("first-publish.sh", &ws, &[], &vars);
     assert!(ok, "{out}");
     assert_eq!(calls, "publish --locked -p beta\n");
+    let plan_calls = std::fs::read_to_string(ws.join("plan-calls")).expect("read plan-calls");
+    assert_eq!(plan_calls, "publish unpublished\npublish list\n");
     assert!(out.contains("Never published (1): beta "), "{out}");
     assert!(out.contains("https://crates.io/crates/beta/settings/new-trusted-publisher"), "{out}");
     assert!(out.contains("Repository owner: owner   Repository name: repo"), "{out}");
-}
-
-#[test]
-#[cfg(unix)]
-fn publish_is_a_no_op_when_no_crate_opts_in() {
-    let ws = scratch("publish-none");
-    write(&ws.join("Cargo.toml"), "[package]\nname = \"solo\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n");
-    write(&ws.join("src/lib.rs"), "");
-    let index = ws.join("index");
-    for cmd in ["list", "pending", "package", "semver", "released", "api", "publish", "unpublished"] {
-        let (ok, _, calls) = publish_sh(&ws, &index, cmd);
-        assert!(ok, "{cmd} failed with nothing publishable");
-        assert!(calls.is_empty(), "{cmd} ran cargo with nothing publishable: {calls}");
-    }
-}
-
-#[test]
-#[cfg(unix)]
-fn publish_stops_when_the_index_cannot_be_read() {
-    let ws = publish_workspace("publish-down");
-    // A port nothing listens on: the lookup fails, which must never read as "not published".
-    let port = std::net::TcpListener::bind("127.0.0.1:0").expect("bind").local_addr().expect("addr").port();
-    let index = std::path::PathBuf::from(format!("http://127.0.0.1:{port}"));
-    for cmd in ["pending", "semver", "released", "api", "publish"] {
-        let (ok, _, calls) = publish_sh(&ws, &index, cmd);
-        assert!(!ok, "{cmd} succeeded without the index");
-        assert!(calls.is_empty(), "{cmd} ran cargo without the index: {calls}");
-    }
-}
-
-// A crate can package a generated, gitignored file, which cargo counts as uncommitted. publish.sh checks the tree itself instead: a clean tree (ignored files aside) passes
-// --allow-dirty, and a modified or untracked file stops the run before cargo.
-#[test]
-#[cfg(unix)]
-fn publish_allows_ignored_files_but_stops_on_uncommitted_changes() {
-    let ws = publish_workspace("publish-dirty");
-    let index = ws.join("index");
-    write(&ws.join(".gitignore"), "/index/\n/calls\n/fake-cargo\n/target/\n/ab/dist/\n");
-    git(&ws, &["init", "-q"]);
-    git(&ws, &["add", "-A"]);
-    git(&ws, &["commit", "-qm", "init"]);
-    write(&ws.join("ab/dist/index.html"), "<!doctype html>");
-
-    for (cmd, expected) in [
-        ("package", "package --locked --allow-dirty -p ab -p abc -p beta\n"),
-        ("publish", "publish --locked --allow-dirty -p ab -p abc -p beta\n"),
-    ] {
-        let (ok, out, calls) = publish_sh(&ws, &index, cmd);
-        assert!(ok, "{cmd} failed on a clean tree: {out}");
-        assert_eq!(calls, expected, "an ignored file is not a change");
-    }
-
-    write(&ws.join("beta/src/lib.rs"), "pub fn edited() {}\n");
-    write(&ws.join("notes.txt"), "untracked");
-    for cmd in ["package", "publish"] {
-        let (ok, _, calls) = publish_sh(&ws, &index, cmd);
-        assert!(!ok, "{cmd} ran with uncommitted changes");
-        assert!(calls.is_empty(), "{cmd} ran cargo with uncommitted changes: {calls}");
-    }
-    let _ = std::fs::remove_dir_all(&ws);
 }
 
 #[test]
@@ -1631,8 +1532,9 @@ fn set_version_rewrites_the_workspace_version_and_internal_pins() {
     assert_eq!(run("1.2").status.code(), Some(2), "a malformed version is refused");
 }
 
-// The release-PR flow (README "Releases"): changelog.sh, release.sh and notes.sh,
-// run against throwaway git repositories with a local bare origin and stand-ins for cargo and gh.
+// The release-PR flow (README "Releases"): release.sh and notes.sh,
+// run against throwaway git repositories with a local bare origin and stand-ins for cargo, gh and
+// release-plan.
 
 /// Runs `git args` in `dir` with a fixed identity; panics on failure. Returns stdout.
 #[cfg(unix)]
@@ -1689,33 +1591,6 @@ fn release_repo(name: &str, changelog: &str) -> reseetz_testkit::Scratch {
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-qm", "init"]);
     dir
-}
-
-#[test]
-#[cfg(unix)]
-fn changelog_cut_moves_unreleased_entries_under_the_version() {
-    let dir = scratch("changelog");
-    write(&dir.join("CHANGELOG.md"), CHANGELOG);
-    let (code, _, err) = release_script(&dir, "changelog.sh", &["cut", "0.2.0", "2026-12-11"], &[]);
-    assert_eq!(code, Some(0), "{err}");
-    let got = std::fs::read_to_string(dir.join("CHANGELOG.md")).expect("read CHANGELOG.md");
-    assert_eq!(
-        got,
-        "# Changelog\n\n## [Unreleased]\n\n## [0.2.0] - 2026-12-11\n\n### Fixed\n\n- the thing\n\n## [0.1.0] - 2026-01-01\n\n- first\n"
-    );
-    let (_, out, _) = release_script(&dir, "changelog.sh", &["section", "0.2.0"], &[]);
-    assert_eq!(out, "### Fixed\n\n- the thing\n", "section is trimmed of blank lines");
-    let (_, out, _) = release_script(&dir, "changelog.sh", &["section", "0.1.0"], &[]);
-    assert_eq!(out, "- first\n");
-
-    // Unreleased is now empty, and 0.2.0 exists: both refuse.
-    let (code, _, err) = release_script(&dir, "changelog.sh", &["cut", "0.3.0", "2026-12-12"], &[]);
-    assert_eq!(code, Some(1));
-    assert!(err.contains("nothing under"), "{err}");
-    write(&dir.join("CHANGELOG.md"), &CHANGELOG.replace("## [0.1.0]", "## [0.2.0]"));
-    let (code, _, err) = release_script(&dir, "changelog.sh", &["cut", "0.2.0", "2026-12-12"], &[]);
-    assert_eq!(code, Some(1));
-    assert!(err.contains("already has a [0.2.0]"), "{err}");
 }
 
 /// AGENTS.md is read on every agent turn, so its size is a cost on every turn: it keeps its
@@ -1840,50 +1715,6 @@ fn readme_route_table_matches_the_router() {
     assert_eq!(readme, router, "README \"### API\" and the router (reseetz-server api.rs) list different routes");
 }
 
-/// changelog.d/ fragments fold into the release section by kind, after Unreleased's own entries
-/// and in file-name order; the fragments are deleted, and a malformed one stops the cut.
-#[test]
-#[cfg(unix)]
-fn changelog_cut_folds_fragments_in_by_kind_and_deletes_them() {
-    let dir = scratch("changelog-fragments");
-    write(&dir.join("CHANGELOG.md"), CHANGELOG);
-    write(&dir.join("changelog.d/README.md"), "not a fragment\n");
-    write(&dir.join("changelog.d/b-retry.fixed.md"), "- retry \\[no longer\\] panics\n");
-    write(&dir.join("changelog.d/a-cache.fixed.md"), "- cache\n  keeps its entries\n");
-    write(&dir.join("changelog.d/zz-api.added.md"), "- a new API\n");
-    let (code, _, err) = release_script(&dir, "changelog.sh", &["check"], &[]);
-    assert_eq!(code, Some(0), "{err}");
-    let (code, _, err) = release_script(&dir, "changelog.sh", &["cut", "0.2.0", "2026-12-12"], &[]);
-    assert_eq!(code, Some(0), "{err}");
-    let (_, out, _) = release_script(&dir, "changelog.sh", &["section", "0.2.0"], &[]);
-    assert_eq!(out, "### Added\n\n- a new API\n\n### Fixed\n\n- the thing\n- cache\n  keeps its entries\n- retry \\[no longer\\] panics\n");
-    let left: Vec<_> =
-        std::fs::read_dir(dir.join("changelog.d")).expect("read changelog.d").map(|e| e.expect("entry").file_name()).collect();
-    assert_eq!(left, ["README.md"], "the fragments are folded in and deleted");
-
-    // Fragments alone are enough to cut: Unreleased is empty now.
-    write(&dir.join("changelog.d/later.changed.md"), "- later\n");
-    let (code, _, err) = release_script(&dir, "changelog.sh", &["cut", "0.3.0", "2026-12-13"], &[]);
-    assert_eq!(code, Some(0), "{err}");
-    let (_, out, _) = release_script(&dir, "changelog.sh", &["section", "0.3.0"], &[]);
-    assert_eq!(out, "### Changed\n\n- later\n");
-
-    // A badly named or written fragment, or an entry outside a known heading, stops the cut.
-    write(&dir.join("changelog.d/x.misc.md"), "- x\n");
-    write(&dir.join("changelog.d/y.fixed.md"), "prose\n");
-    let (code, _, err) = release_script(&dir, "changelog.sh", &["cut", "0.4.0", "2026-12-14"], &[]);
-    assert_eq!(code, Some(1));
-    assert!(err.contains("x.misc.md: name it") && err.contains("y.fixed.md: write '- ' bullets"), "{err}");
-    std::fs::remove_file(dir.join("changelog.d/x.misc.md")).expect("rm");
-    std::fs::remove_file(dir.join("changelog.d/y.fixed.md")).expect("rm");
-    let text = std::fs::read_to_string(dir.join("CHANGELOG.md")).expect("read CHANGELOG.md");
-    write(&dir.join("CHANGELOG.md"), &text.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Notes\n\n- x\n"));
-    write(&dir.join("changelog.d/z.fixed.md"), "- z\n");
-    let (code, _, err) = release_script(&dir, "changelog.sh", &["cut", "0.4.0", "2026-12-14"], &[]);
-    assert_eq!(code, Some(1));
-    assert!(err.contains("unknown heading under Unreleased: ### Notes"), "{err}");
-}
-
 /// apps/reseetz/Cargo.toml's `cargo binstall` templates name the archive package-cli.sh builds and the
 /// binary inside it; a template that drifts from the archive layout fails the check.
 #[test]
@@ -1981,12 +1812,15 @@ fn license_is_one_choice_everywhere() {
     assert_eq!((code, out.trim()), (Some(0), brew.as_str()), "{err}");
 }
 
+/// The section a stand-in release-plan prints for the release's version.
+#[cfg(unix)]
+const RELEASE_SECTION: &str = "### Added\n\n- a new API\n\n### Fixed\n\n- the thing\n";
+
 /// A repo (`release_repo`) pushed to a local bare origin, and stand-ins for cargo and gh that
-/// record their arguments (gh also keeps the PR body) in the origin's directory as `calls`.
-/// Returns (repo, origin, env).
+/// record their arguments (gh also keeps the PR body) in the origin's directory as `calls`, plus
+/// a stand-in release-plan (`fake_release_plan_env`). Returns (repo, origin, env).
 #[cfg(unix)]
 fn release_pr_setup(name: &str, changelog: &str) -> (reseetz_testkit::Scratch, reseetz_testkit::Scratch, Vec<(String, String)>) {
-    use std::os::unix::fs::PermissionsExt;
     let dir = release_repo(name, changelog);
     let origin = scratch(&format!("{name}-origin"));
     git(&dir, &["init", "-q", "--bare", origin.to_str().expect("utf-8 path")]);
@@ -2006,9 +1840,10 @@ fn release_pr_setup(name: &str, changelog: &str) -> (reseetz_testkit::Scratch, r
     ] {
         let fake = origin.join(tool);
         write(&fake, &body);
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod fake");
+        executable(&fake);
         env.push((tool.to_uppercase(), fake.display().to_string()));
     }
+    env.extend(fake_release_plan_env(&origin, &[("FAKE_SECTION", RELEASE_SECTION)]));
     (dir, origin, env)
 }
 
@@ -2024,26 +1859,24 @@ fn release_opens_a_pr_from_a_release_branch_and_never_tags() {
     let (code, _, err) = release_script(&dir, "release.sh", &["0.2.0"], &env);
     assert_eq!(code, Some(0), "{err}");
 
-    // The branch is on origin with the version, the pins and the changelog moved; no tag anywhere.
+    // The branch is on origin with the version and the pins; release-plan cut the changelog; no
+    // tag anywhere.
     let branch = git(&origin, &["rev-parse", "refs/heads/release/v0.2.0"]);
     assert_eq!(git(&origin, &["log", "-1", "--format=%s", &branch]), "Release v0.2.0");
     let toml = git(&origin, &["show", &format!("{branch}:Cargo.toml")]);
     assert!(toml.contains("[workspace.package]\nversion = \"0.2.0\"\n") && toml.contains("version = \"=0.2.0\""));
-    assert!(
-        git(&origin, &["show", &format!("{branch}:CHANGELOG.md")])
-            .contains("## [Unreleased]\n\n## [0.2.0] - 2026-12-11\n\n### Added\n\n- a new API\n\n### Fixed\n")
-    );
-    assert_eq!(git(&origin, &["ls-tree", "--name-only", &branch, "changelog.d/"]), "", "the release commit deletes the fragments");
     assert_eq!(git(&origin, &["tag", "-l"]), "", "the release workflow makes the tag, not release.sh");
     assert_eq!(git(&dir, &["tag", "-l"]), "");
 
+    let plan_calls = std::fs::read_to_string(origin.join("plan-calls")).expect("read plan-calls");
+    assert_eq!(plan_calls, "changelog cut 0.2.0 2026-12-11\nchangelog section 0.2.0\n");
     let calls = std::fs::read_to_string(origin.join("calls")).expect("read calls");
     assert!(calls.contains("cargo update --workspace --offline\n"), "{calls}");
     assert!(
         calls.contains("gh pr create --base main --head release/v0.2.0 --title Release v0.2.0 --body-file ")
-            && calls.ends_with(
-                "### Fixed\n\n- the thing\n\n---\n\nMerge once the Release workflow's dry run on this PR passes: merging publishes v0.2.0.\n"
-            ),
+            && calls.ends_with(&format!(
+                "{RELEASE_SECTION}\n---\n\nMerge once the Release workflow's dry run on this PR passes: merging publishes v0.2.0.\n"
+            )),
         "the PR body is the changelog section and when to merge: {calls}"
     );
 
@@ -2080,7 +1913,8 @@ fn release_refuses_a_dirty_tree_an_existing_tag_or_an_empty_changelog() {
     assert_eq!(pushed(&dir), "");
 
     let (dir, _origin, env) = release_pr_setup("release-empty", "# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n- first\n");
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let mut env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    env.push(("FAKE_CUT_RC", "1"));
     let (code, _, err) = release_script(&dir, "release.sh", &["0.2.0"], &env);
     assert_eq!(code, Some(1));
     assert!(err.contains("nothing under"), "{err}");
@@ -2096,10 +1930,14 @@ fn notes_cover_an_untagged_commit() {
     write(&dir.join("CHANGELOG.md"), &CHANGELOG.replace("## [Unreleased]\n", "## [Unreleased]\n\n## [0.2.0] - 2026-12-11\n"));
     git(&dir, &["commit", "-qam", "fix the thing"]);
     let head = git(&dir, &["rev-parse", "HEAD"]);
-    let (code, out, err) = release_script(&dir, "notes.sh", &["v0.2.0", &head], &[("GITHUB_REPOSITORY", "o/r")]);
+    let env = fake_release_plan_env(&dir, &[("FAKE_SECTION", "### Fixed\n\n- the thing\n"), ("GITHUB_REPOSITORY", "o/r")]);
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let (code, out, err) = release_script(&dir, "notes.sh", &["v0.2.0", &head], &env);
     assert_eq!(code, Some(0), "{err}");
     assert!(out.starts_with("### Fixed\n\n- the thing\n\n## Changes since v0.1.0\n\n- fix the thing ("), "{out}");
     assert!(out.contains("https://github.com/o/r/releases/download/v0.2.0/"));
+    let plan_calls = std::fs::read_to_string(dir.join("plan-calls")).expect("read plan-calls");
+    assert_eq!(plan_calls, "changelog section 0.2.0\n");
 }
 
 /// `scripts/leak-check.sh <cmd>` with its own temp dir, so the entries these checks plant never

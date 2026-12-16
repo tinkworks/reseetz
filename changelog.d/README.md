@@ -1,7 +1,7 @@
 # Changelog fragments
 
 One file per user-visible change, folded into [CHANGELOG.md](../CHANGELOG.md) at release
-(`scripts/release/release.sh`, through `scripts/release/changelog.sh cut`). A shared
+(`scripts/release/release.sh`, through `release-plan changelog cut`). A shared
 `## [Unreleased]` list conflicted between parallel PRs; separate files never do.
 
 - **Name:** `<slug>.<kind>.md`, where kind is `added`, `changed`, `deprecated`, `removed`,
@@ -13,5 +13,5 @@ One file per user-visible change, folded into [CHANGELOG.md](../CHANGELOG.md) at
   (`crates/`, `apps/`) and still has nothing to tell users takes the
   `no-changelog` label or a `No changelog: <reason>` line in its body.
 
-`scripts/release/changelog.sh check` checks the names and bodies; the `Changelog` workflow runs it
-with the fragment rule (`scripts/ci/fragment.sh`).
+`release-plan changelog check` checks the names and bodies; the `Changelog` workflow runs it
+with the requirement rule (`release-plan changelog need`).

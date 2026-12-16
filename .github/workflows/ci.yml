@@ -129,7 +129,8 @@ jobs:
         id: released
         if: github.event_name == 'pull_request'
         run: |
-          crates=$(bash scripts/release/publish.sh released)
+          plan=$(scripts/ci/pinned-binary.sh tinkworks/release-plan)
+          crates=$("$plan" publish released)
           echo "${crates:-none}"
           echo "crates=$(paste -sd, - <<<"$crates")" >> "$GITHUB_OUTPUT"
 
@@ -331,7 +332,7 @@ jobs:
           RUSTFLAGS: -D warnings
 
   # crates.io semver: a PR must not break the public API of a crate that is already published
-  # (scripts/release/publish.sh api; README "Releases → crates.io"). An intended
+  # (release-plan publish api; README "Releases → crates.io"). An intended
   # break: label the PR `breaking-change` and re-run this job (the label is read at run time, so a
   # re-run sees it). It starts only once a crate has a release, which `static` looks up: until then
   # it would hold a runner to find nothing.
@@ -376,7 +377,9 @@ jobs:
           tool: ${{ steps.tools.outputs.list }}
       - name: No accidental breaking change
         if: steps.label.outputs.check == 'true'
-        run: bash scripts/release/publish.sh api
+        run: |
+          plan=$(scripts/ci/pinned-binary.sh tinkworks/release-plan)
+          "$plan" publish api
 
   # Pre-push attestations (docs/attest.md): verifies the gate's signed statement for the PR head
   # (refs/attest/<sha>) against the base's signer allowlist and the gate's plan for this change, and

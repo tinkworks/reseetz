@@ -27,9 +27,10 @@ Merging the release PR publishes a release, or pushing a `vX.Y.Z[-pre]` tag does
 ### crates.io
 
 No crate publishes to crates.io today. Root `Cargo.toml` sets `[workspace.package] publish = false`,
-and every crate inherits it with `publish.workspace = true`, so `scripts/release/publish.sh` finds
-nothing publishable and every command is a no-op. A crate opts in by dropping `publish.workspace =
-true` from its `Cargo.toml`.
+and every crate inherits it with `publish.workspace = true`, so release-plan finds nothing
+publishable and every command is a no-op. A crate opts in by dropping `publish.workspace = true`
+from its `Cargo.toml`. release-plan is the pinned binary in `ci/tools.txt`
+(`scripts/ci/pinned-binary.sh tinkworks/release-plan`).
 
 Once a crate opts in, before the first release:
 
@@ -39,7 +40,6 @@ Once a crate opts in, before the first release:
 - Add a trusted publisher for each crate (crates.io → the crate → Settings → Trusted Publishing):
   repository `tinkworks/reseetz`, workflow `release.yml`, environment `crates-io`. The
   `setup-github.sh` environments cover the GitHub side.
-- `scripts/release/publish.sh` needs bash 4.4 or newer (macOS: `brew install bash`).
 
 ## Normal release
 
@@ -55,7 +55,7 @@ It then:
 2. Runs `scripts/release/set-version.sh X.Y.Z`: rewrites `[workspace.package] version` and the exact
    `=X.Y.Z` pins on internal path dependencies in root `Cargo.toml`.
 3. Refreshes both lockfiles without upgrading anything: `cargo update --workspace --offline`.
-4. Runs `scripts/release/changelog.sh cut X.Y.Z <date>`: folds `changelog.d/` fragments and any
+4. Runs `release-plan changelog cut X.Y.Z <date>`: folds `changelog.d/` fragments and any
    `## [Unreleased]` entries into `## [X.Y.Z] - <date>`, deletes the fragments and leaves Unreleased
    empty. `RELEASE_DATE` overrides today's UTC date.
 5. Commits `Release vX.Y.Z`, pushes the branch, and opens a PR titled `Release vX.Y.Z` whose body
@@ -97,7 +97,7 @@ commit. Then:
   versions), attests it and verifies it; `homebrew` updates `tinkworks/homebrew-tap` for stable
   versions unless `HOMEBREW_TAP=false`; `crates-io` runs when a crate is publishable, uses crates.io
   trusted publishing (OIDC token, no stored registry secret), checks for accidental breaking changes
-  with `cargo semver-checks`, and publishes pending crates with `scripts/release/publish.sh publish`.
+  with `cargo semver-checks`, and publishes pending crates with `release-plan publish`.
 
 ## Manual path
 
@@ -119,7 +119,7 @@ which waits for CI on that commit.
 
 User-visible changes add a fragment described in [changelog.d/README.md](changelog.d/README.md):
 `changelog.d/<slug>.<kind>.md` with `kind` one of `added`, `changed`, `deprecated`, `removed`,
-`fixed`, `security`. `scripts/release/changelog.sh check` checks names and bodies (`cut` folds
+`fixed`, `security`. `release-plan changelog check` checks names and bodies (`cut` folds
 fragments at release, `section` prints a version's entries).
 
 ## What not to do
