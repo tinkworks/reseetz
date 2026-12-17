@@ -73,7 +73,6 @@ paths = [
     "docs/benchmarks.md",
     "docs/receipt-examples/**",
     "scripts/ci/actionlint.sh",
-    "scripts/ci/changes.sh",
     "scripts/ci/ci-setup.sh",
     "scripts/ci/flaky.sh",
     "scripts/ci/pinned-binary.sh",
@@ -105,7 +104,6 @@ paths = [
     "ci/tools.txt",
     "crates/reseetz-testkit/**",
     "rust-toolchain.toml",
-    "scripts/ci/changes.sh",
     "scripts/leak-check.sh",
     "scripts/release/**",
 ]

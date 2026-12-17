@@ -1,7 +1,8 @@
 //! `reseetz-classify`: which CI jobs a change needs, each job's inputs, and the run-time read audit.
 //!
 //!   reseetz-classify [--root DIR] classify < paths   # rust=…, tla=…, loom=…, kani=… for a path list
-//!   reseetz-classify [--root DIR] event EVENT        # what a CI event runs (as `EVENT=… changes.sh`)
+//!   reseetz-classify [--root DIR] needs < paths      # `path<TAB>checks` for each path (ci/paths.txt)
+//!   reseetz-classify [--root DIR] event EVENT        # what a CI event runs (pull request, push, dispatch)
 //!   reseetz-classify [--root DIR] inputs [JOB]       # `job<TAB>path` per input, or JOB's paths
 //!   reseetz-classify [--root DIR] audit [--report]   # reads a change could skip; exit 1 on any
 //!   reseetz-classify [--root DIR] trace LOG [--report]  # an strace log's reads the audit missed
@@ -14,8 +15,7 @@ use std::io::{BufRead as _, Read as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "usage: reseetz-classify [--root DIR] (classify | event EVENT | inputs [JOB] | audit [--report] | trace (LOG [--report] | --syscalls))";
+const USAGE: &str = "usage: reseetz-classify [--root DIR] (classify | needs | event EVENT | inputs [JOB] | audit [--report] | trace (LOG [--report] | --syscalls))";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -41,6 +41,18 @@ fn run(mut args: Vec<String>) -> Result<ExitCode, String> {
             let mut paths = String::new();
             std::io::stdin().read_to_string(&mut paths).map_err(|e| format!("stdin: {e}"))?;
             print!("{}", rules::classify(&root, paths.lines())?.render());
+        }
+        ["needs"] => {
+            let rules = rules::Rules::load(&root)?;
+            let mut paths = String::new();
+            std::io::stdin().read_to_string(&mut paths).map_err(|e| format!("stdin: {e}"))?;
+            for path in paths.lines() {
+                if path.is_empty() {
+                    continue;
+                }
+                let words: Vec<&str> = rules.needs(path).iter().map(String::as_str).filter(|c| *c != "-").collect();
+                println!("{path}\t{}", words.join(" "));
+            }
         }
         ["event", name] => print!("{}", event::decide(&root, name)?.render()),
         ["inputs", job @ ..] if job.len() <= 1 => {

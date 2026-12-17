@@ -1,7 +1,6 @@
-# Which local checks a change to a path needs: the list that scripts/ci/changes.sh,
-# crates/reseetz-classify (src/rules.rs) and scripts/prepush.sh (`plan_steps`) read. CI jobs plan
-# from ci-verdict.toml instead; this file is kept for local/prepush use until prepush calls
-# ci-verdict plan.
+# Which local checks a change to a path needs: read by crates/reseetz-classify (src/rules.rs),
+# whose binary scripts/prepush.sh runs (`needs`) and CI jobs use for other jobs (audit). CI's
+# per-job plan comes from ci-verdict.toml.
 #
 # One rule a line: a pattern, then the checks a path it matches needs, separated by spaces. `-`
 # alone means none. `#` starts a comment, also after a rule (strip markers go there: docs/strip.md).
@@ -27,7 +26,7 @@
 #   unsafe   locally: the unsafe-boundary check
 #   prepush  locally: the gate's own tests
 #
-# Rules that read a file stay in code (changes.sh `formal`, rules.rs): a `.rs` file with loom tests
+# Rules that read a file stay in code (rules.rs `formal`): a `.rs` file with loom tests
 # reruns loom, a manifest with the loom dev-dependency too, any source of a crate with Kani
 # harnesses that crate's Kani.
 #
@@ -71,7 +70,6 @@ deny.toml                       rust deny
 # Scripts a Rust job runs, or a test reads.
 scripts/release/*               rust release
 scripts/leak-check.sh           rust release
-scripts/ci/changes.sh           rust release
 scripts/ci/verdict.sh           rust
 scripts/ci/ci-setup.sh          rust
 scripts/ci/pinned-binary.sh     rust

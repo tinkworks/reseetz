@@ -1261,7 +1261,7 @@ fn readme_cannot_link_a_missing_section() {
 }
 
 /// The name prefixes CI's `test` job skips on a pull request that changes none of the release
-/// tests' inputs (`.github/workflows/ci.yml`, `release_tests` in scripts/ci/changes.sh).
+/// tests' inputs (`.github/workflows/ci.yml`, `release` in ci-verdict.toml).
 const RELEASE_TEST_PREFIXES: &[&str] = &["changelog_", "first_publish_", "publish_", "release_", "set_version_"];
 
 /// What a release-script test calls: the helpers that run a script under scripts/release.
@@ -1330,7 +1330,7 @@ fn a_test_named_like_a_release_test_without_the_harness_is_found() {
 // its own repository.
 // CI's `test` job skips the tests named `changelog_`, `first_publish_`, `publish_`, `release_` and
 // `set_version_` on a pull request that changes none of their inputs (`release_tests` in
-// scripts/ci/changes.sh): a release-script test takes one of those names, and no other test does.
+// ci-verdict.toml): a release-script test takes one of those names, and no other test does.
 /// A fresh directory for one test, removed when it drops, on a failed assertion too (reseetz-testkit).
 #[cfg(unix)]
 fn scratch(name: &str) -> reseetz_testkit::Scratch {

@@ -313,7 +313,7 @@ mod tests {
 201   statx(AT_FDCWD</w/repo/apps/reseetz>, "/w/repo/docs/ci.md", AT_STATX_SYNC_AS_STAT, STATX_ALL, 0x7f) = -1 ENOENT (No such file or directory)
 201   newfstatat(AT_FDCWD</w/repo/apps/reseetz>, "../../docs", {st_mode=S_IFDIR|0755, st_size=4096, ...}, 0) = 0
 201   openat(AT_FDCWD</w/repo/apps/reseetz>, "/w/repo/target/ci/build/out.txt", O_RDONLY) = 4</w/repo/target/ci/build/out.txt>
-201   openat(5</w/repo/scripts>, "ci/changes.sh", O_RDONLY) = -1 EACCES (Permission denied)
+201   openat(5</w/repo/scripts>, "ci/verdict.sh", O_RDONLY) = -1 EACCES (Permission denied)
 201   fork() = 300
 300   execve("/usr/bin/git", ["git", "ls-files"], 0x7ffd /* 40 vars */) = 0
 300   openat(AT_FDCWD</w/repo>, ".git/index", O_RDONLY) = 3</w/repo/.git/index>
@@ -337,7 +337,7 @@ mod tests {
             ("docs", Access::Probe),
             ("docs/ci.md", Access::Probe),
             ("gen/out", Access::Probe),
-            ("scripts/ci/changes.sh", Access::Open),
+            ("scripts/ci/verdict.sh", Access::Open),
             ("x\"y", Access::Probe),
         ]
         .map(|(p, a)| (p.to_owned(), a));

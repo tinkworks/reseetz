@@ -173,7 +173,7 @@ Keep them thin: logic stays in safe crates. None yet; to add one, follow `docs/u
 - `crates/reseetz-tokens` — HS256 tokens.
 - `crates/reseetz-attest` — pre-push attestations: tree key, signed statement, signer allowlist, verify; the `reseetz-attest` binary (docs/attest.md).
 - `crates/reseetz-testkit` — test support (dev-dependency only): `Scratch` directories removed on drop.
-- `crates/reseetz-classify` — CI change classifier (the path rules of `ci/paths.txt`, shared with `changes.sh` and `prepush.sh`; a test keeps the matchers in step), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`), and of an strace log of a test run (`trace.rs`, `reads.yml` on main).
+- `crates/reseetz-classify` — CI change classifier (the path rules of `ci/paths.txt`, which `prepush.sh` runs through its `needs` command), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`), and of an strace log of a test run (`trace.rs`, `reads.yml` on main).
 - `crates/reseetz-tls` — rustls (ring) server/client configs, self-signed certs, key file permissions (`keyfile`: the `cfg`-gating example).
 - `crates/reseetz-receipt` — receipt format v1 (docs/receipt.md): build, strictly parse and verify signed receipts, per-part commitments.
 - `crates/reseetz-server` — axum router (`api.rs`), capability table (`methods.rs`) and its MCP front (`mcp.rs`), serve loop (`serve.rs`), Messages API pass-through proxy (`proxy.rs`), capture-time receipt signing (`signing.rs`), state/probes, traffic recorder, `UserStore`.
