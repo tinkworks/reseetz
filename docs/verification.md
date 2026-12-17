@@ -149,7 +149,15 @@ remove the `prev` link check and `ChainMatchesDeclarative` fails.
 
 **Assumed** (not proven): SHA-256 and Ed25519 are abstracted as deterministic injective tuples, so
 collision resistance, one-wayness and unforgeability are assumed -- the attacker copies a signature
-but never makes one. The provider proof is a placeholder: no v1 to v3 receipt has one (`HasProof` is
+but never makes one. The chain relation is tied to the code by the receipt crate's `model` module
+properties: `chain_matches_declarative` (over arbitrary real signed runs, the report accepts exactly
+`IsChain`, with the real link), `chain_gaps_are_recorded` (the report's gaps and total are
+`DeclarativeGaps` and `DeclarativeTotal`), `honest_runs_are_chains` (the relation is not vacuous) and
+`dropped_duplicated_reordered_runs_are_not_chains`. What remains untied: the model's `ChainHash` is
+the `<<signer, seq>>` identity while the code links with SHA-256 of the whole receipt (collision
+resistance assumed), the model's abstract crypto and finite bounds, and the receipt-acceptance
+relation (the model's `Verify`), which the #19 properties and the golden examples tie rather than a
+model test. The provider proof is a placeholder: no v1 to v3 receipt has one (`HasProof` is
 false), so only rule 9's rejection is checked; its internals are out of scope until #15 and #51. The
 verifier is offline and deterministic by construction (it reads the receipt and the disclosure, no
 clock, no network). The model is finite: two signers, three chained receipts each, at most two parts,

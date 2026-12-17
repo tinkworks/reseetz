@@ -2144,4 +2144,278 @@ mod tests {
             .check();
         }
     }
+
+    /// The TLA+ model's declarative chain statements mirrored over real receipts
+    /// (`docs/verification/ReceiptProtocol.tla`, `docs/verification.md`).
+    ///
+    /// Each mirror cites the definition it follows. One concretization is necessary: the
+    /// model's `ChainHash(r) == <<r.signer, r.body.chain.seq>>` is an identity that stands for
+    /// the code's SHA-256 link, justified by the assumed collision resistance of SHA-256
+    /// (verification.md, Assumed). So [`is_chain`] checks the real link,
+    /// `next.body.chain.prev == previous.chain_hash()`, where the model checks
+    /// `rn[i + 1].body.chain.prev = ChainHash(rn[i])`.
+    mod model {
+        use super::*;
+        use tear_pbt::prelude::*;
+        use tear_pbt::property;
+
+        /// One planned receipt of [`arbitrary_runs`].
+        #[derive(Clone, Debug)]
+        struct Planned {
+            chained: bool,
+            messages: bool,
+            seq: u64,
+            refused: u64,
+            prev_kind: u8,
+            arbitrary_prev: [u8; CHAIN_HASH_LEN],
+            second_signer: bool,
+        }
+
+        /// A 32-byte value no receipt of the run produced, for a `prev` that links nowhere.
+        fn any_prev() -> Gen<[u8; CHAIN_HASH_LEN]> {
+            gens::bytes()
+                .min_len(CHAIN_HASH_LEN)
+                .max_len(CHAIN_HASH_LEN)
+                .map(|bytes: Vec<u8>| bytes.try_into().unwrap_or([0u8; CHAIN_HASH_LEN]))
+        }
+
+        /// One planned receipt: v1 (unchained) or v2/v3 (chained), either signer, with a
+        /// `prev` that is the previous receipt's real link, the genesis zeros, or garbage.
+        fn planned() -> Gen<Planned> {
+            gens::tuple((
+                gens::bool(),
+                gens::bool(),
+                gens::u64_range(0..=3),
+                gens::u64_range(0..=3),
+                gens::u8_range(0..=2),
+                any_prev(),
+                gens::bool(),
+            ))
+            .map(|(chained, messages, seq, refused, prev_kind, arbitrary_prev, second_signer)| Planned {
+                chained,
+                messages,
+                seq,
+                refused,
+                prev_kind,
+                arbitrary_prev,
+                second_signer,
+            })
+        }
+
+        /// Arbitrary runs of real signed receipts in generated order: 0 to 5 receipts, each
+        /// v1 or chained (seq 0..=3, refused 0..=3), so duplicates and reorders arise from
+        /// the independent choices, as the model's run over its receipt pool.
+        fn arbitrary_runs() -> Gen<Vec<Receipt>> {
+            gens::vec(planned(), 0..=5).map(|steps| {
+                let mut run: Vec<Receipt> = Vec::new();
+                for step in steps {
+                    let mut body = if step.chained && step.messages { cut_exchange_body() } else { valid_body() };
+                    if step.chained {
+                        let prev = match step.prev_kind {
+                            0 => run.last().map_or([0u8; CHAIN_HASH_LEN], Receipt::chain_hash),
+                            1 => [0u8; CHAIN_HASH_LEN],
+                            _ => step.arbitrary_prev,
+                        };
+                        body.chain = Some(ChainFields { seq: step.seq, prev, refused: step.refused });
+                    }
+                    let seed = if step.second_signer { 2 } else { 1 };
+                    run.push(build_signed(&body, seed));
+                }
+                run
+            })
+        }
+
+        /// `IsChain(rn)` (ReceiptProtocol.tla line 529): every receipt chained, all the same
+        /// signer, `seq + 1` each step, each `prev` the previous link, and a first receipt at
+        /// seq 0 linking to genesis (a window's first `prev` is unchecked).
+        fn is_chain(run: &[Receipt]) -> bool {
+            let Some(first) = run.first() else {
+                return true;
+            };
+            if !run.iter().all(|receipt| receipt.signer == first.signer) {
+                return false;
+            }
+            if !run.iter().all(|receipt| receipt.body.chain.is_some()) {
+                return false;
+            }
+            for pair in run.windows(2) {
+                let [previous, next] = pair else {
+                    continue;
+                };
+                let (Some(previous_chain), Some(next_chain)) = (&previous.body.chain, &next.body.chain) else {
+                    return false;
+                };
+                if previous_chain.seq.checked_add(1) != Some(next_chain.seq) {
+                    return false;
+                }
+                if next_chain.prev != previous.chain_hash() {
+                    return false;
+                }
+            }
+            let Some(first_chain) = &first.body.chain else {
+                return false;
+            };
+            first_chain.seq != 0 || first_chain.prev == [0u8; CHAIN_HASH_LEN]
+        }
+
+        /// `DeclarativeGaps(rn)` (line 595): over the chained subsequence, one entry per
+        /// receipt with `refused > 0`, after the previous chained seq (`None` before genesis,
+        /// `seq - 1` for a window's first).
+        fn declarative_gaps(run: &[Receipt]) -> Vec<ChainGap> {
+            let mut gaps = Vec::new();
+            let mut previous_seq: Option<u64> = None;
+            for receipt in run {
+                let Some(chain) = &receipt.body.chain else {
+                    continue;
+                };
+                if chain.refused > 0 {
+                    let after_seq = previous_seq.or_else(|| chain.seq.checked_sub(1));
+                    gaps.push(ChainGap { after_seq, seq: chain.seq, refused: chain.refused });
+                }
+                previous_seq = Some(chain.seq);
+            }
+            gaps
+        }
+
+        /// `DeclarativeTotal(rn)` (line 601): the chained receipts' refused sum, saturating
+        /// as the Rust report does (the model sums exact integers).
+        fn declarative_total(run: &[Receipt]) -> u64 {
+            run.iter().filter_map(|receipt| receipt.body.chain.as_ref()).map(|chain| chain.refused).fold(0, u64::saturating_add)
+        }
+
+        /// A chain of real receipts: one signer, contiguous seq from `start` (0: genesis;
+        /// above 0: a window), each `prev` the previous link, arbitrary refused counts.
+        fn honest_run(start: u64, steps: Vec<(bool, u64)>) -> Vec<Receipt> {
+            let mut run: Vec<Receipt> = Vec::new();
+            let mut seq = start;
+            let mut prev = [0u8; CHAIN_HASH_LEN];
+            for (messages, refused) in steps {
+                let mut body = if messages { cut_exchange_body() } else { valid_body() };
+                body.chain = Some(ChainFields { seq, prev, refused });
+                let receipt = build_signed(&body, 1);
+                prev = receipt.chain_hash();
+                seq = seq.checked_add(1).unwrap_or(seq);
+                run.push(receipt);
+            }
+            run
+        }
+
+        /// Honest chains of one to five receipts, from genesis or a window start.
+        fn honest_chains() -> Gen<Vec<Receipt>> {
+            gens::tuple((gens::u64_range(0..=3), gens::vec(gens::tuple((gens::bool(), gens::u64_range(0..=3))), 1..=5)))
+                .map(|(start, steps)| honest_run(start, steps))
+        }
+
+        /// A way to attack an honest chain, as the model's attacker does: drop a receipt,
+        /// duplicate one, or reorder two.
+        #[derive(Clone, Copy, Debug)]
+        enum Mutation {
+            Drop(usize),
+            Duplicate(usize),
+            Swap(usize, usize),
+        }
+
+        /// A generated honest chain of at least three and one mutation of it. A drop is an
+        /// interior receipt: dropping the first leaves a window and dropping the last a
+        /// prefix, both legitimately chains (`IsChain` accepts them), so they are no attack.
+        fn mutated_chains() -> Gen<(Vec<Receipt>, Mutation)> {
+            gens::tuple((
+                gens::vec(gens::tuple((gens::bool(), gens::u64_range(0..=3))), 3..=5),
+                gens::usize_range(0..=usize::MAX),
+                gens::usize_range(0..=usize::MAX),
+                gens::u8_range(0..=2),
+            ))
+            .map(|(steps, at, other, kind)| {
+                let run = honest_run(0, steps);
+                let len = run.len();
+                let interior = len.saturating_sub(2);
+                let mutation = match kind {
+                    0 => Mutation::Drop(at.checked_rem(interior).unwrap_or(0).saturating_add(1)),
+                    1 => Mutation::Duplicate(at.checked_rem(len).unwrap_or(0)),
+                    _ => {
+                        let first = at.checked_rem(len).unwrap_or(0);
+                        let offset = other.checked_rem(len.saturating_sub(1)).unwrap_or(0);
+                        let second = first.wrapping_add(offset).wrapping_add(1).checked_rem(len).unwrap_or(0);
+                        Mutation::Swap(first, second)
+                    }
+                };
+                (run, mutation)
+            })
+        }
+
+        /// Applies a mutation to a run.
+        fn mutated(run: &[Receipt], mutation: Mutation) -> Vec<Receipt> {
+            let mut out = run.to_vec();
+            match mutation {
+                Mutation::Drop(index) => {
+                    if index < out.len() {
+                        out.remove(index);
+                    }
+                }
+                Mutation::Duplicate(index) => {
+                    if let Some(receipt) = out.get(index).cloned() {
+                        out.insert(index, receipt);
+                    }
+                }
+                Mutation::Swap(first, second) => {
+                    if first < out.len() && second < out.len() {
+                        out.swap(first, second);
+                    }
+                }
+            }
+            out
+        }
+
+        /// `ChainMatchesDeclarative` (line 795), over real receipts and the real hash: the
+        /// report accepts exactly the runs the declarative `IsChain` accepts.
+        #[test]
+        fn chain_matches_declarative() {
+            property(arbitrary_runs(), |_cx, run: Vec<Receipt>| {
+                let report = verify_chain(&run);
+                prop_assert_eq!(report.is_valid(), is_chain(&run));
+                prop_assert_eq!(report.problems.is_empty(), is_chain(&run));
+            })
+            .check();
+        }
+
+        /// `ChainGapsAreRecorded` (line 800): the report's gaps and total are the declarative
+        /// ones.
+        #[test]
+        fn chain_gaps_are_recorded() {
+            property(arbitrary_runs(), |_cx, run: Vec<Receipt>| {
+                let report = verify_chain(&run);
+                prop_assert_eq!(report.gaps, declarative_gaps(&run));
+                prop_assert_eq!(report.total_refused, declarative_total(&run));
+            })
+            .check();
+        }
+
+        /// The other direction of `ChainMatchesDeclarative`: an honest chain is accepted, so
+        /// the two sides cannot both be vacuously false.
+        #[test]
+        fn honest_runs_are_chains() {
+            property(honest_chains(), |_cx, run: Vec<Receipt>| {
+                prop_assert!(!run.is_empty());
+                prop_assert!(is_chain(&run));
+                let report = verify_chain(&run);
+                prop_assert!(report.is_valid(), "{report:?}");
+                prop_assert!(report.problems.is_empty());
+            })
+            .check();
+        }
+
+        /// The attacker half of `ChainMatchesDeclarative`: a dropped (interior), duplicated
+        /// or reordered receipt of an honest chain is not a chain and is rejected.
+        #[test]
+        fn dropped_duplicated_reordered_runs_are_not_chains() {
+            property(mutated_chains(), |_cx, (run, mutation): (Vec<Receipt>, Mutation)| {
+                let attacked = mutated(&run, mutation);
+                let report = verify_chain(&attacked);
+                prop_assert!(!is_chain(&attacked), "{mutation:?} still a chain");
+                prop_assert!(!report.is_valid(), "{mutation:?}: {report:?}");
+                prop_assert_eq!(report.is_valid(), is_chain(&attacked));
+            })
+            .check();
+        }
+    }
 }
