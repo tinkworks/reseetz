@@ -73,6 +73,10 @@ pub const COMMITMENT_LEN: usize = 32;
 pub const CHAIN_HASH_LEN: usize = 32;
 /// Length of a per-part salt.
 pub const SALT_LEN: usize = 32;
+/// Length of a notary's Ed25519 public key, in the identity the provider-proof version names.
+pub const NOTARY_KEY_LEN: usize = 32;
+/// Longest notary host name, in bytes (a DNS name's limit).
+pub const MAX_NOTARY_HOST_BYTES: usize = 253;
 /// Domain separator hashed before a part's CBOR array.
 pub const PART_DOMAIN: &[u8] = b"reseetz-part-v1\0";
 /// Domain separator at the start of every signed message.
@@ -165,6 +169,9 @@ pub enum Error {
     /// Rule 8: the disclosed salt and content do not hash to the commitment at that index.
     #[error("disclosed part does not match its commitment")]
     CommitmentMismatch,
+    /// The notary identity's host is not a lowercase DNS name of 1-253 bytes (no normalization).
+    #[error("the notary host is not a lowercase DNS name")]
+    BadNotaryHost,
 }
 
 /// What was captured about one exchange: the request line without its query, the response
@@ -635,6 +642,62 @@ pub fn verify_chain(receipts: &[Receipt]) -> ChainReport {
         previous = Some((chain.seq, receipt.chain_hash()));
     }
     report
+}
+
+/// Who attested a provider proof: the notary's host name and Ed25519 public key, the identity a
+/// verifier allowlists (docs/receipt.md, "The notary's identity"). The decision is
+/// verifier-chosen trust: a verifier accepts only notaries on its own list, so a notary the user
+/// runs proves nothing to a reviewer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotaryIdentity {
+    /// The notary's host name, lowercase DNS form (1-253 bytes, labels of 1-63).
+    pub host: String,
+    /// The notary's Ed25519 public key.
+    pub public_key: [u8; NOTARY_KEY_LEN],
+}
+
+impl NotaryIdentity {
+    /// Checks the host against the spec's range. The key is 32 bytes by its type.
+    pub fn validate(&self) -> Result<(), Error> {
+        check_notary_host(&self.host)
+    }
+
+    /// The canonical encoding: one CBOR map of the profile with keys 1 (host, text) and 2
+    /// (public key, 32 bytes).
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.validate()?;
+        let mut out = Vec::new();
+        cbor::write_head(&mut out, cbor::MAP_BASE, 2);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_text(&mut out, &self.host);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_bytes(&mut out, &self.public_key);
+        Ok(out)
+    }
+
+    /// Parses exactly what [`encode`](Self::encode) writes: one map with keys 1 and 2, a host in
+    /// range and a 32-byte key, and nothing after it. Never panics on any input.
+    pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
+        let item = cbor::decode(bytes)?;
+        let fields = fields(&item, "notary", &[1, 2])?;
+        let [host_item, key_item] = fields[..] else {
+            return Err(Error::UnexpectedField("notary"));
+        };
+        let host = text(host_item, "notary host")?.to_owned();
+        check_notary_host(&host)?;
+        let mut public_key = [0u8; NOTARY_KEY_LEN];
+        public_key.copy_from_slice(bytes_of(key_item, "notary public key", NOTARY_KEY_LEN)?);
+        Ok(NotaryIdentity { host, public_key })
+    }
+}
+
+/// Whether `host` is a lowercase DNS name: 1-253 bytes, labels of 1-63 of lowercase letters,
+/// digits and `-`, no label starting or ending with `-`, no empty label. A writer refuses anything
+/// else; it never lowercases or otherwise normalizes (docs/receipt.md).
+fn check_notary_host(host: &str) -> Result<(), Error> {
+    let ascii = host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
+    let labels = host.split('.').all(|label| (1..=63).contains(&label.len()) && !label.starts_with('-') && !label.ends_with('-'));
+    if (1..=MAX_NOTARY_HOST_BYTES).contains(&host.len()) && ascii && labels { Ok(()) } else { Err(Error::BadNotaryHost) }
 }
 
 /// The message a receipt signature covers:
@@ -1514,11 +1577,115 @@ mod tests {
         assert_eq!(parsed.check_disclosed(0, PART_KIND_REQUEST_BODY, &[0x11u8; SALT_LEN], &big), Err(Error::ContentTooLarge));
     }
 
+    /// The profile map `encode` writes, built by hand with a chosen key length, for the
+    /// rejections only the parser can reach.
+    fn notary_raw(host: &str, key_len: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        cbor::write_head(&mut out, cbor::MAP_BASE, 2);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 1);
+        cbor::write_text(&mut out, host);
+        cbor::write_head(&mut out, cbor::UINT_BASE, 2);
+        cbor::write_bytes(&mut out, &vec![0u8; key_len]);
+        out
+    }
+
+    #[test]
+    fn a_notary_identity_round_trips_and_refuses_what_is_out_of_range() {
+        let ok = NotaryIdentity { host: "mek.example".into(), public_key: [7u8; NOTARY_KEY_LEN] };
+        let bytes = ok.encode().expect("valid");
+        assert_eq!(bytes[0], 0xa2, "a map of two");
+        assert_eq!(NotaryIdentity::parse(&bytes), Ok(ok.clone()));
+
+        // The host rule: lowercase DNS labels, no normalization.
+        let longest = format!("{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63));
+        for good in ["mek.example", "127.0.0.1", "a", longest.as_str()] {
+            assert_eq!(NotaryIdentity { host: good.into(), public_key: [7u8; NOTARY_KEY_LEN] }.validate(), Ok(()), "{good:?}");
+        }
+        let too_long = format!("{}.{}.{}.{}", "a".repeat(63), "b".repeat(63), "c".repeat(63), "d".repeat(63));
+        assert!(too_long.len() > MAX_NOTARY_HOST_BYTES);
+        for bad in [
+            "",
+            "MEK.example",
+            "mek..example",
+            "-mek.example",
+            "mek-.example",
+            "mek_example",
+            "mek example",
+            "mek.",
+            too_long.as_str(),
+            "mek/example",
+        ] {
+            assert_eq!(
+                NotaryIdentity { host: bad.into(), public_key: [7u8; NOTARY_KEY_LEN] }.validate(),
+                Err(Error::BadNotaryHost),
+                "{bad:?}"
+            );
+            assert_eq!(NotaryIdentity::parse(&notary_raw(bad, NOTARY_KEY_LEN)), Err(Error::BadNotaryHost), "{bad:?}");
+        }
+        assert_eq!(NotaryIdentity { host: "mek.example".into(), public_key: [7u8; NOTARY_KEY_LEN] }.encode(), Ok(bytes.clone()));
+
+        // The key is exactly 32 bytes.
+        assert_eq!(NotaryIdentity::parse(&notary_raw("mek.example", NOTARY_KEY_LEN - 1)), Err(Error::WrongLength("notary public key")));
+        assert_eq!(NotaryIdentity::parse(&notary_raw("mek.example", NOTARY_KEY_LEN + 1)), Err(Error::WrongLength("notary public key")));
+
+        // Structure: exactly the two keys, in order, and nothing after the map.
+        let mut extra = Vec::new();
+        cbor::write_head(&mut extra, cbor::MAP_BASE, 3);
+        for key in [1u64, 2, 3] {
+            cbor::write_head(&mut extra, cbor::UINT_BASE, key);
+            cbor::write_uint(&mut extra, 0);
+        }
+        assert_eq!(NotaryIdentity::parse(&extra), Err(Error::UnexpectedField("notary")));
+        let mut missing = Vec::new();
+        cbor::write_head(&mut missing, cbor::MAP_BASE, 1);
+        cbor::write_head(&mut missing, cbor::UINT_BASE, 1);
+        cbor::write_text(&mut missing, "mek.example");
+        assert_eq!(NotaryIdentity::parse(&missing), Err(Error::UnexpectedField("notary")));
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert_eq!(NotaryIdentity::parse(&trailing), Err(Error::TrailingBytes));
+        assert_eq!(NotaryIdentity::parse(&[0xa0]), Err(Error::UnexpectedField("notary")));
+        assert_eq!(NotaryIdentity::parse(&[0x61, 0x61]), Err(Error::WrongType("notary")));
+        // A key written non-shortest: 1 as 0x18 0x01.
+        let mut long_key = vec![0xa2, 0x18, 0x01];
+        long_key.extend(notary_raw("mek.example", NOTARY_KEY_LEN).into_iter().skip(3));
+        assert_eq!(NotaryIdentity::parse(&long_key), Err(Error::NonShortestHead));
+    }
+
     /// Property tests (tear-pbt). A failure prints a `PBT_REPLAY=tpbt2_...` line that replays it.
     mod props {
         use super::*;
         use tear_pbt::prelude::*;
         use tear_pbt::property;
+        /// A host of the allowed alphabet (many invalid, by position), to exercise both answers.
+        fn notary_host() -> Gen<String> {
+            const ALPHABET: &[u8] = b"abz019.-";
+            gens::vec(gens::u8_range(0..=8), 0..=20)
+                .map(|bytes| bytes.iter().map(|b| char::from(*ALPHABET.get(usize::from(*b)).unwrap_or(&b'a'))).collect())
+        }
+
+        #[test]
+        fn a_notary_identity_round_trips_when_valid() {
+            property(gens::tuple((notary_host(), commitment32())), |_cx, (host, public_key): (String, [u8; COMMITMENT_LEN])| {
+                let id = NotaryIdentity { host, public_key };
+                if id.validate().is_ok() {
+                    let bytes = id.encode().expect("a valid identity encodes");
+                    prop_assert_eq!(NotaryIdentity::parse(&bytes), Ok(id));
+                }
+            })
+            .check();
+        }
+
+        #[test]
+        fn arbitrary_bytes_never_panic_the_notary_parser() {
+            property(gens::bytes().min_len(0).max_len(512), |_cx, bytes: Vec<u8>| {
+                if let Ok(id) = NotaryIdentity::parse(&bytes) {
+                    let again = NotaryIdentity::parse(&id.encode().expect("a parsed identity is valid"));
+                    prop_assert_eq!(again, Ok(id));
+                }
+            })
+            .check();
+        }
 
         fn method() -> Gen<String> {
             gens::vec(gens::u8_range(0..=25), 1..=16)
