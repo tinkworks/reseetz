@@ -366,6 +366,38 @@ form a suffix (no non-7 part after the first 7). Any other shape is a rejection 
 body with `split` 0, or a v1/v2 body with `split` 1, is rejected as a version/shape mismatch.
 Chain verification ([Checking a chain](#checking-a-chain)) treats v2 and v3 receipts alike.
 
+## The notary's identity
+
+The provider proof (see [What v1 does not do](#what-v1-does-not-do)) is made with a **notary**, a party
+that takes part in the TLS session and signs commitments to it. The receipt names it, so a verifier can
+decide whether it trusts that notary, and the name is inside the signed body: a proof can't be stripped
+of its notary or reattributed to another.
+
+**Decision (#15): verifier-chosen trust.** A verifier accepts a proof only from a notary on its own
+allowlist, matched by the identity below. A notary the user runs is allowed but untrusted by default: a
+notary the user controls proves nothing to a third-party reviewer. The recommended notary is mek's
+server (which already verifies receipts, #25), deployed beside grotz; a reseetz-run service is the
+compatible open-source option.
+
+**The field.** In the version that adds the provider proof, the body has key 7, `notary`, a map with
+exactly:
+
+| Key | Field | Type | Meaning |
+| --- | --- | --- | --- |
+| 1 | `host` | text | the notary's host name, lowercase DNS form |
+| 2 | `key` | bytes[32] | the notary's Ed25519 public key |
+
+`host` is 1 to 253 bytes: lowercase ASCII letters, digits, `.` and `-`, in labels of 1 to 63 that never
+start or end with `-` and are never empty. A writer refuses anything else (an uppercase host gets no
+receipt; it is never lowercased), and a verifier rejects it. The encoding is exactly this profile map,
+shortest form, with nothing after it. It is `reseetz_receipt::NotaryIdentity` (`encode`, `parse`,
+`validate`), tested there for round trip, range, structure and arbitrary-input safety.
+
+The version's other proof fields (the provider's server name, the TLS roots, the proven bytes and the
+attested time) are #51's design; this page defines only the notary's identity, so no writer issues that
+version yet. The MPC-TLS honesty assumption stays: a proof is only as strong as the notary's honesty,
+and the allowlist is policy, not proof.
+
 ## Captures the format cannot encode
 
 The proxy forwards and captures any request the `http` crate accepts, and the format is narrower

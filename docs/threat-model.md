@@ -86,7 +86,7 @@ body whose end passed is not cut by its drop (`a_request_whose_end_passed_is_nev
 | API key | the agent's request headers, the proxy's memory | everyone but the provider; never in a capture, log, receipt or proof |
 | User's signing key | a key file readable only by its owner, in a directory only they can write (`docs/signing-key.md`) | everyone but the user |
 | Captured bodies and per-part salts | the user's machine | whoever the user does not disclose them to |
-| The notary's signing key | the notary (who runs it is open, #15) | the user |
+| The notary's signing key | the notary (a verifier allowlists which notaries it trusts, #15) | the user |
 
 Trusted, and stated so the trust can be checked: the verifier's own code and its list of trusted
 user keys and notaries; the set of TLS roots the verifier fixes; SHA-256 and Ed25519; for a provider
@@ -194,10 +194,12 @@ assumption of MPC-TLS, stated in the survey (#41).
 **Stopped by.**
 
 - Choice of notary (#15): the verifier, not the user, decides which notaries it accepts. A notary the
-  user runs proves nothing to a reviewer. The recommended notary is mek or a reseetz-run service, the
-  party that also checks the receipt (#25).
-- The notary's identity is a field of the receipt spec (#15's "done when"), so a verifier rejects a
-  proof from a notary it does not list. Not yet: #15.
+  user runs proves nothing to a reviewer. The recommended notary is mek's server, which also checks the
+  receipt (#25); a reseetz-run service is the compatible open-source option.
+- The notary's identity (host and public key) is a field of the receipt spec (`docs/receipt.md`, "The
+  notary's identity"), and `reseetz_receipt::NotaryIdentity` encodes and parses it strictly, so a
+  verifier rejects a proof from a notary it does not list
+  (`a_notary_identity_round_trips_and_refuses_what_is_out_of_range`). The proof itself is #51.
 - Several notaries per session reduce the risk; not planned. TLSNotary's proxy mode swaps this
   assumption for "the network path between verifier and provider is honest", which is weaker against a
   user who controls their network ([network attacker](#a-network-attacker)).
