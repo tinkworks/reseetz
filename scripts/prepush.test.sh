@@ -13,6 +13,26 @@ fail() {
   failures=$((failures + 1))
 }
 
+# The classifier the plans below assume, in place of the reseetz-classify binary (planning from
+# ci/paths.txt is tested in that crate's own tests).
+fake_classify() {
+  local path needs
+  while IFS= read -r path; do
+    case "$path" in
+      Cargo.toml | Cargo.lock | crates/*/Cargo.toml | apps/*/Cargo.toml) needs="rust release loom cargo deny types" ;;
+      deny.toml) needs="rust deny" ;;
+      crates/* | apps/* | *.rs) needs="rust cargo" ;;
+      README.md | AGENTS.md | CONTRIBUTING.md | docs/benchmarks.md | .github/workflows/release.yml) needs="rust" ;;
+      scripts/prepush.sh | .githooks/*) needs="prepush" ;;
+      repo-rules.toml | scripts/check-unsafe.sh) needs="unsafe" ;;
+      *) needs="" ;;
+    esac
+    printf '%s\t%s\n' "$path" "$needs"
+  done
+}
+export -f fake_classify
+export PREPUSH_CLASSIFY=fake_classify
+
 # plan MODE paths... -> the planned steps on one line.
 plan() {
   local mode="$1"
@@ -61,15 +81,11 @@ out="$(PATH="$intel:$PATH" step_missing unsafe)"
 rm -rf "$intel"
 [[ "$out" == *"no prebuilt binary"* || "$out" == *"needs python"* ]] || fail "unsafe isn't skipped on an Intel Mac: $out"
 
-# When changes.sh can't answer (ci/paths.txt missing or broken), the plan is everything, never
-# nothing.
-broken=$(mktemp -d)
-mkdir "$broken/ci"
-printf '#!/bin/sh\necho "changes.sh: no ci/paths.txt" >&2\nexit 1\n' >"$broken/ci/changes.sh"
-chmod +x "$broken/ci/changes.sh"
-got="$(PREPUSH_DIR="$broken" plan normal crates/reseetz-core/src/lib.rs 2>/dev/null)"
-rm -rf "$broken"
-[[ "$got" == "$(echo "$ALL_STEPS" | tr '\n' ' ' | sed 's/ $//')" ]] || fail "a failing changes.sh plans [$got], not every step"
+# When the classifier can't answer (ci/paths.txt missing or broken), the plan is everything,
+# never nothing.
+failing_classify() { exit 1; }
+got="$(PREPUSH_CLASSIFY=failing_classify plan normal crates/reseetz-core/src/lib.rs 2>/dev/null)"
+[[ "$got" == "$(echo "$ALL_STEPS" | tr '\n' ' ' | sed 's/ $//')" ]] || fail "a failing classifier plans [$got], not every step"
 
 # The gate tests itself when it changes.
 expect_plan "script-tests repo-rules" normal scripts/prepush.sh

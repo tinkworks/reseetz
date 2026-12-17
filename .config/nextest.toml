@@ -33,7 +33,7 @@ test-group = "release-scripts"
 # The two longest tests, about 2 s each, start first. Started late, they end alone, after every other
 # CPU has run out of tests.
 [[profile.default.overrides]]
-filter = "test(=tests::sockets::streams_open_and_close_without_leaks) | test(=tests::rules_agree_with_changes_sh_on_every_tracked_path)"
+filter = "test(=tests::sockets::streams_open_and_close_without_leaks)"
 priority = 100
 
 # These move a response of 32 MiB (the capture limit) through the proxy over TLS in a debug build,

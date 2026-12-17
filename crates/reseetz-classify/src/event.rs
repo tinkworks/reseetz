@@ -1,4 +1,4 @@
-//! What a CI event runs, as `EVENT=<event> scripts/ci/changes.sh` decides it.
+//! What a CI event runs (the `event` command): a pull request, a push, the merge queue or a dispatch.
 //!
 //! A pull request (and only a pull request) runs what its changes need, and never Kani: installing
 //! it takes over a minute. Anything else runs everything. A push to main runs Kani for the crates

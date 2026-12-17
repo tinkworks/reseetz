@@ -29,5 +29,5 @@ rust_binary(
     deps = all_crate_deps(normal = True) + [":reseetz-classify"],
 )
 
-# The unit tests read the whole checkout (git ls-files, scripts/ci/changes.sh), which a Bazel
+# The unit tests read the whole checkout (git ls-files, ci/paths.txt), which a Bazel
 # sandbox doesn't have: `cargo test -p reseetz-classify` runs them.

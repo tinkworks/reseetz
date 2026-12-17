@@ -105,7 +105,7 @@ changed_files() {
     return 0
   fi
   {
-    # As changes.sh lists them: a rename at its old path too, and names unquoted.
+    # As the classifier lists them: a rename at its old path too, and names unquoted.
     git -c core.quotePath=false diff --name-only --no-renames "$mb" HEAD
     git -c core.quotePath=false diff --name-only --no-renames HEAD
     git -c core.quotePath=false ls-files --others --exclude-standard
@@ -113,14 +113,27 @@ changed_files() {
 }
 
 # The steps to run, one per line, for MODE (normal|quick|all) and the changed paths on stdin. Which
-# path needs which check is in ci/paths.txt, which changes.sh reads (`--needs`).
+# path needs which check is in ci/paths.txt, which the `reseetz-classify` binary reads (`needs`).
+# It runs from an already-built binary when one is there, else `cargo run`; PREPUSH_CLASSIFY
+# overrides the command, for tests.
+classify_cmd() {
+  if [[ -n "${PREPUSH_CLASSIFY:-}" ]]; then echo "$PREPUSH_CLASSIFY"; return; fi
+  if [[ -x "$PREPUSH_DIR/../target/ci/reseetz-classify" ]]; then
+    echo "$PREPUSH_DIR/../target/ci/reseetz-classify"
+  else
+    echo "cargo run --locked -q --profile ci -p reseetz-classify --"
+  fi
+}
+
 # shellcheck disable=SC2034 # stripping a component (docs/strip.md) removes its flag's only reader
 plan_steps() {
   local mode="$1" path needs check any=0 rust=0 desktop=0 unsafe=0 deny=0 types=0 web=0 self=0 test=0 all=0 steps step out
-  # Read the answer whole first: a process substitution would drop changes.sh's exit status. If it
-  # can't answer (ci/paths.txt missing or broken), check everything rather than nothing.
-  if ! out=$("$PREPUSH_DIR/ci/changes.sh" --needs); then
-    echo "prepush: scripts/ci/changes.sh --needs failed; checking everything" >&2
+  local -a classify
+  read -r -a classify <<<"$(classify_cmd)"
+  # Read the answer whole first: a process substitution would drop the classifier's exit status.
+  # If it can't answer (ci/paths.txt missing or broken), check everything rather than nothing.
+  if ! out=$( (cd "$PREPUSH_DIR/.." && "${classify[@]}" needs) ); then
+    echo "prepush: reseetz-classify needs failed; checking everything" >&2
     all=1
   fi
   while IFS=$'\t' read -r path needs; do

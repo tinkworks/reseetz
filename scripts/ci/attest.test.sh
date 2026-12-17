@@ -21,7 +21,7 @@ why() {
 [[ -z "$(why feature/x crates/reseetz-core/src/lib.rs docs/guide.md)" ]] || fail "an ordinary change is ineligible: $(why feature/x crates/reseetz-core/src/lib.rs)"
 [[ -z "$(why feature/x)" ]] || fail "an empty change is ineligible"
 [[ "$(why release/v1.2.3 README.md)" == "a release PR runs full CI" ]] || fail "release PR: $(why release/v1.2.3 README.md)"
-for p in .github/workflows/ci.yml ci/tools.txt ci/attest-signers.txt deny.toml crates/reseetz-attest/src/lib.rs scripts/ci/changes.sh scripts/prepush.sh; do
+for p in .github/workflows/ci.yml ci/tools.txt ci/attest-signers.txt deny.toml crates/reseetz-attest/src/lib.rs scripts/ci/verdict.sh scripts/prepush.sh; do
   [[ "$(why feature/x src/a.rs "$p")" == "it changes $p (workflow or CI policy)" ]] || fail "$p is policy: $(why feature/x src/a.rs "$p")"
 done
 for p in Cargo.toml Cargo.lock .cargo/config.toml rust-toolchain rust-toolchain.toml; do
