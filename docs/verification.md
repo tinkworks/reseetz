@@ -168,6 +168,46 @@ writer's snapshot sampling of the capture store's `refused` total is not modeled
 reporting of the signed `refused` field is. Out of the model, as [threat-model.md](threat-model.md)
 lists them: starting a new key or chain, bypassing the proxy, and forging before signing.
 
+### The trust story, argued (was #29)
+
+Two claims carry the receipt's trust. No Lean project states them (a separate proof project in
+another language, maintained beside the code, is under "Not worth it here" above); they are argued
+here from the model, the code tests and the fuzzers.
+
+**Claim 1: a redacted receipt verifies only if each hidden part was committed before hiding.**
+A part's commitment is `SHA-256("reseetz-part-v1" 0 || cbor([kind, index, salt, content]))`, and it
+sits inside the signed body. A verifier checks the signature before it decodes the body
+(`SignatureBeforeBody` in the TLA+ model; in code, `Receipt::parse`'s order, pinned by
+`bad_signature_fails_before_the_field_rules`). So the commitment list is exactly what the signer
+signed, and a disclosed part is accepted only when the verifier recomputes that hash from
+`(kind, index, salt, content)` and it equals the signed commitment at that index
+(`AcceptedDisclosureWasCommitted` in the model; `check_disclosed` in code). Hiding a part (sending
+no disclosure for it) changes nothing the verifier reads from the receipt, so the receipt still
+verifies (`HiddenPartsAreNotNeeded`) and the hidden part stays bound by its commitment. A redaction
+that changes content, salt, kind or index, moves a disclosure, or fabricates one for an omitted part
+fails: the #19 properties (`replace_content_salt_and_kind_fail_verification`,
+`reorder_moved_and_swapped_disclosures_fail_verification`,
+`swapping_disclosures_of_identical_content_parts_fails`,
+`hide_omitted_disclosure_parses_but_a_fabricated_claim_fails`) and the fuzz target
+`receipt_verify`. The argument rests on SHA-256 collision resistance (a different witness cannot
+hash to the same commitment) and on the signature covering the commitment list.
+
+**Claim 2: a verifier accepts only receipts whose signed bytes are unchanged.**
+The signature is over `"reseetz-receipt\0" || cbor(version) || body`, and the verifier returns
+`valid` only for a receipt whose signature verifies over exactly those bytes
+(`AcceptedIsSigned`, with `VerdictIsAboutPresented`). Any changed byte fails: the golden flip sweep
+(`flipping_any_byte_of_the_first_example_is_rejected`), the property
+`any_single_bit_change_fails_parse`, the #19 body-edit properties, and the fuzz target
+`receipt_parse` (a parsed receipt re-encodes and re-parses equal, so the accepted bytes are
+canonical). The chain report adds no acceptance of its own: it is tied to the model's declarative
+`IsChain` by the `model` module properties above. The argument rests on Ed25519 unforgeability: the
+attacker may reuse a signature but never make one.
+
+**Assumptions the two arguments share**: SHA-256 collision resistance and one-wayness, Ed25519
+unforgeability, and that the verifier's signer trust is policy (a valid signature by an unknown key
+proves only that key signed). The provider proof is out of scope until #15 and #51; no v1 to v3
+receipt carries one, and a caller requiring it rejects them (rule 9).
+
 ## loom: lock-free protocols
 
 Code that shares state through atomics, not a lock or a channel, is correct only under every
