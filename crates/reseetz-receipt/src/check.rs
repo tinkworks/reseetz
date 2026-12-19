@@ -114,7 +114,7 @@ impl CheckReceipt {
     /// is decoded, then the body's field rules. Never panics on any input.
     pub fn parse(bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > MAX_CHECK_RECEIPT_BYTES {
-            return Err(Error::TooLarge);
+            return Err(Error::CheckTooLarge);
         }
         let envelope = cbor::decode(bytes)?;
         let [version_item, body_item, signer_item, signature_item] = fields(&envelope, "check receipt", &[1, 2, 3, 4])?[..] else {
@@ -229,7 +229,7 @@ mod tests {
 
     fn body() -> CheckBody {
         CheckBody {
-            repository: "auto-mobile-oss/simee".into(),
+            repository: "acme/widgets".into(),
             subject: [7; DIGEST_LEN],
             check: "clippy".into(),
             outcome: OUTCOME_PASSED,
@@ -300,6 +300,11 @@ mod tests {
     }
 
     #[test]
+    fn a_check_receipt_is_not_an_exchange_receipt() {
+        assert!(crate::Receipt::parse(&built(&body()).encode()).is_err());
+    }
+
+    #[test]
     fn unknown_versions_are_refused_before_the_signature() {
         let body_bytes = body().encode().expect("encodes");
         for version in [0, 2, u64::MAX] {
@@ -313,10 +318,10 @@ mod tests {
     #[test]
     fn the_writer_refuses_what_the_reader_refuses() {
         let cases: Vec<Case> = vec![
-            ("uppercase repository", |b| b.repository = "Auto-Mobile-OSS/simee".into(), || Error::BadRepository),
-            ("no slash", |b| b.repository = "simee".into(), || Error::BadRepository),
+            ("uppercase repository", |b| b.repository = "Acme/widgets".into(), || Error::BadRepository),
+            ("no slash", |b| b.repository = "widgets".into(), || Error::BadRepository),
             ("two slashes", |b| b.repository = "a/b/c".into(), || Error::BadRepository),
-            ("empty owner", |b| b.repository = "/simee".into(), || Error::BadRepository),
+            ("empty owner", |b| b.repository = "/widgets".into(), || Error::BadRepository),
             ("long repository", |b| b.repository = format!("a/{}", "b".repeat(MAX_REPOSITORY_BYTES)), || Error::BadRepository),
             ("empty check", |b| b.check = String::new(), || Error::BadCheckName),
             ("check with a space", |b| b.check = "cargo test".into(), || Error::BadCheckName),
@@ -348,7 +353,7 @@ mod tests {
 
     #[test]
     fn oversized_input_is_refused_before_decoding() {
-        assert_eq!(CheckReceipt::parse(&vec![0; MAX_CHECK_RECEIPT_BYTES + 1]), Err(Error::TooLarge));
+        assert_eq!(CheckReceipt::parse(&vec![0; MAX_CHECK_RECEIPT_BYTES + 1]), Err(Error::CheckTooLarge));
     }
 
     /// The body's encoding without the writer's checks.

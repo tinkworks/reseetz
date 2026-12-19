@@ -45,7 +45,8 @@ Every map has exactly these keys. The signature covers
   the job can see, its function and arguments, mek's version (which fixes its tools'), Rust's, and the kind of
   machine. The receipt says nothing about how it is computed; the service checks that it matches its own.
 - **`repository`** is `owner/name`, each side one or more of `a-z 0-9 . _ -`, at most 200 bytes. GitHub's names
-  ignore case, so a writer lowercases and a reader refuses anything else. It keeps a receipt for one
+  ignore case, so a writer lowercases and a reader refuses anything else. The rule is about bytes, not about
+  which names GitHub hands out: the service compares it with the repository it is answering for. It keeps a receipt for one
   repository from answering for another with the same files.
 - **`check`** is 1 to 64 printable ASCII bytes without a space. It is shown, never decided on.
 - **`outcome`** is 1 or 2. A failure is worth signing too: it tells the service the answer without a machine.
@@ -56,12 +57,19 @@ Every map has exactly these keys. The signature covers
 
 Rejections, in order, each with its own error: input over 1,024 bytes; anything outside the CBOR profile
 ([receipt.md](receipt.md#the-profile)); an envelope without exactly keys 1 to 4; a version other than 1; a
-signer or signature of the wrong length; a signature that doesn't verify; then, only after the signature, a body
+body that is not a byte string; a signer or signature of the wrong length; a signature that doesn't verify; then, only after the signature, a body
 without exactly keys 1 to 7, a field of the wrong type or length, or a repository, check name or outcome out of
 range. A writer refuses the same bodies before it signs anything.
 
 It is fuzzed (`check_parse`, [fuzzing.md](fuzzing.md)) and has property tests: every valid body round-trips
 byte for byte, every invalid one is refused by the writer and the reader alike, and no input panics.
+
+## Pre-push attestations
+
+`reseetz-attest` ([attest.md](attest.md)) signs one statement for a whole commit: these checks passed on this
+tree. GitHub Actions can verify it, but it can't stand in for a single job of a CI service that keys answers by
+each job's own inputs. A check receipt is that per-job answer. Both stay until mek's path replaces the `attest`
+job; which keys each trusts is the same question (#104).
 
 ## Not yet
 

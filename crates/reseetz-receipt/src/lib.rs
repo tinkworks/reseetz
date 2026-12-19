@@ -173,6 +173,9 @@ pub enum Error {
     /// The notary identity's host is not a lowercase DNS name of 1-253 bytes (no normalization).
     #[error("the notary host is not a lowercase DNS name")]
     BadNotaryHost,
+    /// Check receipts: the input exceeds [`check::MAX_CHECK_RECEIPT_BYTES`].
+    #[error("check receipt exceeds {} bytes", check::MAX_CHECK_RECEIPT_BYTES)]
+    CheckTooLarge,
     /// Check receipts: `repository` is not a lowercase `owner/name` (docs/check-receipt.md).
     #[error("repository is not a lowercase owner/name")]
     BadRepository,
