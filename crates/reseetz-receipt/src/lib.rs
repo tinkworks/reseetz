@@ -14,6 +14,7 @@
 #![deny(clippy::arithmetic_side_effects)]
 
 mod cbor;
+pub mod check;
 
 use cbor::Item;
 use ring::digest::{Context, SHA256};
@@ -172,6 +173,15 @@ pub enum Error {
     /// The notary identity's host is not a lowercase DNS name of 1-253 bytes (no normalization).
     #[error("the notary host is not a lowercase DNS name")]
     BadNotaryHost,
+    /// Check receipts: `repository` is not a lowercase `owner/name` (docs/check-receipt.md).
+    #[error("repository is not a lowercase owner/name")]
+    BadRepository,
+    /// Check receipts: `check` is not 1-64 printable ASCII bytes without a space.
+    #[error("check name is outside the format's range")]
+    BadCheckName,
+    /// Check receipts: an `outcome` other than 1 (passed) or 2 (failed).
+    #[error("unknown check outcome {0}")]
+    BadOutcome(u64),
 }
 
 /// What was captured about one exchange: the request line without its query, the response

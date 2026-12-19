@@ -9,6 +9,7 @@ and property tests miss.
 | `token_verify`   | `reseetz_tokens::Hmac256::verify`                                     | nothing verifies under a key that signed nothing               |
 | `cursor_decode`  | `reseetz_core::paginator::decode`                                     | a decoded cursor re-encodes to the same value                  |
 | `receipt_parse`  | `reseetz_receipt::Receipt::parse`                                     | a parsed receipt re-encodes and re-parses equal                |
+| `check_parse`    | `reseetz_receipt::check::CheckReceipt::parse`                         | a parsed check receipt re-encodes to its input byte for byte   |
 | `receipt_verify` | `reseetz_receipt::verify_chain` and `check_disclosed`                 | a duplicated receipt is never a valid chain, reports consistent |
 | `proxy_cut_request` | `reseetz_server::cut::cut_bodies` (request body)                    | a cut is a valid split-1 body; a truncated capture never cuts  |
 | `proxy_cut_response` | `reseetz_server::cut::cut_bodies` (JSON and SSE response body)     | a cut is a valid split-1 body; a truncated capture never cuts  |

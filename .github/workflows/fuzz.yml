@@ -49,6 +49,7 @@ jobs:
           - token_verify
           - cursor_decode
           - receipt_parse
+          - check_parse
           - receipt_verify
           - proxy_cut_request
           - proxy_cut_response
