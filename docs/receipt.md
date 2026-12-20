@@ -490,8 +490,8 @@ redacted after capture and still be proven to have been committed to. A hidden p
 because its commitment was signed with the rest of the body at capture time; a changed part can't
 be passed off, because it would need a hash collision or the signer's key.
 
-How disclosures are packaged and carried, and the rules for redaction, belong to #16 and to the erk
-integration. They add no field to the receipt.
+How disclosures are packaged and carried belongs to #16. The rules for redaction, and how erk's
+report decides which parts are hidden, are in [erk.md](erk.md). Neither adds a field to the receipt.
 
 ## Plan for selective disclosure
 

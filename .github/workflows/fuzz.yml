@@ -53,6 +53,7 @@ jobs:
           - attach_verify
           - check_parse
           - receipt_verify
+          - redaction_list
           - proxy_cut_request
           - proxy_cut_response
     steps:
