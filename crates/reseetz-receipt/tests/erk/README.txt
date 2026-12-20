@@ -1,1 +1,1 @@
-Produced by erk 785c7119fcb1c3be6d3af241462400889a1dad10 (tinkworks/erk main, `erk redact --json`) on the four parts of the capture in src/redact.rs, one file per part named by its source label. Regenerate: see docs/erk.md.
+Produced by erk 785c7119fcb1c3be6d3af241462400889a1dad10 (tinkworks/erk main, `erk redact --json`), on both views of the 13 parts of the capture in src/redact.rs: one file per view named by its source label, the text view made by `text_view`. Regenerate: docs/erk.md, "The sample".
