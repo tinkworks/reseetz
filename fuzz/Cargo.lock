@@ -994,6 +994,7 @@ dependencies = [
  "reseetz-receipt",
  "reseetz-server",
  "reseetz-tokens",
+ "ring",
 ]
 
 [[package]]

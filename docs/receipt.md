@@ -526,6 +526,15 @@ and the per-part commitments. Consequences:
   `/v1/messages` and the times are what a verifier needs to place the receipt. Redacting them is not
   needed by #16.
 
+## Attaching a receipt to a change
+
+A receipt is signed at capture, before any commit exists, so it cannot name the change it supports. The
+binding is a second signed document, an **attachment**, that holds the repository, the commit's full object
+id and the SHA-256 of each receipt it covers, and nothing of what a receipt says. A verifier given a commit
+accepts a receipt for it only through an attachment for exactly that commit. A receipt moved to another
+commit, repository or set of receipts fails. The format, the sidecar, what it proves and what it does not
+are in [attachment.md](attachment.md).
+
 ## What v1 does not do
 
 - **No provider proof.** v1 is the client's signature. A user can sign anything they like, so a v1

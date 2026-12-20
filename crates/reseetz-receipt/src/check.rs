@@ -10,8 +10,6 @@
 //! Whether that key is trusted, and whether `subject` is the digest the service would compute for
 //! the same check, is the verifier's to decide.
 
-use ring::signature::{ED25519, UnparsedPublicKey};
-
 use crate::cbor::{self, Item};
 use crate::{Error, SIGNATURE_LEN, SIGNER_LEN, bytes_of, fields, text, uint};
 
@@ -131,9 +129,7 @@ impl CheckReceipt {
         signer.copy_from_slice(bytes_of(signer_item, "signer", SIGNER_LEN)?);
         let mut signature = [0u8; SIGNATURE_LEN];
         signature.copy_from_slice(bytes_of(signature_item, "signature", SIGNATURE_LEN)?);
-        UnparsedPublicKey::new(&ED25519, &signer)
-            .verify(&check_signed_message(version, body_bytes), &signature)
-            .map_err(|_| Error::BadSignature)?;
+        crate::verify_signature(&signer, &check_signed_message(version, body_bytes), &signature)?;
 
         let decoded = cbor::decode(body_bytes)?;
         let [repository, subject, check, outcome, started, elapsed, log] = fields(&decoded, "check body", &[1, 2, 3, 4, 5, 6, 7])?[..]
@@ -191,7 +187,7 @@ fn digest(item: &Item, field: &'static str) -> Result<[u8; DIGEST_LEN], Error> {
 
 /// `owner/name`: exactly one `/`, each side 1 or more of `a-z 0-9 . _ -`, at most
 /// [`MAX_REPOSITORY_BYTES`] in all. GitHub's names ignore case, so only lowercase is written.
-fn check_repository(repository: &str) -> Result<(), Error> {
+pub(crate) fn check_repository(repository: &str) -> Result<(), Error> {
     let allowed = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-');
     let ok = repository.len() <= MAX_REPOSITORY_BYTES
         && repository

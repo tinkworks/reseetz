@@ -19,11 +19,19 @@ reseetz-core = { path = "../crates/reseetz-core" }
 reseetz-receipt = { path = "../crates/reseetz-receipt" }
 reseetz-server = { path = "../crates/reseetz-server" }
 reseetz-tokens = { path = "../crates/reseetz-tokens" }
+ring = { version = "0.17", default-features = false }
 
 
 [[bin]]
 name = "token_verify"
 path = "fuzz_targets/token_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "attach_verify"
+path = "fuzz_targets/attach_verify.rs"
 test = false
 doc = false
 bench = false

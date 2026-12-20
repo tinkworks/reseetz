@@ -13,6 +13,7 @@
 // Sizes from outside (the CBOR lengths in a receipt) use checked math throughout.
 #![deny(clippy::arithmetic_side_effects)]
 
+pub mod attach;
 mod cbor;
 pub mod check;
 
@@ -182,6 +183,36 @@ pub enum Error {
     /// Check receipts: `check` is not 1-64 printable ASCII bytes without a space.
     #[error("check name is outside the format's range")]
     BadCheckName,
+    /// Attachments: the input exceeds [`attach::MAX_ATTACHMENT_BYTES`].
+    #[error("attachment exceeds {} bytes", attach::MAX_ATTACHMENT_BYTES)]
+    AttachmentTooLarge,
+    /// Attachments: the commit id is not 20 or 32 bytes.
+    #[error("commit id is not 20 or 32 bytes")]
+    BadCommitId,
+    /// Attachments: the receipt digests are not 1 to 16 strictly ascending values.
+    #[error("receipt digests are not 1 to {} strictly ascending values", attach::MAX_ATTACHED_RECEIPTS)]
+    BadReceiptDigests,
+    /// The signer's key is a low-order point: it verifies a signature for any message.
+    #[error("signer key is a low-order point")]
+    LowOrderSigner,
+    /// Attachments: the attacher's key is not one the caller allows.
+    #[error("attacher key is not allowed")]
+    AttacherNotAllowed,
+    /// Attachments: none was given for the change.
+    #[error("no attachment for this change")]
+    NoAttachment,
+    /// Attachments: more than one was given for the change.
+    #[error("more than one attachment for this change")]
+    AmbiguousAttachment,
+    /// Attachments: the attachment names another repository.
+    #[error("the attachment is for another repository")]
+    AttachedToOtherRepository,
+    /// Attachments: the attachment names another commit.
+    #[error("the attachment is for another commit")]
+    AttachedToOtherCommit,
+    /// Attachments: the receipts given are not exactly the set the attachment signed.
+    #[error("the receipts are not exactly the ones the attachment covers")]
+    ReceiptSetMismatch,
     /// Check receipts: an `outcome` other than 1 (passed) or 2 (failed).
     #[error("unknown check outcome {0}")]
     BadOutcome(u64),
@@ -402,7 +433,7 @@ impl Receipt {
         let mut signature = [0u8; SIGNATURE_LEN];
         signature.copy_from_slice(bytes_of(signature_item, "signature", SIGNATURE_LEN)?);
         let message = signed_message(version, &body_bytes);
-        UnparsedPublicKey::new(&ED25519, &signer).verify(&message, &signature).map_err(|_| Error::BadSignature)?;
+        verify_signature(&signer, &message, &signature)?;
 
         let decoded = cbor::decode(&body_bytes)?;
         // The version dispatches the body shape: v1 is exactly keys 1-3, v2 and v3 exactly 1-6.
@@ -847,6 +878,35 @@ fn bytes_of<'a>(item: &'a Item, field: &'static str, len: usize) -> Result<&'a [
         Item::Bytes(_) => Err(Error::WrongLength(field)),
         _ => Err(Error::WrongType(field)),
     }
+}
+
+/// The 14 encodings of the eight small-order Ed25519 points: the canonical ones and those with the sign
+/// bit or a non-canonical `y`. A key from this list verifies a signature (R = the key, S = 0) for any
+/// message, so no signature under it says anything.
+const LOW_ORDER_KEYS: &[&str] = &[
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "0100000000000000000000000000000000000000000000000000000000000080",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+];
+
+/// Verifies an Ed25519 signature, refusing a low-order key first.
+pub(crate) fn verify_signature(signer: &[u8; SIGNER_LEN], message: &[u8], signature: &[u8; SIGNATURE_LEN]) -> Result<(), Error> {
+    let hex: String = signer.iter().map(|b| format!("{b:02x}")).collect();
+    if LOW_ORDER_KEYS.contains(&hex.as_str()) {
+        return Err(Error::LowOrderSigner);
+    }
+    UnparsedPublicKey::new(&ED25519, signer).verify(message, signature).map_err(|_| Error::BadSignature)
 }
 
 #[cfg(test)]

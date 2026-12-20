@@ -16,6 +16,7 @@ on:
   pull_request:
     paths:
       - fuzz/**
+      - scripts/ci/fuzz-matrix.sh
       - .github/workflows/fuzz.yml
       - crates/reseetz-tokens/src/**
       - crates/reseetz-core/src/paginator.rs
@@ -49,6 +50,7 @@ jobs:
           - token_verify
           - cursor_decode
           - receipt_parse
+          - attach_verify
           - check_parse
           - receipt_verify
           - proxy_cut_request
@@ -57,6 +59,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Every fuzz target is in the matrix
+        run: scripts/ci/fuzz-matrix.sh
       # fuzz/rust-toolchain.toml names the nightly; rustup installs it on first use there.
       - name: Nightly toolchain
         working-directory: fuzz
