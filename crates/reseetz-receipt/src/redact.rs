@@ -174,7 +174,7 @@ impl Redacted<'_> {
 }
 
 /// One finding as erk writes it, with every field either shape could carry, so that a shape that is
-/// not the byte one is recognised and refused rather than skipped.
+/// not the byte one is recognized and refused rather than skipped.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFinding {

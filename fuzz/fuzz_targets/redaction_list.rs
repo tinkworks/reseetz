@@ -5,7 +5,7 @@ use libfuzzer_sys::fuzz_target;
 use reseetz_receipt::redact::{Opening, apply, part_source};
 use reseetz_receipt::{Body, Capture, PART_KIND_MESSAGE, PART_KIND_RESPONSE_BLOCK, Part, SALT_LEN, SPLIT_MESSAGES, commitment};
 
-const CONTENTS: [&[u8]; 2] = [b"{\"content\":\"caf\xc3\xa9 secret\",\"role\":\"user\"}", b"{\"text\":\"ok\",\"type\":\"text\"}"];
+const CONTENTS: [&[u8]; 2] = [b"{\"content\":\"\xc3\xa9t\xc3\xa9 secret\",\"role\":\"user\"}", b"{\"text\":\"ok\",\"type\":\"text\"}"];
 const KINDS: [u64; 2] = [PART_KIND_MESSAGE, PART_KIND_RESPONSE_BLOCK];
 
 fuzz_target!(|input: &[u8]| {
