@@ -518,8 +518,8 @@ jobs:
           deps-path: ${{ steps.setup.outputs.deps-path }}
 
   # The Postgres and Valkey backends against real servers, on every Postgres major still in
-  # community support: the `*_on_test_backend` tests (which `test` runs on the fakes) on a
-  # throwaway database each, PgStore's contract suite, TLS to Postgres (self-signed cert from
+  # community support: the `*_on_test_backend` tests (which `test` runs on the fakes, or on pgmem
+  # with `--features postgres`) on a throwaway database each, PgStore's contract suite, TLS to Postgres (self-signed cert from
   # `reseetz cert`, trusted through RESEETZ_PG_CA) and ValkeyCache. One job for every major: the tests take
   # about a second, and the setup and build before them about 30. Add a major to POSTGRES_MAJORS when it
   # ships, drop one at its end of life.

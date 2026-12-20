@@ -101,8 +101,13 @@ pub async fn priority_scheduling_and_snooze(h: &impl Harness) {
     plain(h, &s, 1, later).await;
     plain(h, &s, 2, InsertOpts::default()).await;
     plain(h, &s, 3, InsertOpts { priority: 0, ..InsertOpts::default() }).await;
-    let got: Vec<_> = fetch(&s, 10).await.into_iter().map(|j| j.args).collect();
-    assert_eq!(got, vec![serde_json::json!(3), serde_json::json!(2)], "priority first; scheduled job not yet");
+    let first = fetch(&s, 1).await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].args, serde_json::json!(3), "priority first");
+    // Several rows from an UPDATE ... RETURNING need no particular order; sort the claimed ids.
+    let mut got: Vec<u64> = fetch(&s, 10).await.into_iter().map(|j| j.args.as_u64().expect("arg id")).collect();
+    got.sort_unstable();
+    assert_eq!(got, vec![2], "the available job is claimed; the scheduled job is not yet");
     assert!(s.fetch("other", 10, "conformance").await.expect("fetch").is_empty(), "queues are separate");
     h.advance(Duration::from_secs(61)).await;
     let job = fetch(&s, 10).await.remove(0);
