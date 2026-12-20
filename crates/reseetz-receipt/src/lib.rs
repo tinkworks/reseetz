@@ -15,6 +15,7 @@
 
 mod cbor;
 pub mod check;
+pub mod redact;
 
 use cbor::Item;
 use ring::digest::{Context, SHA256};

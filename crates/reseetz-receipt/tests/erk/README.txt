@@ -1,0 +1,1 @@
+Produced by erk 785c7119fcb1c3be6d3af241462400889a1dad10 (tinkworks/erk main, `erk redact --json`) on the four parts of the capture in src/redact.rs, one file per part named by its source label. Regenerate: see docs/erk.md.

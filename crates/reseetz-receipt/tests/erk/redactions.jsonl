@@ -1,0 +1,4 @@
+{"version":1,"source":"reseetz-part:0:eb8eaf4a736ae13595b332a2aa242d9412e1c70a7e342eb162775813915bc93c","findings":[],"count":0}
+{"version":1,"source":"reseetz-part:1:c8b2bd64d6edfb1fb729f893843c72afa08ef86b10cd6e51bf679adcc9b77fd3","findings":[{"kind":"github-pat","placeholder":"[ERK:github-pat:1943149e]","start":30,"end":70}],"count":1}
+{"version":1,"source":"reseetz-part:2:ad1f4cd567ba019429cbe9333675f9f60c9e20fb2a66a981bd5a02dd6abf45fe","findings":[{"kind":"github-pat","placeholder":"[ERK:github-pat:dff67a30]","start":36,"end":76}],"count":1}
+{"version":1,"source":"reseetz-part:3:9ebdd619d1150b24581e85ef97a7f089c551b764cf67ae1c645f48e7e5caf559","findings":[],"count":0}
