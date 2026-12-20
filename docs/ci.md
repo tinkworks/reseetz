@@ -191,6 +191,13 @@ side, major 17 on port 5417. `services.sh wait` then blocks until all are health
 on a failed pull or a container that stops or turns unhealthy, and after 120 s otherwise. Postgres's
 health check asks over TCP, which the image's first-start setup server doesn't listen on.
 
+A contributor without Docker does not have to wait for this job to find a Postgres-only failure:
+with `--features postgres` and no `RESEETZ_TEST_DATABASE_URL`, the `*_on_test_backend` tests and the
+`PgStore` contract suite run against an embedded pgmem server, so `cargo nextest run -p reseetz
+--features postgres --test e2e` exercises the real SQL locally. pgmem is a model, not Postgres: a
+failure it can't reproduce is still the `integration` job's to find, and a check pgmem can't pass is
+skipped only there, citing its pgmem issue. TLS to Postgres stays on the real servers.
+
 ## My PR is red: is it me?
 
 A pull request's run tests the PR merged with main **as main was when the run started**. If main
