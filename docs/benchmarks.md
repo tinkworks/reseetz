@@ -35,15 +35,26 @@ exchange. The command prints every run; each row is the median of the runs' own 
 | Row | Measure | Value | Runs (range) | Date | Machine | Command |
 | --- | --- | --- | --- | --- | --- | --- |
 | B1 | Per-exchange round trip, no signer | 152 µs | 5 (148–164 µs) | 2026-12-16 | `M1` | `cargo run --release -p reseetz-server --example measure_receipt` |
-| B2 | Per-exchange round trip, signed | 583 µs | 5 (569–598 µs) | 2026-12-16 | `M1` | same |
-| B3 | Added per exchange by signing (B2 − B1) | 421 µs | 5 (408–450 µs) | 2026-12-16 | `M1` | same |
+| B2 | Per-exchange round trip, signed (receipt fsynced) | 6580 µs | 5 (6122–7132 µs) | 2026-12-20 | `M1` | same |
+| B3 | Added per exchange by signing (B2 − B1 of the same run) | 6409 µs | 5 (6008–6972 µs) | 2026-12-20 | `M1` | same |
 | B4 | Receipt file size (v3 Messages cut) | 270 bytes | 5 (270 bytes) | 2026-12-16 | `M1` | same |
 | B5 | Salts sidecar size | 64 bytes | 5 (64 bytes) | 2026-12-16 | `M1` | same |
 
-Signing costs more than the exchange it records: the receipt and salts writes (two files,
-hard-linked into place) dominate, not the Ed25519 signature. It is off the agent's path for
-latency purposes (the exchange is forwarded and answered first, and the store push doesn't wait
-for it), but a busy proxy pays it per exchange in CPU and IO.
+Signing costs more than the exchange it records, and since #120 nearly all of it is making the
+receipt durable: each file gets a plain `fsync` before it is linked and the directory one
+`F_FULLFSYNC` after (docs/receipt.md, "Restart after a crash"), which on macOS is the flush of the
+drive's write cache. Before that change the same command gave B2 583 µs and B3 421 µs (2026-12-16),
+and 546 µs and 407 µs (5 runs, medians, ranges 514–588 µs and 281–441 µs) on 2026-12-20 on `M1`
+just before the new runs. Syncing each file with std's `sync_all` (`F_FULLFSYNC` three times per
+receipt) measured B3 at 17448 µs (5 runs, 16871–18510 µs) the same day, so the files take the plain
+`fsync` and only the directory the full flush. The 2026-12-20 runs shared `M1` with other builds
+(load average 5 to 9).
+
+The exchange is forwarded and answered first, and the store push doesn't wait for the receipt,
+but the flush holds the connection's end (the round trip above reads to the close) and a runtime
+thread, and receipts are written one at a time, so a busy proxy pays it per exchange. Whether a
+proxy with many exchanges at once needs group commit (one flush for every receipt written within a
+few milliseconds) is unmeasured, listed in [benchmarks-pending.md](benchmarks-pending.md).
 
 ## Not yet measured
 

@@ -9,3 +9,4 @@ a row, delete its bullet.
 
 The template's own bullets were deleted with its measurement rows.
 - CI time of the `test` job with `--features postgres` (data layer on pgmem) against without, and what the `integration` service job costs.
+- Receipts per second with many exchanges at once, now that each receipt waits for one full flush under the chain lock (B3), and whether group commit is needed.

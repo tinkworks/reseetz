@@ -16,10 +16,16 @@
 //! leave orphan salts but never a receipt whose parts cannot be disclosed. The sidecar is
 //! interim "kept next to it" storage (docs/receipt.md); #16 owns disclosure packaging and may
 //! replace it.
+//!
+//! Durability (#120): each file is fsynced before it is linked to its name, and the directory is
+//! fsynced once after both links, so [`ReceiptSigner::sign_capture`] returns a path only for a
+//! receipt that survives a crash or power cut (on Unix: Windows has no directory fsync). On restart, a highest-numbered receipt that does
+//! not verify (empty or cut short by a crash before this fix, or damaged since) is skipped and
+//! logged: the chain continues from the last receipt that verifies, and the skipped sequence is a
+//! visible gap (docs/receipt.md, "Restart after a crash").
 
 use crate::capture::Capture;
 use reseetz_core::clock::lock;
-use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::io::{ErrorKind, Write};
@@ -156,6 +162,7 @@ pub struct ReceiptSigner {
     chain: Mutex<ChainState>,
     next_temp: AtomicU64,
     counters: Counters,
+    skipped_at_start: Vec<u64>,
 }
 
 impl std::fmt::Debug for ReceiptSigner {
@@ -172,7 +179,11 @@ impl ReceiptSigner {
     /// existing receipt (a restarted proxy continues its chain where the last one stopped);
     /// the never-overwrite write still guards every name it writes.
     pub fn new(key_pair: Ed25519KeyPair, signer_pubkey: [u8; reseetz_receipt::SIGNER_LEN], dir: PathBuf) -> Self {
-        let (next_seq, prev) = scan_receipt_dir(&dir);
+        let Scan { next_seq, prev, skipped } = scan_receipt_dir(&dir);
+        for seq in &skipped {
+            // The sequence only: never the file's bytes.
+            tracing::warn!(seq, "receipt does not verify: skipped on restart; the chain continues from the last receipt that does");
+        }
         ReceiptSigner {
             key_pair,
             signer: signer_pubkey,
@@ -180,7 +191,15 @@ impl ReceiptSigner {
             chain: Mutex::new(ChainState { next_seq, prev, refused_seen: 0 }),
             next_temp: AtomicU64::new(0),
             counters: Counters::default(),
+            skipped_at_start: skipped,
         }
+    }
+
+    /// The sequences of the receipts the start-up scan skipped because they do not verify,
+    /// highest first: the files above the receipt this signer's chain continues from. Each was
+    /// logged when the signer was made. Their files are left as they are, never overwritten.
+    pub fn skipped_at_start(&self) -> &[u64] {
+        &self.skipped_at_start
     }
 
     /// A signer from a loaded [`UserKey`](reseetz_tls::userkey::UserKey), checked once here
@@ -311,17 +330,30 @@ impl ReceiptSigner {
         }
     }
 
-    /// Writes the salts sidecar then the receipt for `seq`. Each file is atomic and
-    /// never-overwrite (see [`write_new_atomic`]); an existing file at `seq` is left exactly
-    /// as it is and the write fails, and salts written for a receipt that then fails are
-    /// removed again.
+    /// Writes the salts sidecar then the receipt for `seq`, durably. Each file is atomic,
+    /// fsynced and never-overwrite (see [`write_new_atomic`]); an existing file at `seq` is left
+    /// exactly as it is and the write fails, and salts written for a receipt that then fails are
+    /// removed again. After both links the directory is fsynced once, so both names are durable
+    /// before this returns; if that fsync fails, both files are taken out again and the write
+    /// fails, so no receipt the chain did not advance past is left under its name.
     fn write_pair(&self, seq: u64, salts: &[u8], receipt: &[u8]) -> std::io::Result<PathBuf> {
-        std::fs::create_dir_all(&self.dir)?;
+        if !self.dir.is_dir() {
+            std::fs::create_dir_all(&self.dir)?;
+            // The new directory's own name, in its parent, is durable too.
+            if let Some(parent) = self.dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                sync_dir(parent)?;
+            }
+        }
         let base = format!("{seq:020}");
         let salts_path = self.dir.join(format!("{base}.receipt.salts"));
         write_new_atomic(&self.dir, &salts_path, salts, &self.next_temp)?;
         let receipt_path = self.dir.join(format!("{base}.receipt"));
-        match write_new_atomic(&self.dir, &receipt_path, receipt, &self.next_temp) {
+        let written = write_new_atomic(&self.dir, &receipt_path, receipt, &self.next_temp).and_then(|()| {
+            sync_dir(&self.dir).inspect_err(|_| {
+                let _ = std::fs::remove_file(&receipt_path);
+            })
+        });
+        match written {
             Ok(()) => Ok(receipt_path),
             Err(e) => {
                 // The pair is ours alone (this sequence, hard-linked above): take the salts
@@ -333,20 +365,31 @@ impl ReceiptSigner {
     }
 }
 
-/// Seeds a restarted signer's chain from `dir`: one past the highest sequence already there
-/// (receipts and salts sidecars alike), and the SHA-256 of the highest-seq `.receipt` file's
-/// bytes as-is (the genesis zeros when there is none, or it cannot be read). A missing or
-/// unreadable directory starts at 0 with genesis prev; the writes themselves refuse by
-/// `write`. The refused sample always restarts at 0: a new process cannot know a dead
-/// process's store refusals, so its first receipt carries the refusals since this
+/// What [`scan_receipt_dir`] found: where a restarted signer's chain continues.
+struct Scan {
+    next_seq: u64,
+    prev: [u8; reseetz_receipt::CHAIN_HASH_LEN],
+    /// Receipts above the one `prev` links to that do not verify, highest first.
+    skipped: Vec<u64>,
+}
+
+/// Seeds a restarted signer's chain from `dir`. The sequence continues one past the highest
+/// sequence already there (receipts and salts sidecars alike, so no name is ever reused). `prev`
+/// is the SHA-256 of the bytes of the highest-sequence `.receipt` file that verifies: it parses
+/// (format and signature, [`reseetz_receipt::Receipt::parse`]), is chained, and carries the
+/// sequence its file name says. Every higher receipt that does not (a torn write, a damaged or
+/// foreign file) is skipped and returned in `skipped`; with none that verifies, `prev` is the
+/// genesis zeros. A missing or unreadable directory starts at 0 with genesis prev; the writes
+/// themselves refuse by `write`. The refused sample always restarts at 0: a new process cannot
+/// know a dead process's store refusals, so its first receipt carries the refusals since this
 /// store/process began (docs/receipt.md, version 2).
-fn scan_receipt_dir(dir: &Path) -> (u64, [u8; reseetz_receipt::CHAIN_HASH_LEN]) {
+fn scan_receipt_dir(dir: &Path) -> Scan {
     let genesis = [0u8; reseetz_receipt::CHAIN_HASH_LEN];
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return (0, genesis);
+        return Scan { next_seq: 0, prev: genesis, skipped: Vec::new() };
     };
     let mut highest: Option<u64> = None;
-    let mut highest_receipt: Option<(u64, PathBuf)> = None;
+    let mut receipts: Vec<(u64, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
@@ -356,18 +399,31 @@ fn scan_receipt_dir(dir: &Path) -> (u64, [u8; reseetz_receipt::CHAIN_HASH_LEN]) 
         let stem = name.strip_suffix(".receipt.salts").or_else(|| name.strip_suffix(".receipt")).unwrap_or(name);
         if let Ok(seq) = stem.parse::<u64>() {
             highest = Some(highest.map_or(seq, |h: u64| h.max(seq)));
-            if is_receipt && highest_receipt.as_ref().is_none_or(|(h, _)| seq >= *h) {
-                highest_receipt = Some((seq, entry.path()));
+            if is_receipt {
+                receipts.push((seq, entry.path()));
             }
         }
     }
     let next_seq = highest.map_or(0, |h| h.saturating_add(1));
-    let prev = highest_receipt.and_then(|(_, path)| std::fs::read(path).ok()).map_or(genesis, |bytes| {
-        let mut hash = genesis;
-        hash.copy_from_slice(digest(&SHA256, &bytes).as_ref());
-        hash
-    });
-    (next_seq, prev)
+    receipts.sort_unstable_by_key(|(seq, _)| std::cmp::Reverse(*seq));
+    let mut skipped = Vec::new();
+    for (seq, path) in receipts {
+        if let Some(prev) = std::fs::read(&path).ok().and_then(|bytes| verified_chain_hash(&bytes, seq)) {
+            return Scan { next_seq, prev, skipped };
+        }
+        skipped.push(seq);
+    }
+    Scan { next_seq, prev: genesis, skipped }
+}
+
+/// The chain hash of `bytes` if they are a receipt that verifies, is chained and carries `seq`.
+fn verified_chain_hash(bytes: &[u8], seq: u64) -> Option<[u8; reseetz_receipt::CHAIN_HASH_LEN]> {
+    let receipt = reseetz_receipt::Receipt::parse(bytes).ok()?;
+    if receipt.body.chain.as_ref().map(|chain| chain.seq) != Some(seq) {
+        return None;
+    }
+    // The link `verify_chain` checks the next receipt's `prev` against.
+    Some(receipt.chain_hash())
 }
 
 /// Maps a receipt-format refusal to this writer's reason. Anything without a format reason is
@@ -386,8 +442,9 @@ fn reason_of(error: reseetz_receipt::Error) -> RefusalReason {
 }
 
 /// Writes `bytes` to `final_path` atomically and never overwriting: write a unique temp file in
-/// the same directory, then hard-link it to the final name (which fails if the name exists) and
-/// remove the temp. A reader sees either no file or the whole file.
+/// the same directory and fsync it, then hard-link it to the final name (which fails if the name
+/// exists) and remove the temp. A reader sees either no file or the whole file, and the data is
+/// on disk before the name points at it; the caller fsyncs the directory to make the name durable.
 fn write_new_atomic(dir: &Path, final_path: &Path, bytes: &[u8], next_temp: &AtomicU64) -> std::io::Result<()> {
     for _ in 0..16 {
         let n = next_temp.fetch_add(1, Ordering::Relaxed);
@@ -404,7 +461,7 @@ fn write_new_atomic(dir: &Path, final_path: &Path, bytes: &[u8], next_temp: &Ato
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         };
-        let written = file.write_all(bytes);
+        let written = file.write_all(bytes).and_then(|()| sync_file(&file));
         drop(file);
         if let Err(e) = written {
             let _ = std::fs::remove_file(&temp);
@@ -415,6 +472,36 @@ fn write_new_atomic(dir: &Path, final_path: &Path, bytes: &[u8], next_temp: &Ato
         return linked;
     }
     Err(std::io::Error::new(ErrorKind::AlreadyExists, "no free temp name in 16 tries"))
+}
+
+/// Writes `file`'s data to the device before its name is linked (Unix: a plain `fsync`). On
+/// Linux that is the full flush. On macOS it reaches the drive but not past the drive's write
+/// cache: the one [`sync_dir`] after the links is the `F_FULLFSYNC` that flushes that cache, this
+/// data included, so a receipt costs one full flush rather than three (docs/benchmarks.md, B3).
+#[cfg(unix)]
+fn sync_file(file: &std::fs::File) -> std::io::Result<()> {
+    rustix::fs::fsync(file).map_err(std::io::Error::from)
+}
+
+/// Elsewhere (Windows): std's `sync_all`, `FlushFileBuffers`.
+#[cfg(not(unix))]
+fn sync_file(file: &std::fs::File) -> std::io::Result<()> {
+    file.sync_all()
+}
+
+/// Makes the names in `dir` durable, and on macOS everything fsynced before it: std's
+/// `sync_all` on the directory, which is `fsync` on Linux and `F_FULLFSYNC` on macOS.
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Elsewhere (Windows) std cannot open a directory to fsync it, so this is a no-op: each file is
+/// still flushed before it is linked, but a crash can lose the newest name.
+#[cfg(not(unix))]
+#[expect(clippy::unnecessary_wraps, reason = "the same signature as the Unix glue")]
+fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
@@ -613,6 +700,86 @@ mod tests {
         assert_eq!(second.body.chain.map(|ch| ch.seq), Some(1), "the restarted signer continues the sequence");
         assert_eq!(second.body.chain.expect("chained").prev, first.chain_hash(), "and links to the receipt the previous run wrote last");
         assert!(reseetz_receipt::verify_chain(&[first, second]).is_valid());
+    }
+
+    fn read_receipt(path: &Path) -> reseetz_receipt::Receipt {
+        reseetz_receipt::Receipt::parse(&std::fs::read(path).expect("receipt file")).expect("parses")
+    }
+
+    #[test]
+    fn a_torn_last_receipt_is_skipped_on_restart_and_the_chain_continues_from_the_last_good_one() {
+        type Tear = fn(&[u8]) -> Vec<u8>;
+        let torn: [(&str, Tear); 3] = [
+            ("empty", |_| Vec::new()),
+            ("cut short", |bytes| bytes[..bytes.len() / 2].to_vec()),
+            ("one byte changed", |bytes| {
+                let mut changed = bytes.to_vec();
+                changed[bytes.len() - 1] ^= 0x01;
+                changed
+            }),
+        ];
+        for (name, tear) in torn {
+            let scratch = reseetz_testkit::Scratch::new("sign-torn");
+            let dir = scratch.path().to_path_buf();
+            let first = signer(dir.clone(), 9);
+            let paths: Vec<PathBuf> = (0..3).map(|_| first.sign_capture(&capture(), 0).expect("first run signs")).collect();
+            drop(first);
+            // The crash: the last receipt's name exists but its bytes are not what was signed.
+            let last = std::fs::read(&paths[2]).expect("last receipt");
+            std::fs::write(&paths[2], tear(&last)).expect("tear the last receipt");
+
+            let second = signer(dir.clone(), 9);
+            assert_eq!(second.skipped_at_start(), &[2], "{name}: the torn receipt is reported");
+            let next = second.sign_capture(&capture(), 0).expect("restarted signer signs");
+            assert_eq!(next, dir.join("00000000000000000003.receipt"), "{name}: the torn name is never reused");
+            assert_eq!(std::fs::read(&paths[2]).expect("torn file"), tear(&last), "{name}: the torn file is left as it is");
+
+            let (r0, r1, r3) = (read_receipt(&paths[0]), read_receipt(&paths[1]), read_receipt(&next));
+            assert_eq!(r3.body.chain.expect("chained").prev, r1.chain_hash(), "{name}: links to the last receipt that verifies");
+            let report = reseetz_receipt::verify_chain(&[r0, r1, r3]);
+            assert_eq!(
+                report.problems,
+                vec![reseetz_receipt::ChainProblem::MissingSeq { expected: 2, found: 3 }],
+                "{name}: the lost receipt is a named gap and every link around it holds"
+            );
+        }
+    }
+
+    #[test]
+    fn every_cut_of_the_last_receipt_is_skipped_by_the_scan() {
+        let scratch = reseetz_testkit::Scratch::new("sign-torn-cuts");
+        let dir = scratch.path().to_path_buf();
+        let first = signer(dir.clone(), 10);
+        let one = first.sign_capture(&capture(), 0).expect("signs");
+        let two = first.sign_capture(&capture(), 0).expect("signs");
+        drop(first);
+        let link = read_receipt(&one).chain_hash();
+        let whole = std::fs::read(&two).expect("last receipt");
+        for len in 0..whole.len() {
+            std::fs::write(&two, &whole[..len]).expect("cut");
+            let scan = scan_receipt_dir(&dir);
+            assert_eq!((scan.next_seq, scan.prev, scan.skipped), (2, link, vec![1]), "cut at {len} bytes");
+        }
+        std::fs::write(&two, &whole).expect("restore");
+        let scan = scan_receipt_dir(&dir);
+        assert_eq!((scan.prev, scan.skipped), (read_receipt(&two).chain_hash(), vec![]), "the whole receipt is used");
+    }
+
+    #[test]
+    fn with_no_receipt_that_verifies_the_chain_restarts_from_genesis_past_every_name() {
+        let scratch = reseetz_testkit::Scratch::new("sign-torn-all");
+        let dir = scratch.path().to_path_buf();
+        let first = signer(dir.clone(), 12);
+        let zero = first.sign_capture(&capture(), 0).expect("signs");
+        drop(first);
+        // A valid receipt under another sequence's name does not verify there either.
+        std::fs::copy(&zero, dir.join("00000000000000000004.receipt")).expect("misnamed copy");
+        std::fs::write(&zero, b"").expect("tear seq 0");
+
+        let scan = scan_receipt_dir(&dir);
+        assert_eq!(scan.next_seq, 5);
+        assert_eq!(scan.prev, [0u8; reseetz_receipt::CHAIN_HASH_LEN]);
+        assert_eq!(scan.skipped, vec![4, 0], "highest first");
     }
 
     #[test]
