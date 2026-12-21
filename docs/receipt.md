@@ -261,11 +261,35 @@ push to the store — and records `sample − sample taken for the previous rece
 by this capture's own push therefore lands in the **next** receipt's field. For a signer's first
 receipt, `refused = sample − 0`: the refusals since this store/process began. A restarted signer
 cannot know a dead process's refusals, so across a restart the field counts only refusals since
-the new process began; its `prev` is seeded from the SHA-256 of the highest-sequence existing
-receipt file in the directory (hashing its bytes as-is), or the genesis zeros when there is none,
-and its sequence continues from that same scan. Dropping a receipt file still shows (a missing
-`seq` and a broken `prev` link), but store refusals that fell across a restart before the new
-process's first receipt are recorded only from the new process's own sample.
+the new process began; its `prev` is seeded from the highest-sequence receipt file in the directory
+that verifies (below), or the genesis zeros when there is none, and its sequence continues past
+every receipt or salts file in the directory, so no name is reused. Dropping a receipt file still
+shows (a missing `seq` and a broken `prev` link), but store refusals that fell across a restart
+before the new process's first receipt are recorded only from the new process's own sample.
+
+### Restart after a crash
+
+The writer makes each receipt durable before it counts as written: the salts file and the receipt
+file are each fsynced before they are hard-linked to their names, and the directory is fsynced once
+after both links (`F_FULLFSYNC` on macOS; on Windows there is no directory fsync, so a crash there
+can still lose the newest name). A crash before that returns can still leave the newest receipt
+empty, cut short or missing, and so can any file damaged later.
+
+A restarted writer therefore does not trust the highest-numbered file. It walks the receipts from
+the highest sequence down and links to the first that verifies: it parses (format and signature),
+is chained, and carries the `seq` its file name says. Each receipt above it is **skipped**: logged
+with its `seq` (never its bytes), left on disk exactly as it is, and its number never reused. What
+skipping means for the chain:
+
+- The receipt that was lost is not replaced or repaired. The next receipt has the next unused
+  `seq` and links to the last one that verifies, so a verifier given the receipts that verify sees
+  one `missing seq` problem at the lost number and every `prev` link around it holding. The run is
+  not valid: a receipt is gone, and the chain says which, rather than hiding it.
+- Nothing is chained to bytes nobody signed. Before this rule a torn last receipt was hashed as
+  `prev`, so the next receipt linked to garbage and the chain could not be checked across it.
+- Skipping cannot hide a receipt that verifies: only receipts above the newest one that verifies
+  are skipped, and a verifier sees the gap. A writer that deliberately deleted a receipt would be
+  seen the same way ([threat-model.md](threat-model.md#a-user-who-drops-inconvenient-exchanges)).
 
 ### Checking a chain
 

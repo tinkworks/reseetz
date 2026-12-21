@@ -2,9 +2,30 @@
 
 Proves what a model said: a proxy between an agent and its model provider that keeps verifiable receipts.
 
-**Status: nothing works yet.** The repository is the [rust-build](https://github.com/tinkworks/rust-build)
-template, renamed. The proxy, the receipts and the verifier are planned and not written. The
-[milestones](https://github.com/tinkworks/reseetz/milestones) list the order of work.
+**Status: signed receipts work; provider proofs don't yet.** What works today:
+
+- **The proxy.** `reseetz proxy` passes Anthropic Messages API traffic through unchanged, SSE
+  included, and captures each exchange ([docs/proxy.md](docs/proxy.md)).
+- **Signed capture.** Each exchange is signed with your key ([docs/signing-key.md](docs/signing-key.md))
+  as it completes, cut into Messages parts (system prompt, messages, response blocks) when the
+  exchange has that shape, so a part can later be disclosed on its own.
+- **Receipt files.** One chained receipt per exchange, with its salts beside it, fsynced before it
+  counts as written; a restart after a crash chains from the last receipt that verifies
+  ([docs/receipt.md](docs/receipt.md#restart-after-a-crash)).
+- **Verification.** `reseetz verify` checks a receipt, or a directory as a chain, offline
+  ([docs/verify.md](docs/verify.md)).
+
+Signing adds 6409 µs to an exchange through the proxy, almost all of it the flush that makes the
+receipt durable ([B3](docs/benchmarks.md#receipt-signing-in-the-proxy)); a receipt is 270 bytes and
+its salts 64 ([B4, B5](docs/benchmarks.md#receipt-signing-in-the-proxy)).
+
+Not yet: a proof that the response came from the provider
+([milestone 3](https://github.com/tinkworks/reseetz/milestone/3)), selective disclosure with erk's
+redactions end to end ([milestone 4](https://github.com/tinkworks/reseetz/milestone/4)), and the
+integration in waaagh and mek ([milestone 5](https://github.com/tinkworks/reseetz/milestone/5)). The
+[milestones](https://github.com/tinkworks/reseetz/milestones) list the order of work. The repository
+started as the [rust-build](https://github.com/tinkworks/rust-build) template, and some of its
+parts are still here (below).
 
 ## What it is for
 
@@ -35,8 +56,8 @@ what stops each attack, and what they do not show.
 
 ## Layout today
 
-The template's crates are still here and will be cut down or reused as the work needs them. The reseetz
-crates will be added next to them.
+The reseetz crates (`reseetz-receipt`, the proxy and signing in `reseetz-server`) sit beside the
+template's, which will be cut down or reused as the work needs them.
 
 | Path | What |
 | --- | --- |
@@ -49,11 +70,12 @@ crates will be added next to them.
 | `crates/reseetz-db` | Postgres and Valkey backends. |
 | `crates/reseetz-jobs` | Background jobs. |
 | `crates/reseetz-client` | HTTP/1.1 and HTTP/2 client, WebSocket client, load generator. |
-| `apps/reseetz` | The CLI, still the template's. |
+| `apps/reseetz` | The CLI: `proxy`, `verify` and `key`, beside the template's commands. |
 
 ## The template's CLI
 
-`reseetz --help` still lists the template's commands. They are placeholders and will be replaced.
+`reseetz proxy`, `reseetz verify` and `reseetz key` are reseetz's own. The rest are the template's
+placeholders and will be replaced.
 
 ### Commands
 
@@ -115,8 +137,7 @@ cargo c && cargo lint && cargo t
 See [AGENTS.md](AGENTS.md) for the working rules and [docs/](docs/) for development, CI, fuzzing and
 verification notes.
 [docs/research/provider-proofs.md](docs/research/provider-proofs.md) surveys ways to prove a provider
-returned a response. [docs/benchmarks.md](docs/benchmarks.md) is where reseetz's own measurements go; it
-has none yet.
+returned a response. [docs/benchmarks.md](docs/benchmarks.md) is where reseetz's own measurements go.
 
 ## License
 

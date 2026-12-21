@@ -147,7 +147,9 @@ whose upstream never answers a request the agent sent whole, a request an agent 
 sending it whole (not forwarded, #68), and (with #46) a capture the writer refuses, are not counted
 today; #50 is asked to count them. A cut request that got no answer is
 captured (#58). Across receipts, a dropped chained (v2 or v3) receipt shows to a verifier given the
-run (sequence and prev link); a v1 receipt stands alone.
+run (sequence and prev link); a v1 receipt stands alone. Damaging the newest receipt instead of
+deleting it shows the same way: a restarted proxy skips a receipt that does not verify and the next
+one carries the next sequence, so the gap stays ([receipt.md](receipt.md#restart-after-a-crash)).
 
 **Stopped by.**
 

@@ -1977,6 +1977,7 @@ dependencies = [
  "reseetz-tls",
  "reseetz-tokens",
  "ring",
+ "rustix",
  "serde",
  "serde_json",
  "thiserror",

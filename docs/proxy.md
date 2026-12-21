@@ -45,6 +45,9 @@ finish, and exits with 0.
 When an exchange completes, the proxy signs its capture with the key from `--key-file` and writes
 the receipt into the receipt directory before anything is queued for upload, whether or not the
 in-memory capture store still had room for the capture: the receipt file is the durable record.
+Each receipt and its salts file are fsynced, and the directory after them, before the receipt
+counts as written ([receipt.md](receipt.md#restart-after-a-crash)); a restart after a crash skips a
+newest receipt that does not verify, logs its sequence, and chains from the last one that does.
 Signing never changes or fails the exchange.
 
 Each receipt is two files, named by a sequence number zero-padded to 20 digits and never
