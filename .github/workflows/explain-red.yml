@@ -60,10 +60,10 @@ jobs:
       - id: tools
         # Pinned in ci/tools.txt: what the failed checks it reruns use.
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-nextest cargo-deny cargo-shear)" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: ${{ steps.tools.outputs.list }}
-      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
+      - uses: tinkworks/ci-verdict@5763f6ea87ca95227ecd6c1eaa8d433bb7a12425 # 0.4.3
       - name: Explain the red run
         env:
           # ci-verdict hands it to `gh` only, never to the checks it runs.
@@ -96,7 +96,7 @@ jobs:
       actions: read
       issues: write
     steps:
-      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
+      - uses: tinkworks/ci-verdict@5763f6ea87ca95227ecd6c1eaa8d433bb7a12425 # 0.4.3
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         continue-on-error: true
         with:
@@ -121,7 +121,7 @@ jobs:
       actions: read
       issues: write
     steps:
-      - uses: tinkworks/ci-verdict@e20a6ec89a4b4340ef1ef989ac85fca707cb6fb8 # 0.4.3
+      - uses: tinkworks/ci-verdict@5763f6ea87ca95227ecd6c1eaa8d433bb7a12425 # 0.4.3
       - name: Close the issue when main is green
         env:
           GH_TOKEN: ${{ github.token }}
