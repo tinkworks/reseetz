@@ -17,4 +17,6 @@ Fo = "Fo"
 [files]
 extend-exclude = [
     "*.lock",
+    # erk's output: its placeholders hold random hex.
+    "crates/reseetz-receipt/tests/erk/redactions.jsonl",
 ]

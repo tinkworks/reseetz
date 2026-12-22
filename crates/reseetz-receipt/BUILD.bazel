@@ -4,4 +4,7 @@ exports_files(["Cargo.toml"])
 
 reseetz_library(
     name = "reseetz-receipt",
+    dev_deps = [
+        "//crates/reseetz-testkit",
+    ],
 )

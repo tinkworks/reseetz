@@ -56,6 +56,25 @@ thread, and receipts are written one at a time, so a busy proxy pays it per exch
 proxy with many exchanges at once needs group commit (one flush for every receipt written within a
 few milliseconds) is unmeasured, listed in [benchmarks-pending.md](benchmarks-pending.md).
 
+## Applying a redaction list
+
+`redact::apply` ([erk.md](erk.md)) on a capture and its list, without the time erk takes. "Before" is commit
+`7546efa`, the first version of the contract, on the same day and machine with the same shapes. "Large" is 64 MiB of
+nested tool results in 64 parts. The peak memory is the whole program's, as `/usr/bin/time -l` says for the built
+example, the capture included. `M1` was shared with other builds (load average 12 to 15).
+
+| Row | Measure | Value | Before | Peak memory (before) | Runs (range) | Date | Machine | Command |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| B6 | One message of 2 KiB, nothing found | 23 µs | 12 µs | 1 MiB (1 MiB) | 5 (21–46 µs) | 2026-12-22 | `M1` | `cargo run --release -p reseetz-receipt --example measure_redaction -- small` |
+| B7 | Large, nothing found | 528 ms | 288 ms | 248 MiB (339 MiB) | 5 (521–556 ms) | 2026-12-22 | `M1` | `cargo run --release -p reseetz-receipt --example measure_redaction -- large` |
+| B8 | Large, 100 values found | 777 ms | 1686 ms | 250 MiB (342 MiB) | 5 (764–792 ms) | 2026-12-22 | `M1` | `cargo run --release -p reseetz-receipt --example measure_redaction -- large 100` |
+| B9 | Large, 10,000 values found (the limit) | 1029 ms | not run | 272 MiB | 5 (1024–1034 ms) | 2026-12-22 | `M1` | `cargo run --release -p reseetz-receipt --example measure_redaction -- large 10000` |
+
+The text view that erk reads grew too: from 1.86 to 2.67 times the content for the large capture, because it now
+holds the text on both sides of each quote. Before, the time grew with the number of found values (1,000 took 14 s);
+now one pass over a text looks for all of them. The example's other shapes are 32 MiB made to be slow: the slowest takes
+631 ms, and none takes more than 416 MiB (before: 347 ms and 900 MiB), as a text view over 64 MiB is refused.
+
 ## Not yet measured
 
 Claims with no number yet are listed in [benchmarks-pending.md](benchmarks-pending.md), a file of

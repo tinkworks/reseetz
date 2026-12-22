@@ -7,8 +7,10 @@
 //! what a test left behind. A child that may start children of its own goes through
 //! [`spawn_group`], so stopping it stops them too.
 
+mod erk;
 mod group;
 
+pub use erk::erk_report;
 pub use group::{GroupChild, spawn_group};
 
 use std::io::ErrorKind;
