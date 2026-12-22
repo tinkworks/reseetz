@@ -23,6 +23,7 @@ CI machine says so in its machine column.
 | Id | Machine |
 | --- | --- |
 | `M1` | Apple M3 Max (16 cores), macOS arm64, local workstation |
+| `M2` | Intel Xeon @ 2.20 GHz, 4 vCPUs, 3 GiB RAM, Linux x86_64, cloud VM on a shared host |
 
 ## Receipt signing in the proxy
 
@@ -74,6 +75,32 @@ The text view that erk reads grew too: from 1.86 to 2.67 times the content for t
 holds the text on both sides of each quote. Before, the time grew with the number of found values (1,000 took 14 s);
 now one pass over a text looks for all of them. The example's other shapes are 32 MiB made to be slow: the slowest takes
 631 ms, and none takes more than 416 MiB (before: 347 ms and 900 MiB), as a text view over 64 MiB is refused.
+
+## Build size without the database and job parts
+
+What removing the template's database and job crates (`reseetz-db`, `reseetz-jobs`, with the `postgres`
+and `valkey` features, #124) saved. "Before" is commit `4367dc5`, measured on the same machine the same day
+just before "after", one build at a time and nothing else building. `full` is the feature set releases
+ship: before, OpenTelemetry, Postgres and Valkey; after, OpenTelemetry. The crate count is the distinct
+packages, workspace crates included:
+
+```bash
+cargo tree --locked --workspace --all-features -e normal,build,dev --prefix none | sed 's/ (\*)$//; s/ (proc-macro)$//' | sort -u | wc -l
+cargo tree --locked -p reseetz --features full -e normal,build --prefix none | sed 's/ (\*)$//; s/ (proc-macro)$//' | sort -u | wc -l
+```
+
+A clean build is a debug build of the CLI into an empty target directory, with every source already
+downloaded:
+
+```bash
+rm -rf /tmp/t && time CARGO_TARGET_DIR=/tmp/t cargo build --locked -p reseetz --features full
+```
+
+| Row | Measure | Value | Before | Runs (range) | Date | Machine | Command |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| B10 | Crates in the workspace's graph, every feature and dev-dependency | 171 | 264 | 1 (171) | 2026-12-22 | `M2` | the first `cargo tree` above |
+| B11 | Crates in the shipped CLI's graph (`reseetz --features full`) | 165 | 238 | 1 (165) | 2026-12-22 | `M2` | the second `cargo tree` above |
+| B12 | Clean debug build of the shipped CLI | 97.3 s | 120.7 s (3 runs, 119.7–124.7 s) | 3 (93.9–99.5 s) | 2026-12-22 | `M2` | the `cargo build` above |
 
 ## Not yet measured
 

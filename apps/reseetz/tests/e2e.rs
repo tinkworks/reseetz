@@ -195,8 +195,6 @@ fn mcp_serves_the_capability_table_over_stdio() {
     let mut child = reseetz_testkit::spawn_group(
         std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"))
             .args(["mcp", "--log", "debug"])
-            .env_remove("DATABASE_URL")
-            .env_remove("VALKEY_URL")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped()),
@@ -362,8 +360,6 @@ fn walk_mcp(listed: &[&str], calls: &[(String, Call)]) -> Vec<Result<Value, (Str
     let mut child = reseetz_testkit::spawn_group(
         std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"))
             .arg("mcp")
-            .env_remove("DATABASE_URL")
-            .env_remove("VALKEY_URL")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped()),
@@ -400,8 +396,6 @@ fn walk_cli(calls: &[(String, Call)]) -> Vec<Result<Value, (String, String)>> {
         .map(|(name, call)| {
             let out = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"))
                 .args(["call", name, "--json", &call.params.to_string()])
-                .env_remove("DATABASE_URL")
-                .env_remove("VALKEY_URL")
                 .env_remove("RESEETZ_URL")
                 .output()
                 .expect("run reseetz call");
@@ -663,13 +657,7 @@ async fn loadgen_against_a_live_server() {
 /// Runs the `reseetz` binary off the async runtime so the in-process server keeps serving.
 async fn reseetz_cli(args: Vec<String>) -> std::process::Output {
     tokio::task::spawn_blocking(move || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"))
-            .args(&args)
-            .env_remove("DATABASE_URL")
-            .env_remove("VALKEY_URL")
-            .env_remove("RESEETZ_URL")
-            .output()
-            .expect("run reseetz")
+        std::process::Command::new(env!("CARGO_BIN_EXE_reseetz")).args(&args).env_remove("RESEETZ_URL").output().expect("run reseetz")
     })
     .await
     .expect("join")
@@ -731,171 +719,12 @@ async fn admin_commands_against_a_live_server() {
     assert!(!down.status.success(), "no server: status fails");
 }
 
-/// `reseetz migrate --fake` needs no database: the CI smoke for the migrate command.
-#[tokio::test]
-async fn migrate_fake_runs_without_a_database() {
-    let migrate = |rest: &[&str]| reseetz_cli(["migrate", "--fake"].iter().chain(rest).map(ToString::to_string).collect());
-    let embedded = reseetz_db::migrate::MIGRATIONS;
-    let last = embedded.last().expect("migrations").version;
-
-    let list = stdout_ok(&migrate(&["list"]).await, "list");
-    assert_eq!(list.lines().count(), embedded.len(), "{list}");
-    let status = stdout_ok(&migrate(&["status"]).await, "status");
-    assert!(status.contains(&format!("version: none  dirty: false  pending: {}", embedded.len())), "{status}");
-    let up = stdout_ok(&migrate(&["up"]).await, "up");
-    assert!(up.contains(&format!("version: {last}  dirty: false  pending: 0")), "{up}");
-    let one = stdout_ok(&migrate(&["up-one"]).await, "up-one");
-    assert!(one.contains("version: 1  dirty: false"), "{one}");
-    let forced = stdout_ok(&migrate(&["force", "none"]).await, "force none");
-    assert!(forced.contains("forced to None"), "{forced}");
-
-    let bad = migrate(&["force", "abc"]).await;
-    assert!(!bad.status.success(), "a non-numeric version is rejected");
-}
-
-// ---------------------------------------------------------------------------------------------
-// Data layer. Tests named `*_on_test_backend` run on the in-memory fakes by default and, when
-// `RESEETZ_TEST_DATABASE_URL` is set (feature `postgres`), on a throwaway database of their own
-// (`reseetz_db::testdb`); CI's `integration` job runs them on every supported Postgres major. A test
-// that passes on the fake but fails on Postgres is a bug in the test, the code or the fake.
-// The remaining Postgres/Valkey tests skip unless their `RESEETZ_TEST_*` variable is set.
-// ---------------------------------------------------------------------------------------------
-
-#[cfg(any(feature = "postgres", feature = "valkey"))]
-fn test_env(var: &str) -> Option<String> {
-    let v = std::env::var(var).ok().filter(|v| !v.is_empty());
-    if v.is_none() {
-        eprintln!("skipping: {var} is not set");
-    }
-    v
-}
-
-#[cfg(feature = "postgres")]
-struct TestDb {
-    url: String,
-    backend: TestDbBackend,
-}
-
-#[cfg(feature = "postgres")]
-enum TestDbBackend {
-    Pgmem(Arc<pgmem::Server>),
-    External { _database: reseetz_db::testdb::TestDatabase },
-}
-
-#[cfg(feature = "postgres")]
-impl TestDb {
-    fn from_pgmem(server: pgmem::Server) -> Self {
-        let url = server.dsn();
-        TestDb { url, backend: TestDbBackend::Pgmem(Arc::new(server)) }
-    }
-
-    fn external(database: reseetz_db::testdb::TestDatabase) -> Self {
-        let url = database.url().to_string();
-        TestDb { url, backend: TestDbBackend::External { _database: database } }
-    }
-
-    fn url(&self) -> &str {
-        &self.url
-    }
-
-    fn pgmem(&self) -> Option<&Arc<pgmem::Server>> {
-        match &self.backend {
-            TestDbBackend::Pgmem(server) => Some(server),
-            TestDbBackend::External { .. } => None,
-        }
-    }
-}
-#[cfg(not(feature = "postgres"))]
-type TestDb = std::convert::Infallible;
-
-/// A fresh database: a throwaway database on the server `RESEETZ_TEST_DATABASE_URL` points at, or an
-/// embedded pgmem server when feature `postgres` is on; `None` without the feature (the fakes).
-#[cfg(feature = "postgres")]
-async fn test_database() -> Option<TestDb> {
-    if let Some(base) = reseetz_db::testdb::url_from_env() {
-        let database = reseetz_db::testdb::TestDatabase::create(&base).await.expect("create test database");
-        return Some(TestDb::external(database));
-    }
-    Some(TestDb::from_pgmem(pgmem::Server::start().expect("start pgmem")))
-}
-
-#[cfg(not(feature = "postgres"))]
-#[expect(clippy::unused_async, reason = "the same signature as the `postgres` build's, which awaits")]
-async fn test_database() -> Option<TestDb> {
-    if reseetz_db::testdb::url_from_env().is_some() {
-        eprintln!("{} is set but feature `postgres` is off: running on the fakes", reseetz_db::testdb::ENV);
-    }
-    None
-}
-
-fn test_migrator(db: Option<&TestDb>) -> Box<dyn reseetz_db::migrate::Migrator> {
-    match db {
-        None => Box::new(reseetz_db::migrate::FakeMigrator::new(reseetz_db::migrate::MIGRATIONS)),
-        #[cfg(feature = "postgres")]
-        Some(db) => Box::new(reseetz_db::pg::PgMigrator::new(reseetz_db::pg::pool(db.url(), 4).expect("pool"))),
-        #[cfg(not(feature = "postgres"))]
-        Some(never) => match *never {},
-    }
-}
-
-/// Migrations up → down → up, from an empty database.
+/// The `UserStore` contract on `MemoryStore`, the server's only store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn migrations_round_trip_on_test_backend() {
-    use reseetz_db::migrate::MIGRATIONS;
-
-    let db = test_database().await;
-    let m = test_migrator(db.as_ref());
-    // Only a real database has tables to look at; the fake tracks versions alone.
-    #[cfg(feature = "postgres")]
-    let pool = db.as_ref().map(|db| reseetz_db::pg::pool(db.url(), 1).expect("pool"));
-    let users_table = async |expected: bool| {
-        #[cfg(feature = "postgres")]
-        if let Some(pool) = &pool {
-            let c = pool.get().await.expect("conn");
-            let row = c.query_one("SELECT to_regclass('users') IS NOT NULL", &[]).await.expect("to_regclass");
-            assert_eq!(row.get::<_, bool>(0), expected, "users table exists");
-        }
-        let _ = expected;
-    };
-    let versions: Vec<i64> = MIGRATIONS.iter().map(|m| m.version).collect();
-    let last = versions.last().copied();
-
-    assert_eq!(m.status().await.map(|s| (s.current, s.dirty)), Ok((None, false)), "starts empty");
-    assert_eq!(m.up_all().await, Ok(versions.clone()));
-    let st = m.status().await.expect("status");
-    assert_eq!((st.current, st.dirty, st.pending()), (last, false, vec![]));
-    assert_eq!(m.up_one().await, Ok(None), "nothing left to apply");
-    users_table(true).await;
-
-    let mut downs = Vec::new();
-    while let Some(v) = m.down_one().await.expect("down") {
-        downs.push(v);
-    }
-    let expected: Vec<i64> = versions.iter().rev().skip(1).copied().collect();
-    assert_eq!(downs, expected, "each down reports the version that becomes current");
-    assert_eq!(m.status().await.map(|s| (s.current, s.dirty)), Ok((None, false)));
-    users_table(false).await;
-
-    assert_eq!(m.up_one().await, Ok(versions.first().copied()));
-    assert_eq!(m.up_all().await, Ok(versions[1..].to_vec()));
-}
-
-/// The `UserStore` contract: `MemoryStore` by default, `PgUserStore` on a migrated database.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn user_store_on_test_backend() {
+async fn memory_user_store_meets_the_store_contract() {
     use reseetz_server::{MemoryStore, NewUser, UserStore};
 
-    let db = test_database().await;
-    let store: Arc<dyn UserStore> = match &db {
-        None => Arc::new(MemoryStore::default()),
-        #[cfg(feature = "postgres")]
-        Some(db) => {
-            test_migrator(Some(db)).up_all().await.expect("migrate");
-            Arc::new(reseetz_server::PgUserStore(reseetz_db::pg::pool(db.url(), 4).expect("pool")))
-        }
-        #[cfg(not(feature = "postgres"))]
-        Some(never) => match *never {},
-    };
+    let store: Arc<dyn UserStore> = Arc::new(MemoryStore::default());
 
     store.ping().await.expect("ping");
     assert_eq!(store.list(None, 10).await.expect("list empty"), vec![]);
@@ -907,145 +736,6 @@ async fn user_store_on_test_backend() {
     assert_eq!(store.list(Some(ada.id), 10).await.expect("list after"), vec![grace.clone()]);
     assert_eq!(store.list(None, 1).await.expect("list limit"), vec![ada]);
     assert_eq!(store.list(Some(grace.id), 10).await.expect("list past end"), vec![]);
-}
-
-/// TLS to Postgres: `RESEETZ_TEST_DATABASE_TLS_URL` (`sslmode=require`) to a server whose self-signed
-/// certificate is in `RESEETZ_PG_CA`. The connection must be encrypted, and must fail without that CA.
-#[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_over_tls_trusts_rb_pg_ca_only() {
-    let Some(url) = test_env("RESEETZ_TEST_DATABASE_TLS_URL") else { return };
-    assert!(std::env::var_os("RESEETZ_PG_CA").is_some(), "RESEETZ_TEST_DATABASE_TLS_URL needs RESEETZ_PG_CA");
-
-    let pool = reseetz_db::pg::pool(&url, 1).expect("pool");
-    let c = pool.get().await.expect("connect over TLS");
-    let row = c.query_one("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()", &[]).await.expect("pg_stat_ssl");
-    assert!(row.get::<_, bool>(0), "connection is encrypted");
-
-    let cfg: reseetz_db::pg::tokio_postgres::Config = url.parse().expect("url");
-    let webpki_only = reseetz_tls::client_config(reseetz_tls::ClientOptions {
-        trust: reseetz_tls::Trust::WebPki,
-        alpn: vec![b"postgresql".to_vec()],
-        identity: None,
-    })
-    .expect("client config");
-    let r = cfg.connect(reseetz_db::pg::MakeRustls::new(webpki_only)).await;
-    assert!(r.is_err(), "a self-signed server certificate is rejected without RESEETZ_PG_CA");
-}
-
-/// `PgStore` against the same `Store` contract suite `MemStore` runs in-module (claims under
-/// contention, uniqueness, retries, rescue, periodic exactly-once, clean, LISTEN wakeups), plus
-/// transactional enqueue, on a database of its own.
-#[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn postgres_job_store_meets_the_store_contract() {
-    use reseetz_core::cache::BoxFut;
-    use reseetz_db::migrate::Migrator;
-    use reseetz_jobs::conformance::{Harness, run_all};
-    use reseetz_jobs::{NewJob, PgStore, PingArgs, Store};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct Pg {
-        pool: reseetz_db::pg::Pool,
-        store: Arc<dyn Store>,
-        /// pgmem's SQL `now()` is driven by this fake clock; real Postgres uses the wall clock
-        /// and shifts stored timestamps instead.
-        clock: Option<reseetz_core::clock::Fake>,
-        db: TestDb,
-    }
-    impl Harness for Pg {
-        fn fresh(&self) -> BoxFut<'_, Arc<dyn Store>> {
-            Box::pin(async {
-                let c = self.pool.get().await.expect("conn");
-                c.batch_execute("TRUNCATE reseetz_job, reseetz_periodic").await.expect("truncate");
-                self.store.clone()
-            })
-        }
-        fn now(&self) -> SystemTime {
-            match &self.clock {
-                Some(clock) => UNIX_EPOCH + reseetz_core::clock::Clock::unix(clock),
-                None => UNIX_EPOCH + reseetz_core::clock::Clock::unix(&reseetz_core::clock::System),
-            }
-        }
-        fn advance(&self, d: Duration) -> BoxFut<'_, ()> {
-            if let Some(clock) = &self.clock {
-                clock.advance(d);
-                if let Some(server) = self.db.pgmem() {
-                    server.set_now(Some(self.now()));
-                }
-                return Box::pin(std::future::ready(()));
-            }
-            // Moving every stored time back is moving the database's clock forward.
-            Box::pin(async move {
-                let c = self.pool.get().await.expect("conn");
-                let back = d.as_secs_f64();
-                c.execute(
-                    "UPDATE reseetz_job SET scheduled_at = scheduled_at - make_interval(secs => $1),
-                         attempted_at = attempted_at - make_interval(secs => $1),
-                         finalized_at = finalized_at - make_interval(secs => $1),
-                         created_at = created_at - make_interval(secs => $1)",
-                    &[&back],
-                )
-                .await
-                .expect("shift jobs");
-                c.execute("UPDATE reseetz_periodic SET next_run_at = next_run_at - make_interval(secs => $1)", &[&back])
-                    .await
-                    .expect("shift periodic");
-            })
-        }
-    }
-
-    let db = test_database().await.expect("pgmem or RESEETZ_TEST_DATABASE_URL database");
-    let url = db.url().to_string();
-    let pool = reseetz_db::pg::pool(&url, 16).expect("pool");
-    reseetz_db::pg::PgMigrator::new(pool.clone()).up_all().await.expect("migrate");
-
-    let store: Arc<dyn Store> = Arc::new(PgStore::new(pool.clone(), Some(&url)).await.expect("store with LISTEN"));
-    let clock = db.pgmem().map(|server| {
-        let clock = reseetz_core::clock::Fake::default();
-        server.set_now(Some(UNIX_EPOCH + reseetz_core::clock::Clock::unix(&clock)));
-        clock
-    });
-    let h = Pg { pool: pool.clone(), store: store.clone(), clock, db };
-    run_all(&h).await;
-
-    // insert_in: the job (and its wakeup) exist only if the caller's transaction commits.
-    h.fresh().await;
-    let job = || NewJob::from_args(&PingArgs { message: "tx".into() }, h.now()).expect("job");
-    let mut c = pool.get().await.expect("conn");
-    let tx = c.transaction().await.expect("begin");
-    assert!(PgStore::insert_in(&*tx, &job()).await.expect("insert_in").is_some());
-    tx.rollback().await.expect("rollback");
-    assert_eq!(store.counts().await.expect("counts").available, 0, "rolled back: no job");
-    let tx = c.transaction().await.expect("begin");
-    let id = PgStore::insert_in(&*tx, &job()).await.expect("insert_in");
-    tx.commit().await.expect("commit");
-    assert!(id.is_some());
-    assert_eq!(store.counts().await.expect("counts").available, 1, "committed: one job");
-    drop(c);
-}
-
-#[cfg(feature = "valkey")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn valkey_cache_get_set_incr() {
-    use reseetz_core::cache::Cache;
-
-    let Some(url) = test_env("RESEETZ_TEST_VALKEY_URL") else { return };
-    let cache = reseetz_db::valkey::ValkeyCache::connect(&url).await.expect("connect");
-    cache.ping().await.expect("ping");
-    // Per-process keys: reruns against the same server don't see each other's values.
-    let key = |name: &str| format!("reseetz-e2e:{}:{name}", std::process::id());
-
-    assert_eq!(cache.get(&key("missing")).await, Ok(None));
-    cache.set(&key("plain"), "v1".into(), None).await.expect("set");
-    assert_eq!(cache.get(&key("plain")).await, Ok(Some("v1".into())));
-    cache.set(&key("plain"), "v2".into(), None).await.expect("overwrite");
-    assert_eq!(cache.get(&key("plain")).await, Ok(Some("v2".into())));
-    cache.set(&key("ttl"), "x".into(), Some(Duration::from_secs(60))).await.expect("set with ttl");
-    assert_eq!(cache.get(&key("ttl")).await, Ok(Some("x".into())));
-    assert_eq!(cache.incr(&key("gen")).await, Ok(1));
-    assert_eq!(cache.incr(&key("gen")).await, Ok(2));
-    assert_eq!(cache.get(&key("gen")).await, Ok(Some("2".into())));
 }
 
 // docs/benchmarks.md is the one source of published numbers (AGENTS.md, "Benchmarks and public
@@ -1160,35 +850,6 @@ fn include_outside_crate_is_found() {
     assert_eq!(includes_outside_crate(src, 1), vec![2]);
     assert_eq!(includes_outside_crate(src, 0), vec![1, 2]);
     assert_eq!(includes_outside_crate("include_str!(concat!(\"../migrations/\", $file))", 1), Vec::<usize>::new());
-}
-
-/// `reseetz devup` drives the repo's `docker-compose.yml`; `reseetz devup env` must point at what it
-/// publishes (same user, password, database and host ports).
-#[test]
-fn devup_env_matches_the_compose_file() {
-    let compose = repo_file("docker-compose.yml");
-    for service in ["postgres:", "valkey:", "otel-collector:", "api:"] {
-        assert!(compose.contains(&format!("\n  {service}\n")), "compose file defines {service}");
-    }
-    let out = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz")).args(["devup", "env"]).output().expect("reseetz devup env");
-    let env = String::from_utf8(out.stdout).expect("utf8");
-    assert!(out.status.success());
-    let mut checked = 0;
-    for line in env.lines() {
-        let (_, url) = line.split_once('=').expect("KEY=value");
-        let (_, rest) = url.split_once("://").expect("scheme");
-        let (auth, host) = rest.split_once('@').unwrap_or(("", rest));
-        let port = host.split(['/', '?']).next().and_then(|h| h.rsplit_once(':')).map(|(_, p)| p).expect("port");
-        assert!(compose.contains(&format!("\"127.0.0.1:{port}:{port}\"")), "{line}: compose publishes {port}");
-        if let Some((user, pass)) = auth.split_once(':') {
-            let db = host.split_once('/').and_then(|(_, d)| d.split('?').next()).expect("database");
-            for want in [format!("POSTGRES_USER: {user}"), format!("POSTGRES_PASSWORD: {pass}"), format!("POSTGRES_DB: {db}")] {
-                assert!(compose.contains(&want), "{line}: compose sets {want}");
-            }
-        }
-        checked += 1;
-    }
-    assert_eq!(checked, 3, "{env}");
 }
 
 fn cells(line: &str) -> Option<Vec<&str>> {

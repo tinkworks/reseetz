@@ -1,11 +1,9 @@
 //! `reseetz call`: call an operation from the capability table (`reseetz_server::methods`), in-process or
 //! against a running server (`--url`). With no method name, lists the table.
 //!
-//! The in-process path builds its own state with no job queue, so `users.create` there enqueues no
-//! `user_created` job, and cache invalidation reaches a running server only through a shared cache
-//! backend. Use `--url` to act on a running server exactly as its routes do.
+//! The in-process path builds its own in-memory store and cache, so its writes never reach a running
+//! server. Use `--url` to act on a running server exactly as its routes do.
 
-use crate::backend::DbArgs;
 use crate::tlsargs::ClientTls;
 use anyhow::{Context as _, bail};
 use reseetz_server::methods::{self, Kind};
@@ -26,8 +24,6 @@ pub(crate) struct Args {
     url: Option<String>,
     #[command(flatten)]
     tls: ClientTls,
-    #[command(flatten)]
-    db: DbArgs,
     /// Token secret for the in-process `token.*` methods.
     #[arg(long, env = "RESEETZ_TOKEN_SECRET", default_value = "dev-secret-change-me", hide_env_values = true)]
     secret: String,
@@ -50,23 +46,17 @@ pub(crate) async fn run(a: Args) -> anyhow::Result<()> {
     let result: Value = if let Some(base) = &base {
         client()?.post_json(&format!("{base}/api/call/{name}"), &params).await?
     } else {
-        let state = local_state(&a.db, a.secret).await?;
+        let state = local_state(a.secret);
         methods::call(&state, name, params).await.map_err(|e| anyhow::anyhow!("{}: {}", e.code, e.message))?
     };
     println!("{}", serde_json::to_string_pretty(&result)?);
     Ok(())
 }
 
-/// In-process state for the table's handlers (also used by `reseetz mcp`): no job queue, the store and
-/// cache from `db`.
-pub(crate) async fn local_state(db: &DbArgs, secret: String) -> anyhow::Result<reseetz_server::AppState> {
-    let cfg = reseetz_server::Config {
-        store: crate::backend::user_store(db)?,
-        cache: crate::backend::cache(db).await?,
-        token_secret: secret.into_bytes(),
-        ..Default::default()
-    };
-    Ok(reseetz_server::AppState::new(cfg))
+/// In-process state for the table's handlers (also used by `reseetz mcp`): the seeded in-memory store
+/// and an in-memory cache.
+pub(crate) fn local_state(secret: String) -> reseetz_server::AppState {
+    reseetz_server::AppState::new(reseetz_server::Config { token_secret: secret.into_bytes(), ..Default::default() })
 }
 
 /// Builds the params object from `--json` and `key=value` pairs. Values of parameters the local

@@ -11,7 +11,7 @@ either don't finish or need a proof project nobody maintains.
 | --- | --- | --- | --- | --- |
 | Unit, property and model tests (tear) | every parser, codec and state machine | `props`/`model` modules ([development.md](development.md#property-and-model-tests)) | every Rust change, fixed seed | 50,000 cases, random seed |
 | Fuzzing (`cargo fuzz`) | parsers of network input | `fuzz/` ([fuzzing.md](fuzzing.md)) | 30 s per target, when a fuzzed parser changes | 10 min per target <!-- strip:fuzz --> |
-| TLA+ (TLC) | a design with several actors and crash exits, before its code | [`JobLease.tla`](verification/JobLease.tla): reseetz-jobs' claim, rescue and finish; [`ReceiptProtocol.tla`](verification/ReceiptProtocol.tla): receipts, disclosure and the chain | safety config, when a spec changes | every config, liveness included |
+| TLA+ (TLC) | a design with several actors and crash exits, before its code | [`ReceiptProtocol.tla`](verification/ReceiptProtocol.tla): receipts, disclosure and the chain | safety config, when a spec changes | every config, liveness included |
 | loom | a lock-free protocol's atomic steps, in one dependency-free module | `reseetz_core::quota`: `reseetz loadgen`'s request budget | when that module changes | every loom test |
 
 Climb only as far as the bug needs. Tests and fuzzing cover what can be run; TLC covers a design
@@ -65,42 +65,16 @@ covers. Write a small spec of the design before the code, let TLC check every in
 small model in seconds, and settle the design while it is
 still cheap to change.
 
-[`docs/verification/JobLease.tla`](verification/JobLease.tla) models reseetz-jobs: one job row,
-competing workers that claim it (`fetch`), finish it (`complete`, `fail`, `snooze`) or crash, and
-the rescuer that makes a running row available again. It models the code as it is; time is left
-out, because without a heartbeat a live worker can always be slower than `rescue_after`. The specs
-sit under `docs/` because they are design documents: a spec change runs TLC and none of the Rust
-jobs.
-
-| Config | Checks | Runs |
-| --- | --- | --- |
-| [`JobLease.cfg`](verification/JobLease.cfg) | a runnable row has an attempt left, a running row was claimed, `completed` and `discarded` are final | PRs |
-| [`JobLease.liveness.cfg`](verification/JobLease.liveness.cfg) | every job finishes when handlers complete or fail (one that snoozes forever may) | nightly |
-| [`JobLease.fenced.cfg`](verification/JobLease.fenced.cfg) | the fix for the known gap below | nightly |
+The specs sit under `docs/verification/` because they are design documents: a spec change runs TLC
+and none of the Rust jobs.
 
 Conventions: `<Spec>.cfg` is the safety config PRs run and stays at seconds; `<Spec>.<name>.cfg`
-runs nightly. Bound an unbounded model with a `CONSTRAINT`, and spell out the final state (`Quiet`
-in `JobLease.tla`) so that TLC's deadlock check still flags any other stuck state. Check that a
-property has teeth: drop the fairness it relies on, or the guard it protects, and watch it fail
-(without `WF_vars(Rescue)`, a crashed worker's job never finishes).
+runs nightly. Bound an unbounded model with a `CONSTRAINT`, and spell out the final state so that
+TLC's deadlock check still flags any other stuck state. Check that a property has teeth: drop the
+fairness it relies on, or the guard it protects, and watch it fail.
 
 TLC is pinned to the 1.7.4 release (`ci/tools.txt`, checksum in `ci/tools.sha256`): the TLA+
 project's `v1.8.0` download is a pre-release rebuilt every day, so it can't be checksummed.
-
-### The known gap
-
-`complete`, `fail` and `snooze` update a row `WHERE id = $1 AND state = 'running'`. After a
-rescue and a new claim, the row is running again, so a worker still holding the old run decides
-the new one. TLC finds it in four steps: worker A claims the job, the rescuer makes it available,
-worker B claims it, and A's `complete` marks it completed while B still runs it. A stale `fail`
-can discard B's run or make the job available beside it, and a stale `snooze` refunds B's attempt.
-
-`OnlyTheCurrentRunDecides` states the rule; uncomment it in `JobLease.cfg` to see the trace.
-`JobLease.fenced.cfg` checks the fix before it is written: with the guard also matching the attempt
-the worker was handed (`Fence = "attempt"`, `AND attempt = $2`), TLC finds no stale outcome in its
-model (three workers, up to ten claims), though `snooze` makes attempt numbers repeat; no new
-column would be needed. reseetz-jobs does not have that fence yet; the spec records the gap rather than
-failing a check on it.
 
 ### The receipt protocol
 

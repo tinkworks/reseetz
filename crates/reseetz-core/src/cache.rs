@@ -1,5 +1,5 @@
-//! Async string cache seam. [`MemoryCache`] (over [`kv::Memory`](crate::kv::Memory)) backs tests
-//! and single-node runs; `reseetz_db::valkey::ValkeyCache` backs shared deployments.
+//! Async string cache seam. [`MemoryCache`] (over [`kv::Memory`](crate::kv::Memory)) is its one
+//! implementation.
 //!
 //! Invalidation uses generation counters rather than key scans: readers put the current value of a
 //! `…:gen` key into their cache keys, writers [`Cache::incr`] it, and stale entries simply expire.

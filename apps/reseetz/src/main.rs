@@ -1,6 +1,5 @@
 //! `reseetz` — one binary for every non-GUI face of reseetz.
 
-mod backend;
 mod cmd;
 mod tlsargs;
 
@@ -42,24 +41,17 @@ enum Command {
     Token(cmd::token::Command),
     /// Write a `.env` for the server from a preset (headless onboarding).
     Env(cmd::env::Args),
-    /// Schema migrations (golang-migrate compatible; `--fake` needs no database).
-    Migrate(cmd::migrate::Args),
     /// The signing key: create it, show its public key.
     #[command(subcommand)]
     Key(cmd::key::Command),
     /// Verify a receipt offline, or a directory of receipts as a chain, and report what was checked and what was not.
     Verify(cmd::verify::Args),
-    /// Background jobs: enqueue, counts, run workers.
-    #[command(subcommand)]
-    Jobs(cmd::jobs::Command),
     /// Inspect a running deployment: users, health, traffic, status.
     Admin(cmd::admin::Args),
     /// Call an operation from the capability table (no method: list them).
     Call(cmd::call::Args),
     /// Serve the capability table as an MCP server over stdio (one tool per method).
     Mcp(cmd::mcp::Args),
-    /// Local stack via docker compose: up, down, ps, logs, env.
-    Devup(cmd::devup::Args),
     /// Generate a crate, an `reseetz` subcommand, or a server handler.
     Scaffold(cmd::scaffold::Args),
     /// Event-bus demo: synthetic producers with a live counter report.
@@ -78,13 +70,7 @@ fn main() -> anyhow::Result<()> {
     // Synchronous commands skip building a runtime entirely (and never export traces).
     if matches!(
         cli.command,
-        Command::Cert(_)
-            | Command::Key(_)
-            | Command::Token(_)
-            | Command::Env(_)
-            | Command::Devup(_)
-            | Command::Scaffold(_)
-            | Command::Verify(_)
+        Command::Cert(_) | Command::Key(_) | Command::Token(_) | Command::Env(_) | Command::Scaffold(_) | Command::Verify(_)
     ) {
         let _guard = reseetz_telemetry::init(&reseetz_telemetry::Config { otlp_endpoint: None, ..telemetry })?;
         return match cli.command {
@@ -92,7 +78,6 @@ fn main() -> anyhow::Result<()> {
             Command::Key(c) => cmd::key::run(c),
             Command::Token(c) => cmd::token::run(c),
             Command::Env(a) => cmd::env::run(a),
-            Command::Devup(a) => cmd::devup::run(a),
             Command::Scaffold(a) => cmd::scaffold::run(a),
             Command::Verify(a) => cmd::verify::run(a),
             _ => unreachable!("matched above"),
@@ -109,19 +94,13 @@ fn main() -> anyhow::Result<()> {
             Command::Get(a) => cmd::get::run(a).await,
             Command::Ws(a) => cmd::ws::run(a).await,
             Command::Loadgen(a) => cmd::loadgen::run(a).await,
-            Command::Migrate(a) => cmd::migrate::run(a).await,
-            Command::Jobs(c) => cmd::jobs::run(c).await,
             Command::Admin(a) => cmd::admin::run(a).await,
             Command::Call(a) => cmd::call::run(a).await,
             Command::Mcp(a) => cmd::mcp::run(a).await,
             Command::Inspect(a) => cmd::inspect::run(a).await,
-            Command::Cert(_)
-            | Command::Key(_)
-            | Command::Token(_)
-            | Command::Env(_)
-            | Command::Devup(_)
-            | Command::Scaffold(_)
-            | Command::Verify(_) => unreachable!("handled above"),
+            Command::Cert(_) | Command::Key(_) | Command::Token(_) | Command::Env(_) | Command::Scaffold(_) | Command::Verify(_) => {
+                unreachable!("handled above")
+            }
         }
     })
 }

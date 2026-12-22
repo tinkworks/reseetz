@@ -19,15 +19,9 @@ path = "src/main.rs"
 [features]
 # OpenTelemetry trace export + propagation (`--otlp-endpoint`).
 otel = ["reseetz-telemetry/otel", "reseetz-server/otel", "reseetz-client/otel"]
-# Postgres user store, migrations and job store (`--database-url`).
-postgres = ["reseetz-db/postgres", "reseetz-jobs/postgres", "reseetz-server/postgres"]
-# Valkey response cache (`--valkey-url`).
-valkey = ["reseetz-db/valkey", "reseetz-server/valkey"]
 # Everything (what releases and the Docker image ship).
 full = [
     "otel",
-    "postgres",
-    "valkey",
 ]
 
 [lints]
@@ -40,8 +34,6 @@ clap.workspace = true
 http.workspace = true
 reseetz-client.workspace = true
 reseetz-core.workspace = true
-reseetz-db.workspace = true
-reseetz-jobs.workspace = true
 reseetz-receipt.workspace = true
 reseetz-server.workspace = true
 reseetz-tls.workspace = true
@@ -55,10 +47,6 @@ tracing.workspace = true
 [dev-dependencies]
 # The e2e suite mounts a stand-in fallback router.
 axum.workspace = true
-# The Store contract suite, run against PgStore in the integration job.
-reseetz-jobs = { workspace = true, features = ["conformance"] }
-# Embedded Postgres server for the Postgres data-layer tests when RESEETZ_TEST_DATABASE_URL is unset.
-pgmem.workspace = true
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").
 reseetz-testkit.workspace = true
 

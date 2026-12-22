@@ -11,7 +11,7 @@
 # "start" line before it runs (a hung step is named) and its wall time after; a failure prints the
 # step's output and a one-line `rerun:` command. Installed as the pre-push hook by
 # scripts/install-hooks.sh; skip it once with `git push --no-verify`.
-# Left to CI: coverage, Postgres/Valkey integration, per-feature builds, cross-target clippy, semver,
+# Left to CI: coverage, per-feature builds, cross-target clippy, semver,
 # the formal checks (scripts/verify.sh) and the jobs of the other workflows.
 # Portable to macOS's bash 3.2: no associative arrays, no mapfile.
 set -euo pipefail

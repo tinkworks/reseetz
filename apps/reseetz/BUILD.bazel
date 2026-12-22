@@ -16,8 +16,6 @@ rust_binary(
     deps = all_crate_deps(normal = True) + [
         "//crates/reseetz-client",
         "//crates/reseetz-core",
-        "//crates/reseetz-db",
-        "//crates/reseetz-jobs",
         "//crates/reseetz-receipt",
         "//crates/reseetz-server",
         "//crates/reseetz-telemetry",
@@ -66,8 +64,6 @@ rust_test(
     deps = all_crate_deps(normal = True, normal_dev = True) + [
         "//crates/reseetz-client",
         "//crates/reseetz-core",
-        "//crates/reseetz-db",
-        "//crates/reseetz-jobs",
         "//crates/reseetz-receipt",
         "//crates/reseetz-server",
         "//crates/reseetz-telemetry",

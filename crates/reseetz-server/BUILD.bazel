@@ -7,8 +7,6 @@ reseetz_library(
     deps = [
         "//crates/reseetz-client",
         "//crates/reseetz-core",
-        "//crates/reseetz-db",
-        "//crates/reseetz-jobs",
         "//crates/reseetz-receipt",
         "//crates/reseetz-telemetry",
         "//crates/reseetz-tls",
