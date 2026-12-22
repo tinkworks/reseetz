@@ -277,7 +277,6 @@ COMPONENTS = {
                 "`[z`, which encoded back as `z` (`reseetz_tunnel::target`, test `a_bracket_in_a_decoded_host_is_refused`).",
             ),
             Edit("docs/timing-tests.md", "\nThe tunnel tests (`reseetz_tunnel` unit tests and `settle` in `apps/reseetz/tests/e2e.rs`) wait for\nconnections to close the same way.\n"),
-            Edit("scripts/release/update-brew-formula.sh", "load generator and TLS tunnel (reseetz)", "and load generator (reseetz)"),
         ),
         leftovers=(
             r"reseetz-tunnel",
