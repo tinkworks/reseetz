@@ -6,7 +6,6 @@ reseetz_library(
     name = "reseetz-client",
     deps = [
         "//crates/reseetz-core",
-        "//crates/reseetz-telemetry",
         "//crates/reseetz-tls",
     ],
 )

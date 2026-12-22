@@ -8,9 +8,7 @@ reseetz_library(
         "//crates/reseetz-client",
         "//crates/reseetz-core",
         "//crates/reseetz-receipt",
-        "//crates/reseetz-telemetry",
         "//crates/reseetz-tls",
-        "//crates/reseetz-tokens",
     ],
     dev_deps = [
         "//crates/reseetz-testkit",

@@ -102,6 +102,26 @@ rm -rf /tmp/t && time CARGO_TARGET_DIR=/tmp/t cargo build --locked -p reseetz --
 | B11 | Crates in the shipped CLI's graph (`reseetz --features full`) | 165 | 238 | 1 (165) | 2026-12-22 | `M2` | the second `cargo tree` above |
 | B12 | Clean debug build of the shipped CLI | 97.3 s | 120.7 s (3 runs, 119.7–124.7 s) | 3 (93.9–99.5 s) | 2026-12-22 | `M2` | the `cargo build` above |
 
+## Build size without the template's server and commands
+
+What cutting the rest of the template (#138) changed. "Before" is `131117a`, the commit above it. Both
+were built on the same machine in turns, with 2 build jobs. `M1` was shared with other builds (load
+average 14 to 18). The crate counts use the two `cargo tree` commands above; "before" is one less than
+B10 and B11 because `cargo tree` lists the dependencies for the system it runs on, here macOS.
+
+```bash
+rm -rf /tmp/t && time CARGO_BUILD_JOBS=2 CARGO_TARGET_DIR=/tmp/t cargo build --locked -p reseetz --features full
+CARGO_TARGET_DIR=/tmp/t cargo build --locked --profile dist -p reseetz --features full
+```
+
+| Row | Measure | Value | Before | Runs (range) | Date | Machine | Command |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| B13 | Crates in the workspace's graph, every feature and dev-dependency | 136 | 170 | 1 (136) | 2026-12-22 | `M1` | the first `cargo tree` above |
+| B14 | Crates in the shipped CLI's graph (`reseetz --features full`) | 130 | 164 | 1 (130) | 2026-12-22 | `M1` | the second `cargo tree` above |
+| B15 | Clean debug build of the shipped CLI | 32.1 s | 36.2 s (3 runs, 35.9–39.2 s) | 3 (31.6–32.4 s) | 2026-12-22 | `M1` | the first `cargo build` above |
+| B16 | Size of the debug binary | 27,377,512 bytes | 36,826,632 bytes | 3 (the same) | 2026-12-22 | `M1` | `stat -f %z /tmp/t/debug/reseetz` after B15 |
+| B17 | Size of the released binary (`dist` profile) | 6,157,344 bytes | 8,042,592 bytes | 1 | 2026-12-22 | `M1` | the second `cargo build` above |
+
 ## Not yet measured
 
 Claims with no number yet are listed in [benchmarks-pending.md](benchmarks-pending.md), a file of

@@ -31,7 +31,6 @@ allow = [
     "ISC",
     "MIT",
     "Unicode-3.0",
-    "Zlib",
 ]
 exceptions = []
 
@@ -45,11 +44,10 @@ ignore = true
 # subtree) twice, on every clean build and in CI. When a bump would duplicate a crate that a
 # framework dependency also uses, hold the bump until the framework moves.
 #
-# Example (the reason this rule exists): axum 0.8 uses tokio-tungstenite 0.29 internally. Our
-# client also uses tokio-tungstenite; bumping ours to 0.30 alone compiled two tungstenites plus
-# second copies of rand, rand_core, sha1, digest, block-buffer, crypto-common, cpufeatures and
-# getrandom. So tokio-tungstenite tracks axum's version, and Dependabot skips it (see
-# .github/dependabot.yml).
+# Example (the reason this rule exists): axum 0.8 used tokio-tungstenite 0.29 internally, and so did
+# our client. Bumping ours to 0.30 alone compiled two tungstenites plus second copies of rand,
+# rand_core, sha1, digest, block-buffer, crypto-common, cpufeatures and getrandom. So ours tracked
+# axum's version, and Dependabot skipped it (an `ignore` in .github/dependabot.yml).
 multiple-versions = "deny"
 wildcards = "deny"
 allow-wildcard-paths = true
@@ -58,9 +56,8 @@ highlight = "all"
 # Known duplicates we can't remove: they come from dependencies' own choices, not ours.
 # Each needs a reason; remove the entry as soon as upstream converges.
 skip = [
-    { crate = "base64@0.22", reason = "axum 0.8 uses 0.22; rcgen's pem uses 0.23" },
     { crate = "getrandom@0.2", reason = "ring 0.17 uses 0.2" },
-    { crate = "getrandom@0.3", reason = "rand_core 0.9 (tungstenite via axum) uses 0.3" },
+    { crate = "getrandom@0.3", reason = "rand_core 0.9 (rand 0.9 in opentelemetry_sdk) uses 0.3" },
     { crate = "syn@2", reason = "proc-macro ecosystem mid-migration to syn 3 (serde/clap on 3; tokio-macros, thiserror, tracing on 2)" },
 ]
 

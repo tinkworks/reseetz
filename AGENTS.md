@@ -2,8 +2,7 @@
 
 Proves what a model said: a proxy between an agent and its model provider that keeps verifiable receipts.
 
-This repository started as the rust-build template and has no reseetz code yet. The rules below are the
-template's; the sections after them are the project's.
+This repository started as the rust-build template: the rules below began as the template's.
 
 ## Purpose
 
@@ -43,11 +42,9 @@ mek's server.
 5. Integration in waaagh, mek's CLI and MCP, and mek's server check.
 6. Verification: fuzzing, tear, TLA+ and Lean of the receipt protocol.
 
-Template parts still here, to be cut (#138): the template's API server in `reseetz-server` (its
-routes, `METHODS` table and MCP front) with the commands beside `proxy`, `verify` and `key`,
-`reseetz-tokens`, and `reseetz-client`'s `ws` and `loadgen`. The database and job crates are gone. The
-`bazel` and `fuzz` components stay (wanted). The template's own files (docs/template.md step 4) are
-deleted.
+The template's server, commands and their crates are cut. What stays of it: its CI and release scripts,
+`scripts/template/` (brings in later template changes), the `bazel` and `fuzz` components (wanted), and
+the small building blocks in `reseetz-core`, of which the proxy uses the clock and duration parsing.
 
 ## Working rules
 
@@ -57,9 +54,8 @@ deleted.
   the features used; crates reference them with `{ workspace = true }`. Never add a crate that
   pulls `aws-lc-rs`/`aws-lc-sys` — TLS stays on `ring` (`cargo tree -i aws-lc-rs` must fail).
 - One version of every crate (`deny.toml`, CI `static` job). If a bump would duplicate a crate a
-  framework also uses (`tokio-tungstenite` under axum), match the framework's version, bump both
-  together, and add a Dependabot `ignore`. A `skip` in `deny.toml` only for duplicates we can't
-  control, with a reason.
+  framework also uses, match the framework's version, bump both together, and add a Dependabot
+  `ignore`. A `skip` in `deny.toml` only for duplicates we can't control, with a reason.
 - User-visible changes add a fragment, `changelog.d/<slug>.<kind>.md` (kinds and format in
   `changelog.d/README.md`); never edit `CHANGELOG.md` directly. The `Changelog` check fails a PR
   that changes shipped code without one, unless labeled `no-changelog`. `make release
@@ -70,12 +66,6 @@ deleted.
   event (`reseetz_core::wait::until`) with wall time only as a generous cap, never assert absolute
   wall time unless timing is the feature. A failure only under load: first ask whether the code
   assumes prompt scheduling. Retries stay off; `make stress` reproduces load flakes.
-- A new operation is a `METHODS` entry in `reseetz-server/src/methods.rs` first (name, help, `Safety`,
-  params, handler); `/api/methods`, `/api/call/{name}`, `reseetz call` and
-  `reseetz mcp` pick it up with no front code.
-- The e2e table walk calls every `METHODS` entry through every front. An entry with required
-  params adds an exceptions-only row to `apps/reseetz/tests/table-walk/fixtures.json`; a known failure
-  goes in `baseline.json` with a reason.
 - Keep integration tests in `apps/reseetz/tests/e2e.rs` (one binary). Prefer unit tests in-module.
 - Parsers, codecs and state machines get tear property or model tests (`props`/`model` modules,
   fake clock only); a bug they find gets a named regression test (docs/development.md).
@@ -108,8 +98,8 @@ changes touch different lines:
 - No length-typed arrays (`[T; N]`) for registries: adding an entry shouldn't edit the length.
 - A new entry goes in its own file where the tool allows it: changelog fragments in `changelog.d/`,
   a subcommand in `apps/reseetz/src/cmd/`.
-- Tables that mirror code are checked against it: the README's command and route tables
-  (e2e `readme_command_table_matches_the_cli`, `readme_route_table_matches_the_router`).
+- Tables that mirror code are checked against it: the README's command table
+  (e2e `readme_command_table_matches_the_cli`).
 - `merge=union` (`.gitattributes`) only for files of independent bullets whose order doesn't
   matter (`docs/benchmarks-pending.md`); never for anything with structure.
 
@@ -119,7 +109,7 @@ changes touch different lines:
   value where one exists, the date, the machine and the command that reproduces it. The README
   and other docs only quote rows from it, linking the row id.
 - Compare like with like: same host, same day, both cold or both warm, median of at least 3
-  runs. Name the tool (`hyperfine`, `reseetz loadgen`, a script). A number from a shared or CI machine
+  runs. Name the tool (`hyperfine`, a script). A number from a shared or CI machine
   is labeled so.
 - A change that moves a published number updates its row in the same PR. A performance PR with no
   row adds one, or says why the win isn't user-visible.
@@ -162,14 +152,14 @@ Keep them thin: logic stays in safe crates. None yet; to add one, follow `docs/u
 ## Map
 
 - `crates/reseetz-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
-- `crates/reseetz-tokens` — HS256 tokens.
 - `crates/reseetz-attest` — pre-push attestations: tree key, signed statement, signer allowlist, verify; the `reseetz-attest` binary (docs/attest.md).
 - `crates/reseetz-testkit` — test support (dev-dependency only): `Scratch` directories removed on drop.
 - `crates/reseetz-classify` — CI change classifier (the path rules of `ci/paths.txt`, which `prepush.sh` runs through its `needs` command), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`), and of an strace log of a test run (`trace.rs`, `reads.yml` on main).
 - `crates/reseetz-tls` — rustls (ring) server/client configs, self-signed certs, key file permissions (`keyfile`: the `cfg`-gating example).
 - `crates/reseetz-receipt` — receipt format v1 (docs/receipt.md): build, strictly parse and verify signed receipts, per-part commitments; `check`: check receipts, a local check's signed result for CI to reuse (docs/check-receipt.md); `attach`: the signed binding of receipts to one commit (docs/attachment.md).
-- `crates/reseetz-server` — axum router (`api.rs`), capability table (`methods.rs`) and its MCP front (`mcp.rs`), serve loop (`serve.rs`), Messages API pass-through proxy (`proxy.rs`), capture-time receipt signing (`signing.rs`), state/probes, traffic recorder, `UserStore`.
-- `crates/reseetz-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `ws`, `loadgen`.
+- `crates/reseetz-server` — Messages API pass-through proxy (`proxy.rs`), capture (`capture.rs`), the cut into parts (`cut.rs`), capture-time receipt signing (`signing.rs`), serve loop (`serve.rs`), the proxy inside another program (`embed.rs`).
+- `crates/reseetz-client` — the proxy's connection to the provider: TCP+TLS `Connector` (ALPN h2), `Timeouts`.
+- `crates/reseetz-telemetry` — logs (text or JSON), OpenTelemetry export (feature `otel`).
 - `apps/reseetz` — CLI; one module per subcommand under `src/cmd/`. Features: `otel`, and `full` (what releases ship).
 - `scripts/template/strip.py` — drops optional components (`--list`); their lines carry `strip:<component>` markers or are edits in `strip.py`, and `strip-check.sh` fails on a leftover (docs/strip.md).
 - `scripts/prepush.sh` — the pre-push gate: CI's commands for what changed (hook: `make hooks`).

@@ -1,4 +1,4 @@
-//! Latency accumulation with percentiles, used by the load generator and dashboards.
+//! Latency accumulation with percentiles.
 
 use std::collections::BTreeMap;
 use std::time::Duration;

@@ -88,7 +88,6 @@ COMPONENTS = {
             "crates/reseetz-telemetry/BUILD.bazel",
             "crates/reseetz-testkit/BUILD.bazel",
             "crates/reseetz-tls/BUILD.bazel",
-            "crates/reseetz-tokens/BUILD.bazel",
             "crates/reseetz-tunnel/BUILD.bazel",
             "crates/reseetz-web/BUILD.bazel",
         ),

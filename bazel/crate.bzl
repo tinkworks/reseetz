@@ -16,7 +16,7 @@ def crate_files():
     )
     native.filegroup(
         name = "repo_files",
-        # Named, like the root's: a remote test uploads them, and `reseetz env` writes secrets to `.env`.
+        # Named, like the root's: a remote test uploads them, and a stray `.env` may hold secrets.
         srcs = native.glob(
             [
                 "BUILD.bazel",

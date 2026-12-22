@@ -40,7 +40,8 @@ pub async fn serve(listener: TcpListener, app: Router, opts: ServeOptions, shutd
     // nothing is forwarded or captured (not yet counted: #50). Pinned by the `hangs_up`,
     // `leaves_while` and `half_closes` tests in `tests/proxy.rs`.
     builder.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(Duration::from_secs(10));
-    // RFC 8441: lets `WebSocketUpgrade` accept WebSockets over HTTP/2.
+    // RFC 8441: announced in the SETTINGS every HTTP/2 agent sees, and an extended CONNECT reaches the
+    // router. To an HTTP/1.1 provider it goes out as a plain CONNECT, without its path and protocol.
     builder.http2().timer(hyper_util::rt::TokioTimer::new()).enable_connect_protocol();
     let acceptor = opts.tls.map(TlsAcceptor::from);
     let graceful = GracefulShutdown::new();

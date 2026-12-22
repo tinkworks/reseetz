@@ -1,6 +1,6 @@
 [package]
 name = "reseetz-server"
-description = "JSON API + WebSocket server: HTTP/1.1 and HTTP/2 (TLS via ALPN or h2c), graceful shutdown."
+description = "Pass-through proxy for the Anthropic Messages API that captures each exchange and signs a receipt."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,13 +16,9 @@ doctest = false
 [lints]
 workspace = true
 
-[features]
-otel = ["reseetz-telemetry/otel"]
-
 [dependencies]
 axum.workspace = true
 bytes.workspace = true
-futures-util.workspace = true
 http.workspace = true
 http-body.workspace = true
 hyper.workspace = true
@@ -30,23 +26,20 @@ hyper-util.workspace = true
 reseetz-client.workspace = true
 reseetz-core.workspace = true
 reseetz-receipt.workspace = true
-reseetz-telemetry.workspace = true
 reseetz-tls.workspace = true
-reseetz-tokens.workspace = true
 ring.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tower.workspace = true
-tower-http.workspace = true
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 http-body-util.workspace = true
 reseetz-testkit.workspace = true
 ring.workspace = true

@@ -151,8 +151,8 @@ Code whose correctness is a rule over every input, or over every sequence of act
 tests, in a `props` (properties) or `model` (action sequences) module:
 
 - **Properties**: parsers and codecs round-trip and never panic on garbage
-  (`reseetz-core` `paginator`), a computation is total over its whole input range (`retry`), a token
-  verifies and rejects any one-byte change (`reseetz-tokens`).
+  (`reseetz-core` `paginator`), a computation is total over its whole input range (`retry`), a receipt
+  with any one bit changed is refused (`reseetz-receipt`).
 - **Model tests**: a generated sequence of actions and fake-clock jumps against the real type,
   checking after every step only the facts the type exposes, never a shadow re-implementation
   (`circuitbreaker`, `ratelimit`). Bias the action generator toward edges: bursts, cancels
@@ -184,64 +184,6 @@ It keeps a fixed skeleton, in order: Purpose, Properties that must never break, 
 validate, Unsafe boundaries, Map. The e2e test `agents_md_keeps_its_sections_and_size_budget`
 holds the rules to 11,500 bytes and the Map to 3,000 (one line per crate). A rule that needs more
 than a few lines links to a doc here instead; the budget doesn't rise.
-
-## Where an operation's time goes
-
-A wall time says that an operation is slow, not why. Before optimizing one, split its time into
-categories against production-sized state. A lookup that is O(inventory) costs nothing on a
-developer machine with five users and dominates in production.
-
-```bash
-scripts/profile-op.sh -u 50000 healthz users-page users-deep users-create
-scripts/profile-op.sh -u 500000 -t 5 users-deep     # -t: the 5 frames behind each category
-```
-
-For each operation the script:
-
-1. Builds the release `reseetz`. perf names frames from its symbols; the release profile strips line
-   tables (`strip = "debuginfo"`), so a frame is a function, not a line.
-2. Starts one `reseetz serve` and seeds it with `-u` users. This is the large-state fixture.
-3. Makes 1 warm-up call and `-n` timed calls (default 200) over one keep-alive connection from a
-   Python client, and prints the median, the p90 and the load average. The client's own time is in
-   these numbers, and the same for every operation. For the server alone, use `reseetz loadgen`.
-4. Runs the operation back to back while `perf record` samples the server for `-s` seconds
-   (default 2), with DWARF call stacks.
-5. Gives each sample the category of the nearest frame, from the leaf up, that has one.
-
-Operations live in `scripts/profile/drive.py`. Categories live in `scripts/profile/categories.tsv`,
-one regex on the frame's crate per line, first match wins; add a line when a new crate shows up as
-`other`. A frame with no category, such as `memcpy`, passes the sample to its caller, so a copy
-counts towards whoever asked for it.
-
-What it can't see:
-
-- perf samples on-CPU time only. Idle threads don't count, and neither do threads blocked on another
-  thread. Time spent asleep or waiting for a subprocess doesn't show either: if the median is far
-  above the CPU the samples account for, look for waits.
-- `users-page` is served from the users cache after its first call (30 s TTL). A tight loop of one
-  URL measures the cache. `users-deep` uses a different cursor on every call, so every call misses
-  and reaches the store. There are only `-u`/2 cursors, though: with a small `-u` or a long `-s`
-  the loop reuses them and hits the cache, and the script warns when it does.
-- `users-deep`'s timed calls page from the end of the list, but its profiling loop starts about
-  three quarters of the way in, past the cursors the timed calls used. A cost that grows with depth
-  is a little smaller in the profile than in the timing: the "before" store shares in O3 and O5
-  understate it.
-- A failed `perf record` stops the script with perf's message. The usual cause is
-  `perf_event_paranoid` above 2.
-
-It needs Linux, `perf` and `perf_event_paranoid` ≤ 2. On Ubuntu, install `linux-tools-generic`.
-On a cloud VM, `/usr/bin/perf` refuses the kernel; the script then uses the versioned binary under
-`/usr/lib/linux-tools`. On macOS, `sample <pid> 2` gives the same stacks, but the categorizer reads
-`perf script` output only.
-
-### What it found
-
-On the template, the store's share of a deep page grew with the number of users, to most of the
-page at 500,000. `MemoryStore::list` scanned from the first user to the cursor. Ids only ascend,
-so it now binary-searches for the cursor, and the store is a small share of a deep page.
-Everywhere else, the kernel's network syscalls take the largest share, because one request per
-round trip is mostly I/O. The routing and middleware stack (axum, tower-http's trace,
-request-id, timeout and compression layers) comes next, ahead of hyper itself.
 
 ## Which crate gates the build
 
@@ -305,7 +247,7 @@ share of a short command. Measure before cutting it.
 ### Measuring
 
 1. Compare `--version` against the process floor: `scripts/cli-start.sh` times `/bin/true`,
-   `reseetz --version`, a short command and `reseetz call` as fresh processes (hyperfine `-N`, so no shell
+   `reseetz --version`, `reseetz key show` and `reseetz verify` as fresh processes (hyperfine `-N`, so no shell
    start-up is counted), and prints each median with its distance from the floor.
 2. Time clap on its own. Without `perf`, paste this at the top of `main` in `apps/reseetz/src/main.rs`
    for one release build, and don't commit it:
@@ -315,7 +257,7 @@ share of a short command. Measure before cutting it.
        let n: u32 = n.parse()?;
        let t = std::time::Instant::now();
        for _ in 0..n {
-           std::hint::black_box(Cli::try_parse_from(["reseetz", "token", "issue", "--sub", "bench"]).ok());
+           std::hint::black_box(Cli::try_parse_from(["reseetz", "verify", "a.receipt"]).ok());
        }
        println!("{:?}", t.elapsed() / n);
        return Ok(());
@@ -331,9 +273,9 @@ share of a short command. Measure before cutting it.
 If clap's first parse is more than about a fifth of a hot command, consider a hand-written fast
 path for that command. Otherwise don't.
 
-On the template it wasn't: clap's first parse was about a tenth of `reseetz token issue`'s run time,
-and the process floor was over half of it. `reseetz`'s agent front, `reseetz mcp`, is one long-lived process, so it
-pays start-up once rather than per call.
+On the template it wasn't: clap's first parse was about a tenth of a short command's run time, and the
+process floor was over half of it. `reseetz proxy` is one long-lived process, so it pays start-up once
+rather than per exchange.
 
 If a fast path is ever added, keep it from drifting from the clap definition:
 

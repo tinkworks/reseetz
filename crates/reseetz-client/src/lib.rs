@@ -1,18 +1,15 @@
-//! Clients for the reseetz server (or anything else speaking HTTP/WebSocket).
+//! The proxy's connection to the provider.
 //!
-//! [`HttpClient`] is a pooled hyper client whose connector does TCP + rustls itself, so the
-//! whole TLS stack stays on `ring` and HTTP/2 is negotiated by ALPN (or forced with h2c prior
-//! knowledge). [`ws`] connects `WebSockets` over the same stream type, and [`loadgen`] drives
-//! concurrent load and reports latency percentiles live.
+//! [`Connector`] does TCP and rustls itself for a pooled `hyper_util` client, so the whole TLS stack
+//! stays on `ring` and HTTP/2 is negotiated by ALPN. [`Timeouts`] bounds the connect and the
+//! handshake.
 
+mod connector;
 mod error;
-mod http_client;
-pub mod loadgen;
 mod stream;
-pub mod ws;
 
+pub use connector::Connector;
 pub use error::Error;
-pub use http_client::{ClientOptions, Connector, HttpClient, Response};
 pub use stream::{CONNECT_TIMEOUT, Conn, Stream, Timeouts};
 
 use std::time::Duration;

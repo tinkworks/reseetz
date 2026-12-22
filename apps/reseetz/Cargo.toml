@@ -1,6 +1,6 @@
 [package]
 name = "reseetz"
-description = "reseetz CLI: server, HTTP/WebSocket client, load generator, certs, tokens."
+description = "reseetz CLI: the proxy that keeps receipts, their verifier and the signing key."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,8 +17,8 @@ name = "reseetz"
 path = "src/main.rs"
 
 [features]
-# OpenTelemetry trace export + propagation (`--otlp-endpoint`).
-otel = ["reseetz-telemetry/otel", "reseetz-server/otel", "reseetz-client/otel"]
+# OpenTelemetry trace export (`--otlp-endpoint`).
+otel = ["reseetz-telemetry/otel"]
 # Everything (what releases and the Docker image ship).
 full = [
     "otel",
@@ -29,26 +29,23 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
-bytes.workspace = true
 clap.workspace = true
-http.workspace = true
-reseetz-client.workspace = true
 reseetz-core.workspace = true
 reseetz-receipt.workspace = true
 reseetz-server.workspace = true
 reseetz-tls.workspace = true
-reseetz-tokens.workspace = true
 reseetz-telemetry.workspace = true
-ring.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-# The e2e suite mounts a stand-in fallback router.
+# The e2e suite's stand-in provider.
 axum.workspace = true
+http.workspace = true
 # Scratch directories removed on drop (AGENTS.md, "Tests leave nothing behind").
 reseetz-testkit.workspace = true
+ring.workspace = true
 
 # `cargo binstall reseetz`: download the release archive instead of compiling. Names and layout match
 # scripts/release/package-cli.sh (`reseetz-<ver>-<target>/reseetz`, no `v` in the archive name);

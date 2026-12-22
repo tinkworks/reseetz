@@ -1,6 +1,6 @@
 # reseetz-server
 
-JSON API + WebSocket server: HTTP/1.1 and HTTP/2 (TLS via ALPN or h2c), graceful shutdown.
+Pass-through proxy for the Anthropic Messages API that captures each exchange and signs a receipt.
 
 An internal crate of [reseetz](https://github.com/tinkworks/reseetz): its API follows what the
 rest of the workspace needs and may change

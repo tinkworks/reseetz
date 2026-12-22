@@ -11,8 +11,8 @@ either don't finish or need a proof project nobody maintains.
 | --- | --- | --- | --- | --- |
 | Unit, property and model tests (tear) | every parser, codec and state machine | `props`/`model` modules ([development.md](development.md#property-and-model-tests)) | every Rust change, fixed seed | 50,000 cases, random seed |
 | Fuzzing (`cargo fuzz`) | parsers of network input | `fuzz/` ([fuzzing.md](fuzzing.md)) | 30 s per target, when a fuzzed parser changes | 10 min per target <!-- strip:fuzz --> |
-| TLA+ (TLC) | a design with several actors and crash exits, before its code | [`ReceiptProtocol.tla`](verification/ReceiptProtocol.tla): receipts, disclosure and the chain | safety config, when a spec changes | every config, liveness included |
-| loom | a lock-free protocol's atomic steps, in one dependency-free module | `reseetz_core::quota`: `reseetz loadgen`'s request budget | when that module changes | every loom test |
+| TLA+ (TLC) | a design with several actors and crash exits, before its code | [`ReceiptProtocol.tla`](verification/ReceiptProtocol.tla): receipts, disclosure and the chain | safety config, when a spec changes | every config |
+| loom | a lock-free protocol's atomic steps, in one dependency-free module | `reseetz_core::quota`: a quota of work shared by workers | when that module changes | every loom test |
 
 Climb only as far as the bug needs. Tests and fuzzing cover what can be run; TLC covers a design
 that has no code yet; loom covers interleavings no test run will hit; Kani covers every value of a
@@ -190,8 +190,8 @@ interleaving and every reordering the memory model allows. loom runs a test unde
 The pattern avoids a workspace-wide shim:
 
 - The protocol's few atomic steps live in one module with no other dependencies, in a crate with
-  few dependencies. `reseetz_core::quota` holds `reseetz loadgen`'s request budget: a stop flag and a ticket
-  counter that hands out exactly `--requests` tickets across all workers.
+  few dependencies. `reseetz_core::quota` is the example: a stop flag and a ticket counter that hands
+  out exactly the quota across all workers. Nothing here uses it since the load generator went.
 - The module takes its atomics from `loom` under `cfg(all(loom, test))` and from `std` otherwise.
   loom is a `[target.'cfg(loom)'.dev-dependencies]` entry, so ordinary builds never compile it.
 - Its tests sit in a `loom_tests` module under `#[cfg(all(test, loom))]`.

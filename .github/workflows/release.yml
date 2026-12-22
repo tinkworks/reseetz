@@ -288,7 +288,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            docs/receipt-examples
+            scripts/release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist
@@ -371,11 +373,22 @@ jobs:
           [[ "$got" == "reseetz $VERSION" ]] || { echo "::error::image reports '$got'"; exit 1; }
           user=$(docker image inspect "$REF" --format '{{.Config.User}}')
           [[ -n "$user" && "$user" != "root" && "$user" != "0" ]] || { echo "::error::image runs as root"; exit 1; }
-          cid=$(docker run -d -p 127.0.0.1:18080:8080 "$REF")
-          trap 'docker logs "$cid" || true; docker rm -f "$cid" >/dev/null' EXIT
-          for _ in $(seq 1 50); do curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1 && break; sleep 0.2; done
-          curl -fsS http://127.0.0.1:18080/healthz
-          curl -fsS http://127.0.0.1:18080/readyz
+          # The proxy, as the image's own user: a key and receipts in its home, and an answer on loopback.
+          # Its upstream refuses connections, so the answer is the proxy's own 502.
+          docker volume create reseetz-smoke >/dev/null
+          home=(--network host -v reseetz-smoke:/home/nonroot)
+          docker run --rm "${home[@]}" "$REF" key new
+          cid=$(docker run -d "${home[@]}" "$REF" proxy --listen 127.0.0.1:18080 --upstream http://127.0.0.1:1)
+          trap 'docker logs "$cid" || true; docker rm -f "$cid" >/dev/null; docker volume rm reseetz-smoke >/dev/null' EXIT
+          for _ in $(seq 1 50); do
+            status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/v1/messages -d '{}' || true)
+            [[ "$status" == 000 ]] || break
+            sleep 0.2
+          done
+          [[ "$status" == 502 ]] || { echo "::error::the proxy in the image answered '$status', expected 502"; exit 1; }
+          docker stop -t 20 "$cid" >/dev/null
+          code=$(docker inspect "$cid" --format '{{.State.ExitCode}}')
+          [[ "$code" == 0 ]] || { echo "::error::the proxy exited with $code after SIGTERM"; exit 1; }
       - name: Record digest
         if: env.PUBLISH == 'true'
         env:
@@ -594,7 +607,7 @@ jobs:
           for f in digests/*; do sources+=("$IMAGE@$(cat "$f")"); done
           docker buildx imagetools create "${tags[@]}" \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
-            --annotation "index:org.opencontainers.image.description=reseetz server (reseetz serve): HTTP/1.1 + HTTP/2, TLS, WebSockets" \
+            --annotation "index:org.opencontainers.image.description=Proxy to a model provider that keeps verifiable receipts of what it said, and their verifier" \
             --annotation "index:org.opencontainers.image.version=${VERSION}" \
             --annotation "index:org.opencontainers.image.revision=${SHA}" \
             --annotation "index:org.opencontainers.image.licenses=${SPDX_LICENSE}" \

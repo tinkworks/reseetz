@@ -81,10 +81,11 @@ commit. Then:
   templates against the archives (`scripts/release/check-binstall.sh`), and renders the Homebrew
   formula (`release-plan brew`).
 - `smoke-cli` verifies the checksum, unpacks an archive and runs `scripts/release/smoke-cli.sh`
-  (`--version`, `serve`, `get`, `loadgen`, TLS with HTTP/2, `cert`); the musl targets run under
-  Alpine to prove they are static.
+  (`--version`, `verify` on a golden and a changed receipt, `key`, and `proxy`: an exchange, a clean
+  stop and its receipt; on Windows, that `key new` refuses); the musl targets run under Alpine to
+  prove they are static.
 - `docker` builds the per-arch image natively from `ci/Dockerfile` and smoke-tests it (version,
-  non-root user, `/healthz`, `/readyz`).
+  non-root user, and the proxy with `--network host`: a key, an answer, a clean stop).
 - `crates` packages any publishable crates (a no-op today).
 - `release` creates a draft GitHub release for `vX.Y.Z` at the released commit (notes from
   `scripts/release/notes.sh`: changelog section, commits since the previous tag, install/verify
