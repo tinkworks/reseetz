@@ -1172,6 +1172,9 @@ fn proxy_forwards_an_agent_request_and_stops_cleanly_on_sigterm() {
     log.extend(lines.try_iter());
     assert!(out.status.success(), "a SIGTERM stops the proxy with exit 0: {:?}\n{log:#?}", out.status);
     assert!(log.iter().any(|l| l.contains("proxy stopped")), "{log:#?}");
+    let receipt = receipts.join("00000000000000000000.receipt");
+    let verified = verify_command(&[receipt.as_ref()]);
+    assert!(verified.status.success(), "the exchange left a receipt that verifies: {}", verify_output_text(&verified));
     let all = log.join("\n");
     assert!(!all.contains(api_key), "the API key is never logged");
     let private = std::fs::read(&key).expect("key");
