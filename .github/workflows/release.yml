@@ -573,12 +573,13 @@ jobs:
           create-storage-record: false # storage records are org-only; this repo is user-owned
       - run: gh attestation verify "oci://$IMAGE:$VERSION" -R "$GITHUB_REPOSITORY"
 
-  homebrew:
+  # Renders the formula and runs the tap's own check on it. No environment, so no token: whatever the
+  # tap's check does or leaves behind stays on this runner.
+  formula:
     needs: [verify, release]
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.verify.outputs.prerelease != 'true' && vars.HOMEBREW_TAP != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -590,36 +591,80 @@ jobs:
         with:
           name: release-dist
           path: dist
-      - name: Render the formula into a clone of tinkworks/homebrew-tap
-        id: formula
+      - name: Render the formula
         env:
           TAG: ${{ needs.verify.outputs.tag }}
         run: |
           set -euo pipefail
           plan=$(scripts/ci/pinned-binary.sh tinkworks/release-plan)
+          mkdir formula
+          "$plan" brew --tag "$TAG" --repo "$GITHUB_REPOSITORY" --sums dist \
+            --binary reseetz --desc "$FORMULA_DESC" --out formula/reseetz.rb
+      # Before anything of the tap's runs, so `homebrew` pushes the formula as it was rendered here.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: homebrew-formula
+          path: formula/
+          if-no-files-found: error
+          overwrite: true # by a rerun of this job
+      - name: The tap's check
+        run: |
+          set -euo pipefail
           tap="$RUNNER_TEMP/homebrew-tap"
           git clone -q https://github.com/tinkworks/homebrew-tap.git "$tap"
-          "$plan" brew --tag "$TAG" --repo "$GITHUB_REPOSITORY" --sums dist \
-            --binary reseetz --desc "$FORMULA_DESC" --out "$tap/Formula/reseetz.rb"
+          cp formula/reseetz.rb "$tap/Formula/reseetz.rb"
           bash "$tap/scripts/check.sh" names
+
+  # Pushes that formula. This job has the token and runs nothing of the tap's: only git, on a clone of its own.
+  # Files in the tap can still steer git-lfs, which GitHub's runners set up for git: .gitattributes makes it add a
+  # pre-push hook, .lfsconfig names the host that hook logs in to. So no hooks, and only github.com gets the token.
+  homebrew:
+    needs: [verify, formula]
+    if: ${{ !cancelled() && needs.formula.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: homebrew-formula
+          path: formula
+      # git asks the helper for the token, so it is in no argument and no file.
+      - name: Push the formula
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || { echo "::error::HOMEBREW_TAP_TOKEN is not set in the release environment"; exit 1; }
+          new="$PWD/formula/reseetz.rb"
+          tap="$RUNNER_TEMP/homebrew-tap"
+          git clone -q https://github.com/tinkworks/homebrew-tap.git "$tap"
           cd "$tap"
+          # An older release that is run again leaves a newer formula alone. The version is in the archives' URLs.
+          if [[ -e Formula/reseetz.rb ]]; then
+            has=$(sed -n 's|^ *url ".*/releases/download/v\([^/]*\)/.*|\1|p' Formula/reseetz.rb | sort -u)
+            stable='^[0-9]+\.[0-9]+\.[0-9]+$'
+            [[ "$has" =~ $stable && "${TAG#v}" =~ $stable ]] || {
+              echo "::error::can't tell whether $TAG is older than the tap's Formula/reseetz.rb, whose URLs have the version '${has//$'\n'/ }'"
+              exit 1
+            }
+            newest=$(printf '%s\n' "$has" "${TAG#v}" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+            if [[ "$newest" != "${TAG#v}" ]]; then
+              echo "::warning::the tap has reseetz $has, newer than $TAG: nothing pushed"
+              exit 0
+            fi
+          fi
+          cp "$new" Formula/reseetz.rb
           git add Formula/reseetz.rb
           if git diff --cached --quiet; then echo "formula unchanged"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -qm "reseetz $TAG"
-          echo "changed=true" >> "$GITHUB_OUTPUT"
-      # Only this step has the token. git asks the helper for it, so it is in no argument and no file.
-      - name: Push it
-        if: ${{ steps.formula.outputs.changed == 'true' }}
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: |
-          set -euo pipefail
-          [[ -n "$GH_TOKEN" ]] || { echo "::error::HOMEBREW_TAP_TOKEN is not set in the release environment"; exit 1; }
           # shellcheck disable=SC2016 # the helper's shell expands it
           helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
-          git -C "$RUNNER_TEMP/homebrew-tap" -c credential.helper= -c credential.helper="$helper" push -q origin HEAD || {
+          git -c core.hooksPath=/dev/null -c credential.helper= -c credential.https://github.com.helper="$helper" \
+            push -q origin HEAD || {
             echo "::error::couldn't push to tinkworks/homebrew-tap; if its main moved in between, rerun this job"
             exit 1
           }

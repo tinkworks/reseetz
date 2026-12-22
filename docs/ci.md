@@ -54,7 +54,8 @@ How CI is laid out, what a red main means and how to forward-fix it.
   `semver` starts when `static` is done.
 - **The `ci` job** of `ci.yml` is the one check to require, judged by `ci-verdict gate`. It is red
   if any job it needs failed or was cancelled, or if a dispatch ran no job at all (a misspelled
-  name, or `semver`, which only runs on pull requests); green if the rest passed or were skipped.
+  name, or `semver`, which only runs on pull requests); green if the rest passed or were skipped. A dispatch's verdict is
+  `dispatch / ci`, never `ci` ([Dispatch has its own workflow](#dispatch-has-its-own-workflow)).
   `cache-prune` is deliberately outside its needs: a failed prune doesn't judge the merge. On main
   it also writes the coalesced range to the run summary: which merges this run covers, what the
   previous verdict was, and, when main just turned red, the commands to bisect it. On a pull
@@ -94,15 +95,28 @@ the first column hides. Run it before and after a change to compare medians; its
    `scripts/ci/dispatch.sh <workflow> <jobs> [ref]` runs any job of `ci`, `hosts` or `reads`
    alone, at any branch, tag or commit, without a push. It sends a `repository_dispatch` event, which
    needs only Contents write (what a cloud agent session has); the same inputs (`jobs`, `ref`) are
-   on each workflow's "Run workflow" button for `workflow_dispatch`. Dispatched runs get their own
+   on each workflow's "Run workflow" button for `workflow_dispatch` (CI's is on **CI dispatch**,
+   [below](#dispatch-has-its-own-workflow)). Dispatched runs get their own
    concurrency group, so they never delay or displace main's run, and they don't save caches.
    A dispatch runs main's workflow file on the ref's tree, so at a commit older than a script or
    action that file uses (`.github/actions/toolchain`, say), the job fails at that step. For
    those commits, push a branch at the commit and run the workflow on that branch with
    `workflow_dispatch` (the "Run workflow" button, that branch selected): its run uses the branch's
-   own workflow file. That takes Actions write, which a cloud agent session doesn't have.
+   own workflow files (for CI, the branch needs `ci-dispatch.yml`: add it on top of an older commit).
+   That takes Actions write, which a cloud agent session doesn't have.
 3. Fix forward on a branch. If the failed job is one that pull requests skip, run it on the branch
    before merging: `scripts/ci/dispatch.sh ci coverage <branch>`.
+
+### Dispatch has its own workflow
+
+CI's dispatches go to `ci-dispatch.yml` (**CI dispatch**), which calls `ci.yml` as a reusable
+workflow; `ci.yml` itself takes no dispatch. A called workflow's checks are named after the
+calling job, `dispatch / test` and `dispatch / ci`, so a dispatched run never posts the required
+`ci` check. Otherwise a run of some of the jobs on a pull request's branch would put a green `ci`
+over the red one on the branch's head, and the pull request could merge without the rest
+(tinkworks/rust-build#250). `ci-dispatch.yml` grants every permission a job of `ci.yml` asks for,
+even of jobs a dispatch skips: GitHub checks them before the run starts.
+`scripts/ci/dispatch.test.sh` checks this from the workflow files.
 
 ### Why main is red: the explain-red issue
 

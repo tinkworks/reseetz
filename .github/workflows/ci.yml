@@ -4,14 +4,15 @@ name: CI
 # goes, the newest push waits and replaces any older waiting one. One run then covers every merge
 # since the last finished run, and the `ci` job's summary lists that range (`ci-verdict gate`).
 # PRs cancel their own superseded runs. Any job can be run alone at any commit to bisect or
-# forward-fix a red main: "Run workflow" (jobs, ref), or `scripts/ci/dispatch.sh ci <jobs> <ref>`
-# (repository_dispatch, which cloud agent sessions can send). docs/ci.md has the model.
+# forward-fix a red main: ci-dispatch.yml calls this file with `jobs` and `ref`, so a dispatched
+# run's checks are `dispatch / <job>` and never the required `ci`. docs/ci.md has the model.
 on:
   push:
     branches: [main]
   pull_request:
   merge_group:
-  workflow_dispatch:
+  # Dispatches only, from ci-dispatch.yml: github.event_name stays the caller's event.
+  workflow_call:
     inputs:
       jobs:
         description: "Comma-separated job ids (static,lint,cross,features,test,coverage,build) or all"
@@ -22,8 +23,6 @@ on:
         description: "Branch, tag or full commit SHA to check out (default: the workflow's ref). A full SHA starts fastest"
         required: false
         type: string
-  repository_dispatch:
-    types: [ci]
 
 concurrency:
   # Dispatched runs each get their own group, so they never queue behind or displace main's run.

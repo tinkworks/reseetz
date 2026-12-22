@@ -95,8 +95,9 @@ commit. Then:
   release: every publishing step is safe to rerun.
 - After `release`: `attest-sbom` attests each archive's SBOM; `ghcr` pushes the multi-arch index to
   `ghcr.io/tinkworks/reseetz` tagged with the version (plus `major.minor` and `latest` for stable
-  versions), attests it and verifies it; `homebrew` updates `tinkworks/homebrew-tap` for stable
-  versions unless `HOMEBREW_TAP=false`; `crates-io` runs when a crate is publishable, uses crates.io
+  versions), attests it and verifies it; `formula` renders the Homebrew formula and runs the
+  tap's check on it, without the token, and `homebrew` then pushes it to `tinkworks/homebrew-tap`, for stable
+  versions unless `HOMEBREW_TAP=false` and never over a newer version's; `crates-io` runs when a crate is publishable, uses crates.io
   trusted publishing (OIDC token, no stored registry secret), checks for accidental breaking changes
   with `cargo semver-checks`, and publishes pending crates with `release-plan publish`.
 
