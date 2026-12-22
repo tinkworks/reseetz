@@ -79,7 +79,7 @@ commit. Then:
   binary, `README.md` and the `LICENSE-*` files.
 - `checksums` writes one sorted `SHA256SUMS`, checks `apps/reseetz/Cargo.toml`'s `[package.metadata.binstall]`
   templates against the archives (`scripts/release/check-binstall.sh`), and renders the Homebrew
-  formula (`scripts/release/update-brew-formula.sh`, render-only).
+  formula (`release-plan brew`).
 - `smoke-cli` verifies the checksum, unpacks an archive and runs `scripts/release/smoke-cli.sh`
   (`--version`, `serve`, `get`, `loadgen`, TLS with HTTP/2, `cert`); the musl targets run under
   Alpine to prove they are static.

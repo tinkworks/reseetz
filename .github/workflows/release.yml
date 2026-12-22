@@ -57,6 +57,9 @@ env:
   RUSTUP_MAX_RETRIES: 10
   RUST_BACKTRACE: short
   IMAGE: ghcr.io/tinkworks/reseetz
+  # The Homebrew formula's description. Change it in the README of tinkworks/homebrew-tap first: the
+  # tap's check, and with it the `homebrew` job, refuses one that isn't there.
+  FORMULA_DESC: Proxy to a model provider that keeps verifiable receipts of what it said
 
 # No Actions caches anywhere in this workflow: release builds start from scratch with --locked.
 
@@ -215,12 +218,13 @@ jobs:
     env:
       LABEL: ${{ needs.verify.outputs.label }}
       VERSION: ${{ needs.verify.outputs.version }}
-      REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
+            ci
+            scripts/ci
             scripts/release
             apps/reseetz
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -239,13 +243,13 @@ jobs:
       # path must name an archive and a file this run built.
       - name: cargo binstall metadata matches the archives
         run: bash scripts/release/check-binstall.sh dist "$LABEL"
-      # The formula is rendered on every run, so a template or checksum mistake shows up in dry runs.
+      # The formula is rendered on every run, so a missing archive or a wrong checksum shows up in dry runs.
       - name: Homebrew formula renders
-        env:
-          RENDER_ONLY: "1"
-          TAG: v${{ needs.verify.outputs.version }}
         run: |
-          bash scripts/release/update-brew-formula.sh
+          set -euo pipefail
+          plan=$(scripts/ci/pinned-binary.sh tinkworks/release-plan)
+          "$plan" brew --tag "v$VERSION" --label "$LABEL" --repo "$GITHUB_REPOSITORY" --sums dist \
+            --binary reseetz --desc "$FORMULA_DESC" --out reseetz.rb
           ruby -c reseetz.rb
           cat reseetz.rb >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -566,18 +570,46 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: scripts/release
+          sparse-checkout: |
+            ci
+            scripts/ci
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-dist
           path: dist
-      - name: Update tinkworks/homebrew-tap
+      - name: Render the formula into a clone of tinkworks/homebrew-tap
+        id: formula
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          plan=$(scripts/ci/pinned-binary.sh tinkworks/release-plan)
+          tap="$RUNNER_TEMP/homebrew-tap"
+          git clone -q https://github.com/tinkworks/homebrew-tap.git "$tap"
+          "$plan" brew --tag "$TAG" --repo "$GITHUB_REPOSITORY" --sums dist \
+            --binary reseetz --desc "$FORMULA_DESC" --out "$tap/Formula/reseetz.rb"
+          bash "$tap/scripts/check.sh" names
+          cd "$tap"
+          git add Formula/reseetz.rb
+          if git diff --cached --quiet; then echo "formula unchanged"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qm "reseetz $TAG"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+      # Only this step has the token. git asks the helper for it, so it is in no argument and no file.
+      - name: Push it
+        if: ${{ steps.formula.outputs.changed == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          TAG: ${{ needs.verify.outputs.tag }}
-          REPO: ${{ github.repository }}
-          REQUIRE_TOKEN: "1"
-        run: bash scripts/release/update-brew-formula.sh
+        run: |
+          set -euo pipefail
+          [[ -n "$GH_TOKEN" ]] || { echo "::error::HOMEBREW_TAP_TOKEN is not set in the release environment"; exit 1; }
+          # shellcheck disable=SC2016 # the helper's shell expands it
+          helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+          git -C "$RUNNER_TEMP/homebrew-tap" -c credential.helper= -c credential.helper="$helper" push -q origin HEAD || {
+            echo "::error::couldn't push to tinkworks/homebrew-tap; if its main moved in between, rerun this job"
+            exit 1
+          }
 
   # Trusted publishing: the job's OIDC token is exchanged for a crates.io token that lives 30
   # minutes and is revoked at the end, so no registry secret is stored. Resumable: crates already
