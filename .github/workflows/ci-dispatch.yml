@@ -1,0 +1,41 @@
+name: CI dispatch
+
+# Any subset of CI's jobs at any branch, tag or commit, to bisect or forward-fix a red main or check
+# a pull request's branch: "Run workflow" (jobs, ref), or `scripts/ci/dispatch.sh ci <jobs> <ref>`
+# (repository_dispatch, which cloud agent sessions can send). docs/ci.md has the model.
+#
+# Its own workflow so a dispatch can never post the required `ci` check (tinkworks/rust-build#250). It calls ci.yml, whose
+# jobs report under this job's name: `dispatch / test`, `dispatch / ci`. Run in ci.yml itself, a
+# dispatch's `ci` (green when the jobs it was asked for pass) would replace a red `ci` on the
+# branch's head, and a skipped one counts as passing. scripts/ci/dispatch.test.sh pins this.
+on:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: "Comma-separated job ids (static,lint,cross,features,test,coverage,build) or all"
+        required: false
+        default: all
+        type: string
+      ref:
+        description: "Branch, tag or full commit SHA to check out (default: the workflow's ref). A full SHA starts fastest"
+        required: false
+        type: string
+  repository_dispatch:
+    types: [ci]
+
+# No concurrency group here: ci.yml gives each dispatched run its own (a shared one would deadlock).
+permissions: {}
+
+jobs:
+  dispatch:
+    # A called workflow gets no more than its caller grants, and GitHub checks every job's request
+    # before the run starts, the jobs a dispatch skips too: the union of ci.yml's.
+    permissions:
+      actions: write # cache-prune, on pushes only
+      checks: read
+      contents: read
+      pull-requests: read # semver, on pull requests only
+    uses: ./.github/workflows/ci.yml
+    with:
+      jobs: ${{ inputs.jobs || github.event.client_payload.jobs || 'all' }}
+      ref: ${{ inputs.ref || github.event.client_payload.ref || '' }}
