@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: "Comma-separated job ids (static,lint,cross,features,test,integration,coverage,build) or all"
+        description: "Comma-separated job ids (static,lint,cross,features,test,coverage,build) or all"
         required: false
         default: all
         type: string
@@ -183,7 +183,7 @@ jobs:
       # (docs/ci.md, "A broken target dir"); any other failure fails as it is.
       - if: steps.changes.outputs.rust == 'true'
         run: scripts/ci/ci-setup.sh recover -- cargo clippy --locked --all-targets --profile ci -- -D warnings
-      # Optional features (OpenTelemetry, database backends) compile and lint too.
+      # Optional features (OpenTelemetry) compile and lint too.
       - if: steps.changes.outputs.rust == 'true'
         run: scripts/ci/ci-setup.sh recover -- cargo clippy --locked --all-targets --all-features --profile ci -- -D warnings
       # Doctests are off, so this is what compiles the docs: broken intra-doc links fail here.
@@ -517,82 +517,6 @@ jobs:
           deps-key: ${{ steps.setup.outputs.deps-key }}
           deps-path: ${{ steps.setup.outputs.deps-path }}
 
-  # The Postgres and Valkey backends against real servers, on every Postgres major still in
-  # community support: the `*_on_test_backend` tests (which `test` runs on the fakes, or on pgmem
-  # with `--features postgres`) on a throwaway database each, PgStore's contract suite, TLS to Postgres (self-signed cert from
-  # `reseetz cert`, trusted through RESEETZ_PG_CA) and ValkeyCache. One job for every major: the tests take
-  # about a second, and the setup and build before them about 30. Add a major to POSTGRES_MAJORS when it
-  # ships, drop one at its end of life.
-  integration:
-    if: github.event_name != 'pull_request' && (contains(format(',{0},', inputs.jobs || github.event.client_payload.jobs || 'all'), ',integration,') || (inputs.jobs || github.event.client_payload.jobs || 'all') == 'all')
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      POSTGRES_MAJORS: "15 16 17 18"
-      RESEETZ_PG_CA: ${{ github.workspace }}/pgtls/cert.pem
-      RESEETZ_TEST_VALKEY_URL: redis://localhost:6379/0
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ inputs.ref || github.event.client_payload.ref }}
-          fetch-depth: 2
-      # Docs-only PR: the steps below skip and the check stays green.
-      - uses: tinkworks/ci-verdict@5763f6ea87ca95227ecd6c1eaa8d433bb7a12425 # 0.4.3
-      - id: changes
-        run: scripts/ci/verdict.sh plan --check rust
-        env:
-          EVENT: ${{ github.event_name }}
-      # Postgres and Valkey start here, in the background, and are pulled and ready by the time the
-      # build is (job services would start before the first step, even when no Rust changed).
-      - if: steps.changes.outputs.rust == 'true'
-        run: |
-          # shellcheck disable=SC2086 # one argument per major
-          scripts/ci/services.sh start $POSTGRES_MAJORS
-      - if: steps.changes.outputs.rust == 'true'
-        uses: ./.github/actions/toolchain
-      - if: steps.changes.outputs.rust == 'true'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: integration
-          save-if: ${{ github.event_name == 'push' }}
-      - id: tools
-        if: steps.changes.outputs.rust == 'true'
-        shell: bash
-        # Pinned in ci/tools.txt (one version for CI and `make tools`).
-        run: echo "list=$(scripts/ci/tools.sh install-action cargo-nextest)" >> "$GITHUB_OUTPUT"
-      - if: steps.changes.outputs.rust == 'true'
-        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
-        with:
-          tool: ${{ steps.tools.outputs.list }}
-      # Builds the `reseetz` binary too, for the certificate below.
-      - if: steps.changes.outputs.rust == 'true'
-        run: cargo nextest run --no-run --locked --cargo-profile ci --profile ci -p reseetz --features postgres,valkey --test e2e
-      - if: steps.changes.outputs.rust == 'true'
-        run: scripts/ci/services.sh wait
-      # Postgres starts without TLS: install a cert for `localhost` and turn ssl on (reload only).
-      - name: Enable TLS on Postgres
-        if: steps.changes.outputs.rust == 'true'
-        run: |
-          target/ci/reseetz cert --hosts localhost --out pgtls
-          scripts/ci/services.sh tls pgtls
-      # Every major runs, also after one failed.
-      - name: Tests on each Postgres major
-        if: steps.changes.outputs.rust == 'true'
-        run: |
-          failed=()
-          for major in $POSTGRES_MAJORS; do
-            echo "== Postgres $major"
-            db="postgres://reseetz:reseetz@localhost:54$major/reseetz"
-            RESEETZ_TEST_DATABASE_URL="$db?sslmode=disable" RESEETZ_TEST_DATABASE_TLS_URL="$db?sslmode=require" \
-              cargo nextest run --locked --cargo-profile ci --profile ci -p reseetz --features postgres,valkey \
-              --test e2e -E 'test(/postgres|valkey|on_test_backend/)' || failed+=("$major")
-          done
-          if ((${#failed[@]} > 0)); then
-            echo "::error title=integration::failed on Postgres ${failed[*]}"
-            exit 1
-          fi
-
   # Line coverage under nextest. llvm-cov instruments every crate, so it can't share `test`'s
   # build: its own cache key. Fails below COVERAGE_FLOOR (Makefile), a floor that only rises.
   # Not on PRs: `test` already runs the same tests there, and main catches a drop in coverage.
@@ -706,7 +630,7 @@ jobs:
   # the base it tested and whether main was red there too.
   ci:
     if: always()
-    needs: [static, lint, cross, features, semver, attest, test, integration, coverage, build]
+    needs: [static, lint, cross, features, semver, attest, test, coverage, build]
     runs-on: ${{ vars.LINUX_VM_POOL && vars.LINUX_VM_POOL == github.event.pull_request.user.login && vars.LINUX_VM_POOL == github.actor && vars.LINUX_VM_POOL == github.triggering_actor && github.event.pull_request.head.repo.full_name == github.repository && format('vm-{0}-{1}-ci', github.run_id, github.run_attempt) || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:

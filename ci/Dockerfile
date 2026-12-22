@@ -5,7 +5,7 @@
 FROM rust:1.100.1-slim-bookworm AS build
 # `dist` (thin LTO, 1 CGU) for shipping; `--build-arg PROFILE=release` for quick local images.
 ARG PROFILE=dist
-# What releases ship: OpenTelemetry, Postgres and Valkey. `--build-arg FEATURES=` for none.
+# What releases ship: OpenTelemetry. `--build-arg FEATURES=` for none.
 ARG FEATURES=full
 WORKDIR /src
 COPY . .

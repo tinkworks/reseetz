@@ -43,10 +43,11 @@ mek's server.
 5. Integration in waaagh, mek's CLI and MCP, and mek's server check.
 6. Verification: fuzzing, tear, TLA+ and Lean of the receipt protocol.
 
-Template parts kept for now and to be cut when the work shows they are not needed: `reseetz-server`,
-`reseetz-db`, `reseetz-jobs` (the server's database and job parts cannot be stripped by script yet; see
-docs/template.md), and the `bazel` and `fuzz` components (wanted). The template's own files (docs/template.md
-step 4) are deleted.
+Template parts still here, to be cut (#138): the template's API server in `reseetz-server` (its
+routes, `METHODS` table and MCP front) with the commands beside `proxy`, `verify` and `key`,
+`reseetz-tokens`, and `reseetz-client`'s `ws` and `loadgen`. The database and job crates are gone. The
+`bazel` and `fuzz` components stay (wanted). The template's own files (docs/template.md step 4) are
+deleted.
 
 ## Working rules
 
@@ -79,11 +80,6 @@ step 4) are deleted.
 - Parsers, codecs and state machines get tear property or model tests (`props`/`model` modules,
   fake clock only); a bug they find gets a named regression test (docs/development.md).
   TLA+, loom, Kani: docs/verification.md.
-- Data-layer behavior is checked against the real server, not only the fake: write the test once
-  as `*_on_test_backend`, opening its store through `test_database()` (the fake; with feature
-  `postgres`, pgmem or a throwaway Postgres database when `RESEETZ_TEST_DATABASE_URL` is set); CI's
-  `integration` job runs it on every supported Postgres major. Passing on the fake but failing on
-  Postgres is a bug; a check skipped for a gap in the fake or pgmem cites its issue.
 - Doctests are disabled.
 - Tests leave nothing behind and read nothing from the host. Files go in an
   `reseetz_testkit::Scratch` (removed on drop, on panic too; `Scratch::short` for Unix sockets), never
@@ -111,7 +107,7 @@ changes touch different lines:
   variants, table rows). Don't grow a line that lists many items; give each its own line.
 - No length-typed arrays (`[T; N]`) for registries: adding an entry shouldn't edit the length.
 - A new entry goes in its own file where the tool allows it: changelog fragments in `changelog.d/`,
-  migrations in `crates/reseetz-db/migrations/`, a subcommand in `apps/reseetz/src/cmd/`.
+  a subcommand in `apps/reseetz/src/cmd/`.
 - Tables that mirror code are checked against it: the README's command and route tables
   (e2e `readme_command_table_matches_the_cli`, `readme_route_table_matches_the_router`).
 - `merge=union` (`.gitattributes`) only for files of independent bullets whose order doesn't
@@ -152,10 +148,6 @@ cargo deny check             # dependency policy (cargo binstall cargo-deny)
 scripts/cross-clippy.sh x86_64-pc-windows-msvc   # lint another target's cfg arms (also aarch64-apple-darwin)
 scripts/check-unsafe.sh      # unsafe only in listed boundary crates, with SAFETY lints
 scripts/ci/repo-rules.sh origin/main   # repo-rules.toml
-# Postgres/Valkey integration (`*_on_test_backend` run on pgmem with feature `postgres`, else the
-# fakes; the rest skip unless RESEETZ_TEST_DATABASE_URL, RESEETZ_TEST_DATABASE_TLS_URL + RESEETZ_PG_CA,
-# RESEETZ_TEST_VALKEY_URL are set; CI's `integration` job sets them, once per supported Postgres major):
-cargo nextest run -p reseetz --features postgres,valkey --test e2e -E 'test(/postgres|valkey|on_test_backend/)'
 ```
 
 After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/prepush.sh`.
@@ -177,10 +169,8 @@ Keep them thin: logic stays in safe crates. None yet; to add one, follow `docs/u
 - `crates/reseetz-tls` — rustls (ring) server/client configs, self-signed certs, key file permissions (`keyfile`: the `cfg`-gating example).
 - `crates/reseetz-receipt` — receipt format v1 (docs/receipt.md): build, strictly parse and verify signed receipts, per-part commitments; `check`: check receipts, a local check's signed result for CI to reuse (docs/check-receipt.md); `attach`: the signed binding of receipts to one commit (docs/attachment.md).
 - `crates/reseetz-server` — axum router (`api.rs`), capability table (`methods.rs`) and its MCP front (`mcp.rs`), serve loop (`serve.rs`), Messages API pass-through proxy (`proxy.rs`), capture-time receipt signing (`signing.rs`), state/probes, traffic recorder, `UserStore`.
-- `crates/reseetz-db` — Postgres pool + TLS (`pg.rs`, feature `postgres`), golang-migrate-compatible migrations (`migrate.rs`, files in `crates/reseetz-db/migrations`), `ValkeyCache` (`valkey.rs`, feature `valkey`). Features on `apps/reseetz`: `postgres`, `valkey`, `full`.
-- `crates/reseetz-jobs` — background jobs: `Store` trait with `MemStore` (`mem.rs`) and `PgStore` (`pg.rs`, feature `postgres`), `Runner` (`runner.rs`), `/metrics` families (`metrics.rs`), the `Store` contract suite (`conformance.rs`, feature `conformance`; e2e runs it against Postgres).
 - `crates/reseetz-client` — `HttpClient` (custom TCP+TLS connector, ALPN h2), `ws`, `loadgen`.
-- `apps/reseetz` — CLI; one module per subcommand under `src/cmd/`.
+- `apps/reseetz` — CLI; one module per subcommand under `src/cmd/`. Features: `otel`, and `full` (what releases ship).
 - `scripts/template/strip.py` — drops optional components (`--list`); their lines carry `strip:<component>` markers or are edits in `strip.py`, and `strip-check.sh` fails on a leftover (docs/strip.md).
 - `scripts/prepush.sh` — the pre-push gate: CI's commands for what changed (hook: `make hooks`).
 - `fuzz/` — cargo-fuzz targets for the network parsers: own workspace, pinned nightly (docs/fuzzing.md).

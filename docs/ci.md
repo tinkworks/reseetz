@@ -27,14 +27,13 @@ How CI is laid out, what a red main means and how to forward-fix it.
 - **Left to main**: a pull request gets `static`, `lint`, `cross` and `test`
   (Linux, default features). These run after the merge instead, and what they catch is fixed forward:
   - `features`: every feature combination
-  - `integration`: every supported Postgres major, and Valkey
   - `coverage`
   - `build`: the release binary
   - Kani (in `lint`), for the crates the last commit changed
   - the macOS and Windows tests (`hosts.yml`)
 
   A change aimed at one of these can ask for it before merging:
-  `scripts/ci/dispatch.sh ci integration <branch>`. For Kani that is `ci lint <branch>`, which runs
+  `scripts/ci/dispatch.sh ci features <branch>`. For Kani that is `ci lint <branch>`, which runs
   every harness (at a commit from before 2026-12-13 it runs none).
 - **Bazel**: the `bazel` workflow runs tests and clippy on grotz as a second, optional check ([bazel.md](bazel.md)). <!-- strip:bazel -->
 - **Attestations**: a PR whose head the pre-push gate signed (`scripts/prepush.sh --attest`) gets an
@@ -131,7 +130,7 @@ command is rerun; `ci/test` reruns its failed nextest tests. Note that the `stat
 checks together in one `Checks` step (`scripts/ci/together.sh`): ci-verdict 0.4.3 does not map its
 `== <name>: failed` lines to a single command, so a failure in that step is reported as "Inferred,
 not rerun: no command known for step 'Checks'" and judged from history like any other job it
-cannot rerun. Any other job, such as `integration` (Postgres and Valkey services, features), a job
+cannot rerun. Any other job, such as `features`, a job
 for another host (the Windows and macOS jobs of `Hosts`), or a listed job whose workflow now sets
 something the config doesn't account for, is inferred the same way: the report names the only
 merge in the range, or the one that added the failed test, and says it inferred that. So it never
@@ -153,7 +152,7 @@ signed in:
 GITHUB_REPOSITORY=owner/name ci-verdict explain <run-id>
 ```
 
-Job ids: `ci`: `static`, `lint`, `cross`, `features`, `test`, `integration`, `coverage`,
+Job ids: `ci`: `static`, `lint`, `cross`, `features`, `test`, `coverage`,
 `build`. `hosts`: `macos`, `windows`. `reads`: `reads`.
 Several at once: `static,lint`; everything: `all`.
 
@@ -178,25 +177,6 @@ cargo run -q -p reseetz-classify -- trace target/strace.txt --report
 `cross` lints the macOS and Windows code. Its toolchain has a cache entry of its own that holds those
 two targets' standard libraries, so nothing downloads them again. Its workspace-crate entry holds
 both targets' profile directories, so a pull request relints only the crates it changed, for each.
-
-`integration` is one job, not one per Postgres major. The tests take about a second on each major
-and the setup and build before them about 30 s, so one job builds once and runs the tests on every major in turn, also
-after one failed. Each extra job would also have to get a runner of its own: when the account's
-runners are all busy, a run waits for its unluckiest job.
-
-It starts Postgres and Valkey from a step, `scripts/ci/services.sh start`, rather than
-as job `services:`. Job services start before the first step, even when no Rust changed. The step
-pulls and starts them in the background while the job compiles: one Postgres per major side by
-side, major 17 on port 5417. `services.sh wait` then blocks until all are healthy. It fails at once
-on a failed pull or a container that stops or turns unhealthy, and after 120 s otherwise. Postgres's
-health check asks over TCP, which the image's first-start setup server doesn't listen on.
-
-A contributor without Docker does not have to wait for this job to find a Postgres-only failure:
-with `--features postgres` and no `RESEETZ_TEST_DATABASE_URL`, the `*_on_test_backend` tests and the
-`PgStore` contract suite run against an embedded pgmem server, so `cargo nextest run -p reseetz
---features postgres --test e2e` exercises the real SQL locally. pgmem is a model, not Postgres: a
-failure it can't reproduce is still the `integration` job's to find, and a check pgmem can't pass is
-skipped only there, citing its pgmem issue. TLS to Postgres stays on the real servers.
 
 ## My PR is red: is it me?
 

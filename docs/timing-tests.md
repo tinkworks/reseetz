@@ -46,8 +46,8 @@ checks nothing.
 `if cfg!(test) { .. } else { .. }` constant is compiled at production values when another crate's
 tests link it, and a thread-local override reaches only the test's own thread, not workers it
 spawns. Make a wait, poll interval or cap a field of the options the caller builds (default:
-the production value), carried on the handle dependents hold, as `reseetz_jobs::RunnerConfig` does with
-`poll_interval` and `shutdown_grace`. After shortening one, check the test's time as well as its
+the production value), as `reseetz_server::ServeOptions` does with `shutdown_timeout` and
+`tls_handshake_timeout`. After shortening one, check the test's time as well as its
 result. A test that asserts *absence* (nothing written, nothing sent) needs a positive control
 before any of its waits is shortened, or it can pass without proving anything.
 

@@ -35,7 +35,7 @@ deny:             ## dependency policy: duplicates, banned crates, advisories, l
 unsafe:           ## unsafe only in the boundary crates repo-rules.toml lists
 	scripts/check-unsafe.sh
 
-ci:               ## CI's commands, fastest first (coverage, integration, cross-target clippy stay in CI); `scripts/prepush.sh` alone runs only what your change affects
+ci:               ## CI's commands, fastest first (coverage, cross-target clippy stay in CI); `scripts/prepush.sh` alone runs only what your change affects
 	scripts/prepush.sh --all
 
 hooks:            ## pre-push runs scripts/prepush.sh (skip once: git push --no-verify)

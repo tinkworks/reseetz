@@ -70,7 +70,6 @@ paths = [
     "deny.toml",
     "rustfmt.toml",
     "rust-toolchain.toml",
-    "docker-compose.yml",
     "docs/benchmarks.md",
     "docs/receipt-examples/**",
     "scripts/ci/actionlint.sh",
@@ -87,7 +86,6 @@ paths = [
     "scripts/release/**",
     "scripts/stub-cc.sh",
     "scripts/verify.sh",
-    "sql/**",
     "tools/**",
 ]
 

@@ -27,8 +27,6 @@ pub struct Config {
     pub probes: Vec<Arc<dyn Probe>>,
     /// Prometheus registry served at `/metrics`; share it to add process-wide metrics.
     pub metrics: Arc<Metrics>,
-    /// Background jobs: when set, creating a user enqueues a `user_created` job.
-    pub jobs: Option<reseetz_jobs::Client>,
 }
 
 impl Default for Config {
@@ -45,7 +43,6 @@ impl Default for Config {
             request_timeout: Duration::from_secs(10),
             probes: Vec::new(),
             metrics: Arc::new(Metrics::new("reseetz", env!("CARGO_PKG_VERSION"))),
-            jobs: None,
         }
     }
 }
@@ -63,7 +60,6 @@ pub(crate) struct Inner {
     pub ids: Arc<dyn IdGen>,
     pub probes: Vec<Arc<dyn Probe>>,
     pub metrics: Arc<Metrics>,
-    pub jobs: Option<reseetz_jobs::Client>,
     pub started: Instant,
     pub shutting_down: AtomicBool,
     pub health: std::sync::Mutex<Option<(Instant, bool)>>,
@@ -114,7 +110,6 @@ impl AppState {
             ids: cfg.ids,
             probes,
             metrics: cfg.metrics,
-            jobs: cfg.jobs,
             shutting_down: AtomicBool::new(false),
             health: std::sync::Mutex::new(None),
             cfg: Timeouts {

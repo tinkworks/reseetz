@@ -67,8 +67,6 @@ template's, which will be cut down or reused as the work needs them.
 | `crates/reseetz-tls` | rustls configs on the `ring` provider; the user signing key ([docs/signing-key.md](docs/signing-key.md)). |
 | `crates/reseetz-receipt` | Receipt formats 1 to 3: signed receipts, strictly parsed and verified offline ([docs/receipt.md](docs/receipt.md)). |
 | `crates/reseetz-server` | axum app, serve loop, and the embeddable Messages proxy (`ProxyServer`, [docs/proxy.md](docs/proxy.md)). |
-| `crates/reseetz-db` | Postgres and Valkey backends. |
-| `crates/reseetz-jobs` | Background jobs. |
 | `crates/reseetz-client` | HTTP/1.1 and HTTP/2 client, WebSocket client, load generator. |
 | `apps/reseetz` | The CLI: `proxy`, `verify` and `key`, beside the template's commands. |
 
@@ -88,8 +86,8 @@ placeholders and will be replaced.
 | `reseetz call`, `reseetz mcp` | the capability table from the command line, or as an MCP server |
 | `reseetz token`, `reseetz cert`, `reseetz env` | tokens, self-signed certificates, `.env` presets |
 | `reseetz key` | the signing key: create it, show its public key |
-| `reseetz migrate`, `reseetz jobs`, `reseetz admin` | schema migrations, background jobs, server inspection |
-| `reseetz devup`, `reseetz scaffold`, `reseetz inspect` | local stack, code generator, event-bus demo |
+| `reseetz admin` | server inspection |
+| `reseetz scaffold`, `reseetz inspect` | code generator, event-bus demo |
 
 ### API
 
@@ -106,7 +104,7 @@ placeholders and will be replaced.
 | `GET /api/methods` | the capability table: each method's name, safety class and params |
 | `POST /api/call/{name}` | call a table method with a JSON params object (`Content-Type: application/json`) |
 | `/ws` | WebSocket echo (HTTP/1.1 upgrade or HTTP/2 extended CONNECT) |
-| `GET /metrics` | Prometheus text: request counts and latency per route (and job counters with `--jobs`) |
+| `GET /metrics` | Prometheus text: request counts and latency per route |
 
 ## Releases
 

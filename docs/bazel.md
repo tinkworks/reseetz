@@ -57,7 +57,7 @@ So Cargo stays the required check, and Bazel runs beside it.
 
 ## What it covers
 
-Every workspace crate with its default features (plus `conformance` in `reseetz-jobs`): libraries, the
+Every workspace crate with its default features: libraries, the
 `reseetz` binary, unit tests, clippy and the e2e suite. Cargo is still the only one that covers:
 
 - the release scripts' and license e2e tests, which need the host's `cargo`, `python3` or a git

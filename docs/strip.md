@@ -43,9 +43,9 @@ a kept one needs is refused, with the pair named. None of today's components nee
   tunnel. Either order, or both at once, works.
 - `web` and `desktop` both talk to `reseetz serve`, which stays: neither needs the other.
 
-`db`, `jobs` and `server` aren't components yet. They're wired into `reseetz-server` itself (the
-store, the job client and `/metrics`), so taking one out means changing code, not deleting
-it. They are the next candidates, and they will need `needs` (`jobs` needs `db`).
+The template's database and job crates are gone from reseetz, cut by hand rather than by this script.
+Its API server isn't a component: it shares `reseetz-server` with the proxy, so taking it out
+means changing code, not deleting it (#138).
 
 ## What it doesn't touch
 

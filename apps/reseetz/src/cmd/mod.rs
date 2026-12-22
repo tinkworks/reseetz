@@ -1,15 +1,12 @@
 pub(crate) mod admin;
 pub(crate) mod call;
 pub(crate) mod cert;
-pub(crate) mod devup;
 pub(crate) mod env;
 pub(crate) mod get;
 pub(crate) mod inspect;
-pub(crate) mod jobs;
 pub(crate) mod key;
 pub(crate) mod loadgen;
 pub(crate) mod mcp;
-pub(crate) mod migrate;
 pub(crate) mod proxy;
 pub(crate) mod scaffold;
 pub(crate) mod serve;

@@ -84,8 +84,6 @@ COMPONENTS = {
             "crates/reseetz-classify/BUILD.bazel",
             "crates/reseetz-client/BUILD.bazel",
             "crates/reseetz-core/BUILD.bazel",
-            "crates/reseetz-db/BUILD.bazel",
-            "crates/reseetz-jobs/BUILD.bazel",
             "crates/reseetz-server/BUILD.bazel",
             "crates/reseetz-telemetry/BUILD.bazel",
             "crates/reseetz-testkit/BUILD.bazel",
