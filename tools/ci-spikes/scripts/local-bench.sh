@@ -29,8 +29,8 @@ build; hyperfine --runs 5 --warmup 1 --export-json "$O/nochange.json" "$T"
 for _ in 1 2 3 4 5; do $T 2>&1 | grep -E 'Summary \['; done | tee "$O/exec.txt"
 hyperfine --runs 5 --warmup 1 --prepare 'echo "// bench $RANDOM" >> crates/reseetz-core/src/lib.rs' \
   --conclude 'git checkout -q -- crates/reseetz-core/src/lib.rs' --export-json "$O/edit-core.json" "$T"
-hyperfine --runs 5 --warmup 1 --prepare 'echo "// bench $RANDOM" >> crates/reseetz-tokens/src/lib.rs' \
-  --conclude 'git checkout -q -- crates/reseetz-tokens/src/lib.rs' --export-json "$O/edit-tokens.json" "$T"
+hyperfine --runs 5 --warmup 1 --prepare 'echo "// bench $RANDOM" >> crates/reseetz-client/src/lib.rs' \
+  --conclude 'git checkout -q -- crates/reseetz-client/src/lib.rs' --export-json "$O/edit-client.json" "$T"
 for ld in bfd lld mold; do
   RESEETZ_LD=$ld RESEETZ_LINKLOG=$O/link-$ld.log hyperfine --runs 5 --warmup 1 \
     --prepare "cargo clean -q --profile ci $WS" --export-json "$O/ld-$ld.json" "$T"
@@ -45,7 +45,7 @@ hyperfine --runs 5 --warmup 1 --export-json "$O/deny.json" "cargo deny --locked 
  hyperfine --runs 5 --warmup 1 --export-json "$O/warm-dev.json" \
   --prepare 'echo "// bench $RANDOM" >> crates/reseetz-core/src/lib.rs' --conclude 'git checkout -q -- crates/reseetz-core/src/lib.rs' \
   -n 'reseetz-core edit, all tests' 'cargo nextest run --cargo-quiet' \
-  --prepare 'echo "// bench $RANDOM" >> crates/reseetz-tokens/src/lib.rs' --conclude 'git checkout -q -- crates/reseetz-tokens/src/lib.rs' \
-  -n 'reseetz-tokens edit, all tests' 'cargo nextest run --cargo-quiet' \
-  --prepare 'echo "// bench $RANDOM" >> crates/reseetz-tokens/src/lib.rs' --conclude 'git checkout -q -- crates/reseetz-tokens/src/lib.rs' \
-  -n 'reseetz-tokens edit, impacted packages' 'cargo nextest run --cargo-quiet -p reseetz-tokens -p reseetz-server -p reseetz')
+  --prepare 'echo "// bench $RANDOM" >> crates/reseetz-client/src/lib.rs' --conclude 'git checkout -q -- crates/reseetz-client/src/lib.rs' \
+  -n 'reseetz-client edit, all tests' 'cargo nextest run --cargo-quiet' \
+  --prepare 'echo "// bench $RANDOM" >> crates/reseetz-client/src/lib.rs' --conclude 'git checkout -q -- crates/reseetz-client/src/lib.rs' \
+  -n 'reseetz-client edit, impacted packages' 'cargo nextest run --cargo-quiet -p reseetz-client -p reseetz-server -p reseetz')

@@ -37,5 +37,5 @@ gh attestation verify oci://ghcr.io/${repo}:${version} -R ${repo}
 \`\`\`
 
 musl builds are static but use musl's slower allocator;
-prefer the gnu builds for \`loadgen\` and \`serve\` under load.
+prefer the gnu builds for \`proxy\` under load.
 NOTES

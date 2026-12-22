@@ -1,8 +1,0 @@
-{
-  "about": "Exceptions only. The table walk (e2e `table_walk_calls_every_method_through_every_front`) calls each method with {} unless it is listed here. A method that needs parameters and has no entry is reported as a gap. `expect` names the error code a call must return to pass.",
-  "methods": {
-    "users.create": { "params": { "name": "walker" } },
-    "token.issue": { "params": { "sub": "walker" } },
-    "token.verify": { "params": { "token": "x.y.z" }, "expect": "unauthorized" }
-  }
-}

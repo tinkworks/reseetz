@@ -2,13 +2,6 @@
 //!
 //! - [`init`]: `tracing` subscriber with text or JSON logs, plus (feature `otel`) an OTLP/HTTP
 //!   span exporter when an endpoint is configured.
-//! - [`metrics::Metrics`]: Prometheus/OpenMetrics registry with the HTTP and WebSocket
-//!   families the server records into, rendered by `/metrics`.
-//! - [`propagation`]: W3C `traceparent` extract/inject (no-ops without `otel`), so a trace
-//!   continues across `reseetz` client → server hops.
-
-pub mod metrics;
-pub mod propagation;
 
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::layer::SubscriberExt as _;
@@ -152,7 +145,6 @@ mod otel {
             .with_span_processor(batch)
             .with_resource(Resource::builder().with_service_name(service.to_string()).build())
             .build();
-        opentelemetry::global::set_text_map_propagator(opentelemetry_sdk::propagation::TraceContextPropagator::new());
         opentelemetry::global::set_tracer_provider(provider.clone());
         let tracer = provider.tracer(service.to_string());
         Ok((tracing_opentelemetry::layer().with_tracer(tracer), provider))

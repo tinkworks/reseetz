@@ -30,7 +30,6 @@ crate.from_cargo(
         "//crates/reseetz-telemetry:Cargo.toml",
         "//crates/reseetz-testkit:Cargo.toml",
         "//crates/reseetz-tls:Cargo.toml",
-        "//crates/reseetz-tokens:Cargo.toml",
     ],
 )
 use_repo(crate, "crates")

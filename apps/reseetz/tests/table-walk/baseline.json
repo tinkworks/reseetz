@@ -1,4 +1,0 @@
-{
-  "about": "Known failures and skips of the table walk, keyed \"<method> via <front>\" (fronts: http, mcp, cli), each with its reason. The walk fails on any other failure or skip, and on an entry here that now passes or no longer exists.",
-  "known": {}
-}

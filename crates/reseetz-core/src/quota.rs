@@ -1,6 +1,5 @@
 //! A quota of work shared by concurrent workers: each takes a ticket before every unit of work and
-//! stops at its first refusal. `reseetz loadgen --requests N` issues exactly N requests across all its
-//! workers through one.
+//! stops at its first refusal, so together they do exactly the quota.
 //!
 //! The protocol is these few atomic steps and nothing else, so loom can check every interleaving
 //! of them in this one small crate (docs/verification.md):

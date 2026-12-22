@@ -39,7 +39,6 @@ jobs:
           set -euo pipefail
           crates=(
             reseetz-core
-            reseetz-tokens
           )
           args=()
           for c in "${crates[@]}"; do args+=(-p "$c"); done

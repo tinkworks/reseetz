@@ -56,7 +56,6 @@ filegroup(
         "//crates/reseetz-telemetry:repo_files",
         "//crates/reseetz-testkit:repo_files",
         "//crates/reseetz-tls:repo_files",
-        "//crates/reseetz-tokens:repo_files",
     ],
     visibility = ["//visibility:public"],
 )

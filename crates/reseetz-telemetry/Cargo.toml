@@ -1,6 +1,6 @@
 [package]
 name = "reseetz-telemetry"
-description = "Logging (text/JSON), Prometheus metrics, and optional OpenTelemetry tracing (feature `otel`)."
+description = "Logging (text/JSON) and optional OpenTelemetry tracing (feature `otel`)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,12 +17,10 @@ doctest = false
 workspace = true
 
 [features]
-# OTLP trace export + W3C traceparent propagation. Off by default: it adds prost and the OTel SDK.
+# OTLP trace export. Off by default: it adds prost and the OTel SDK.
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-http", "dep:tracing-opentelemetry"]
 
 [dependencies]
-http.workspace = true
-prometheus-client.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

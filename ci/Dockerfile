@@ -16,6 +16,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 COPY --from=build /reseetz /reseetz
-EXPOSE 8080
-ENV RESEETZ_ADDR=0.0.0.0:8080
-ENTRYPOINT ["/reseetz", "serve"]
+# The proxy listens on loopback only, so a published port (`-p`) doesn't reach it: run it with
+# `--network host`, or in the network namespace of the agent's container.
+ENTRYPOINT ["/reseetz"]
+CMD ["--help"]

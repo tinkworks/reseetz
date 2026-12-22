@@ -24,8 +24,7 @@ Not yet: a proof that the response came from the provider
 redactions end to end ([milestone 4](https://github.com/tinkworks/reseetz/milestone/4)), and the
 integration in waaagh and mek ([milestone 5](https://github.com/tinkworks/reseetz/milestone/5)). The
 [milestones](https://github.com/tinkworks/reseetz/milestones) list the order of work. The repository
-started as the [rust-build](https://github.com/tinkworks/rust-build) template, and some of its
-parts are still here (below).
+started as the [rust-build](https://github.com/tinkworks/rust-build) template.
 
 ## What it is for
 
@@ -54,57 +53,26 @@ reseetz is not a scrubber and it does not judge whether a model was right. It sh
 [docs/threat-model.md](docs/threat-model.md) lists who a receipt and a provider proof defend against,
 what stops each attack, and what they do not show.
 
-## Layout today
-
-The reseetz crates (`reseetz-receipt`, the proxy and signing in `reseetz-server`) sit beside the
-template's, which will be cut down or reused as the work needs them.
+## Layout
 
 | Path | What |
 | --- | --- |
 | `crates/reseetz-core` | Clock, id generators, retry, rate limiter and other small building blocks. |
-| `crates/reseetz-tokens` | HS256 tokens on `ring`. |
 | `crates/reseetz-attest` | Ed25519 signed attestations and a signer allowlist ([docs/attest.md](docs/attest.md)). |
 | `crates/reseetz-tls` | rustls configs on the `ring` provider; the user signing key ([docs/signing-key.md](docs/signing-key.md)). |
 | `crates/reseetz-receipt` | Receipt formats 1 to 3: signed receipts, strictly parsed and verified offline ([docs/receipt.md](docs/receipt.md)). |
-| `crates/reseetz-server` | axum app, serve loop, and the embeddable Messages proxy (`ProxyServer`, [docs/proxy.md](docs/proxy.md)). |
-| `crates/reseetz-client` | HTTP/1.1 and HTTP/2 client, WebSocket client, load generator. |
-| `apps/reseetz` | The CLI: `proxy`, `verify` and `key`, beside the template's commands. |
+| `crates/reseetz-server` | The Messages proxy, capture and signing; `ProxyServer` embeds it in another program ([docs/proxy.md](docs/proxy.md)). |
+| `crates/reseetz-client` | The proxy's connection to the provider: TCP and rustls with ALPN and timeouts. |
+| `crates/reseetz-telemetry` | Logs as text or JSON, and OpenTelemetry export (feature `otel`). |
+| `apps/reseetz` | The CLI: `proxy`, `verify` and `key`. |
 
-## The template's CLI
-
-`reseetz proxy`, `reseetz verify` and `reseetz key` are reseetz's own. The rest are the template's
-placeholders and will be replaced.
-
-### Commands
+## Commands
 
 | Command | |
 | --- | --- |
 | `reseetz proxy` | the pass-through proxy an agent points its base URL at ([docs/proxy.md](docs/proxy.md)) |
 | `reseetz verify` | verify a receipt offline, or a directory as a chain (`--chain`), and report what was checked and what was not ([docs/verify.md](docs/verify.md)) |
-| `reseetz serve` | the template's API server |
-| `reseetz get`, `reseetz ws`, `reseetz loadgen` | HTTP and WebSocket clients, load generator |
-| `reseetz call`, `reseetz mcp` | the capability table from the command line, or as an MCP server |
-| `reseetz token`, `reseetz cert`, `reseetz env` | tokens, self-signed certificates, `.env` presets |
 | `reseetz key` | the signing key: create it, show its public key |
-| `reseetz admin` | server inspection |
-| `reseetz scaffold`, `reseetz inspect` | code generator, event-bus demo |
-
-### API
-
-| Route | |
-| --- | --- |
-| `GET /healthz` | liveness (store ping cached 5 s), `cache-control: no-store` |
-| `GET /readyz` | readiness: all probes; 503 once shutdown starts so load balancers drain |
-| `GET /api/info` | negotiated HTTP version, peer address, uptime |
-| `GET /api/users?pageSize=&cursor=` | cursor-paginated, cached 30 s (`x-cache: hit|miss`) |
-| `POST /api/users` | `{"name": ...}`; invalidates the cache |
-| `POST /api/token`, `GET /api/me` | issue / verify HS256 bearer tokens |
-| `GET /api/admin/traffic` | per-route counts and latency, keyed by matched route |
-| `GET /api/admin/healthchecks` | probe results with latency |
-| `GET /api/methods` | the capability table: each method's name, safety class and params |
-| `POST /api/call/{name}` | call a table method with a JSON params object (`Content-Type: application/json`) |
-| `/ws` | WebSocket echo (HTTP/1.1 upgrade or HTTP/2 extended CONNECT) |
-| `GET /metrics` | Prometheus text: request counts and latency per route |
 
 ## Releases
 

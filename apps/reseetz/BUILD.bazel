@@ -14,13 +14,11 @@ rust_binary(
     proc_macro_deps = all_crate_deps(proc_macro = True),
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True) + [
-        "//crates/reseetz-client",
         "//crates/reseetz-core",
         "//crates/reseetz-receipt",
         "//crates/reseetz-server",
         "//crates/reseetz-telemetry",
         "//crates/reseetz-tls",
-        "//crates/reseetz-tokens",
     ],
 )
 
@@ -62,13 +60,11 @@ rust_test(
         "CARGO_TARGET_TMPDIR": "/tmp",
     },
     deps = all_crate_deps(normal = True, normal_dev = True) + [
-        "//crates/reseetz-client",
         "//crates/reseetz-core",
         "//crates/reseetz-receipt",
         "//crates/reseetz-server",
         "//crates/reseetz-telemetry",
         "//crates/reseetz-tls",
-        "//crates/reseetz-tokens",
         "//crates/reseetz-testkit",
     ],
 )

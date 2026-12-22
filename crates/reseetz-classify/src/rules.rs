@@ -291,7 +291,7 @@ mod tests {
         check("rust=true", &["scripts/release/version.sh"]);
         check("rust=true", &["scripts/ci/vm.py", "crates/reseetz-core/src/lib.rs"]);
         check("rust=false", &[".github/ISSUE_TEMPLATE/bug.yml", ".github/pull_request_template.md"]);
-        check("rust=false", &["fuzz/fuzz_targets/token_verify.rs", ".github/workflows/fuzz.yml"]); // strip:fuzz
+        check("rust=false", &["fuzz/fuzz_targets/receipt_parse.rs", ".github/workflows/fuzz.yml"]); // strip:fuzz
         check("rust=true", &["fuzz/Cargo.toml"]); // strip:fuzz
         check("rust=false", &[".github/workflows/hosts.yml", "changelog.d/x.fixed.md"]);
         check("rust=false", &["_typos.toml", ".shellcheckrc"]);

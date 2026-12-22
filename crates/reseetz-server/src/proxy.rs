@@ -5,8 +5,8 @@
 //! buffered: request and response bodies stream through frame by frame (SSE included), and only
 //! the hop-by-hop headers of RFC 9110 §7.6.1 are dropped, plus `Host`, which names the upstream.
 //!
-//! The router carries none of the API server's layers (compression, timeouts, security headers):
-//! each would change what the agent or the provider sees.
+//! The router carries no layers (compression, timeouts, security headers): each would change what the
+//! agent or the provider sees.
 //!
 //! The proxy is the TLS client to the provider, so the upstream connection stays in reseetz's
 //! hands. Capture (#2, [`crate::capture`]) and signing (#4) hook in at [`forward`]: when the

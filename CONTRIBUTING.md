@@ -21,7 +21,6 @@ harness you touched: `scripts/verify.sh` ([docs/verification.md](docs/verificati
 - Dependencies: root `[workspace.dependencies]`, `default-features = false`, only the features
   used, one version of every crate, no `aws-lc-rs` ([AGENTS.md](AGENTS.md#working-rules),
   `deny.toml`).
-- A new operation is a `METHODS` entry first ([AGENTS.md](AGENTS.md#working-rules)).
 - Time and sleeps go through `Clock` and `Sleeper`; tests never wait on wall time.
 - No `unsafe` outside the boundary crates ([docs/unsafe-boundaries.md](docs/unsafe-boundaries.md)).
 - Line coverage only goes up (`COVERAGE_FLOOR` in the `Makefile`).

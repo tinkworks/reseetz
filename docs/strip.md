@@ -41,11 +41,10 @@ a kept one needs is refused, with the pair named. None of today's components nee
 - `tunnel` and `fuzz`: two fuzz targets exercise the tunnel's parsers. They belong to `tunnel`,
   so dropping `tunnel` drops them and keeps the other targets; dropping `fuzz` alone keeps the
   tunnel. Either order, or both at once, works.
-- `web` and `desktop` both talk to `reseetz serve`, which stays: neither needs the other.
+- `web` and `desktop` both talked to the template's API server: neither needs the other.
 
-The template's database and job crates are gone from reseetz, cut by hand rather than by this script.
-Its API server isn't a component: it shares `reseetz-server` with the proxy, so taking it out
-means changing code, not deleting it (#138).
+The template's API server, its commands, and its database, job and token crates are gone from reseetz
+too, cut by hand rather than by this script (#124).
 
 ## What it doesn't touch
 

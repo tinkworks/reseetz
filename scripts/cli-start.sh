@@ -32,14 +32,19 @@ floor=/bin/true
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
+# A key and a receipt to read: nothing of the user's.
+"$cli" key new --file "$out/keys/key.pk8" >/dev/null 2>&1
+python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.stdin.read()))' \
+  < "$(dirname "$0")/../docs/receipt-examples/complete-exchange.hex" > "$out/example.receipt"
+mkdir "$out/runs"
 echo "load before: $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || uptime)"
 for i in $(seq "$rounds"); do
-  hyperfine -N --style none --warmup 20 --runs "$runs" --export-json "$out/$i.json" \
-    "$floor" "$cli --version" "$cli token issue --sub bench" "$cli call" >/dev/null
+  hyperfine -N --style none --warmup 20 --runs "$runs" --export-json "$out/runs/$i.json" \
+    "$floor" "$cli --version" "$cli key show --file $out/keys/key.pk8" "$cli verify $out/example.receipt" >/dev/null
 done
 echo "load after:  $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || uptime)"
 
-python3 - "$out" "$floor" <<'EOF'
+python3 - "$out/runs" "$floor" <<'EOF'
 import json, os, statistics, sys
 pooled = {}
 for f in sorted(os.listdir(sys.argv[1])):

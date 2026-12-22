@@ -47,17 +47,15 @@ Cargo.toml                      rust release loom cargo deny types
 Cargo.lock                      rust release loom cargo deny types
 crates/reseetz-core/Cargo.toml       rust release cargo deny types
 crates/reseetz-server/Cargo.toml     rust release cargo deny types
-crates/reseetz-tokens/Cargo.toml     rust release cargo deny types
 crates/*/Cargo.toml             rust release cargo deny
 apps/*/Cargo.toml               rust release cargo deny
 */Cargo.toml                    rust release
 
-# The workspace's code. reseetz-core, reseetz-server and reseetz-tokens hold the types TypeScript is generated from.
+# The workspace's code. reseetz-core and reseetz-server hold the types TypeScript is generated from.
 crates/reseetz-testkit/*             rust release cargo
 apps/reseetz/tests/*                 rust release cargo
 crates/reseetz-core/*                rust cargo types
 crates/reseetz-server/*              rust cargo types
-crates/reseetz-tokens/*              rust cargo types
 crates/*                        rust cargo
 apps/*                          rust cargo
 rust-toolchain.toml             rust release cargo desktop

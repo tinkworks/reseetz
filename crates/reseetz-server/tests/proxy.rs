@@ -281,6 +281,8 @@ struct Harness {
     fake: Fake,
     proxy: SocketAddr,
     upstream: SocketAddr,
+    /// What `proxy` forwards to, for a second listener on it.
+    up: Upstream,
     _stop: [oneshot::Sender<()>; 2],
 }
 
@@ -300,13 +302,20 @@ async fn harness_with(alpn: &[&[u8]], capturer: Option<Capturer>) -> Harness {
     if let Some(c) = capturer {
         up = up.with_capture(c);
     }
-    let (proxy, stop_proxy) = spawn_proxy(proxy::router(up), None).await;
-    Harness { fake, proxy, upstream, _stop: [stop_upstream, stop_proxy] }
+    let (proxy, stop_proxy) = spawn_proxy(proxy::router(up.clone()), None).await;
+    Harness { fake, proxy, upstream, up, _stop: [stop_upstream, stop_proxy] }
 }
 
 /// The agent's side: one request to the proxy over HTTP/1.1 or h2c, with the response streaming.
 async fn agent(proxy: SocketAddr, h2: bool, req: http::Request<Full<Bytes>>) -> http::Response<hyper::body::Incoming> {
-    let io = TokioIo::new(TcpStream::connect(proxy).await.expect("connect"));
+    agent_on(TokioIo::new(TcpStream::connect(proxy).await.expect("connect")), h2, req).await
+}
+
+/// [`agent`] on a connection that is already open.
+async fn agent_on<S>(io: TokioIo<S>, h2: bool, req: http::Request<Full<Bytes>>) -> http::Response<hyper::body::Incoming>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
+{
     if h2 {
         let (mut send, conn) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io).await.expect("h2 handshake");
         tokio::spawn(conn);
@@ -389,6 +398,37 @@ async fn recorded_stream_passes_through_byte_for_byte_over_http1() {
 #[tokio::test]
 async fn recorded_stream_passes_through_byte_for_byte_over_h2c() {
     recorded_stream_passes_through(true).await;
+}
+
+/// `serve_proxy` with TLS of its own (an embedding program's `ServeOptions::tls`): the agent's ALPN list
+/// picks HTTP/2 or HTTP/1.1, the request reaches the provider either way, and a client that doesn't
+/// trust the certificate is not served.
+#[tokio::test]
+async fn a_tls_listener_negotiates_h2_by_alpn_and_falls_back_to_http1() {
+    let h = harness(&[reseetz_tls::ALPN_H2]).await;
+    let ss = reseetz_tls::self_signed(&["127.0.0.1".into()]).expect("cert");
+    let trust = reseetz_tls::Trust::Custom(ss.identity.certs.clone());
+    let tls = reseetz_tls::server_config(ss.identity, &[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11]).expect("tls");
+    let (proxy, _stop) = spawn_proxy(proxy::router(h.up.clone()), Some(tls)).await;
+
+    let connect = async |trust: reseetz_tls::Trust, alpn: &[&[u8]]| {
+        let alpn = alpn.iter().map(|p| p.to_vec()).collect();
+        let cfg = reseetz_tls::client_config(reseetz_tls::ClientOptions { trust, alpn, identity: None }).expect("client tls");
+        reseetz_client::Stream::connect("127.0.0.1", proxy.port(), Some(cfg)).await
+    };
+    for (alpn, h2) in [(&[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11][..], true), (&[reseetz_tls::ALPN_HTTP11][..], false)] {
+        let stream = connect(trust.clone(), alpn).await.expect("handshake");
+        assert_eq!(stream.is_h2(), h2, "{alpn:?}");
+        h.fake.release.notify_one();
+        let resp = agent_on(TokioIo::new(stream), h2, messages_request(proxy, h2)).await;
+        assert_eq!(resp.status(), StatusCode::OK, "h2: {h2}");
+        let body = resp.into_body().collect().await.expect("body").to_bytes();
+        assert_eq!(body, SSE_CHUNKS.concat().as_bytes(), "h2: {h2}");
+    }
+    assert_eq!(h.fake.seen.lock().expect("seen").len(), 2);
+
+    let refused = connect(reseetz_tls::Trust::WebPki, &[reseetz_tls::ALPN_H2]).await;
+    assert!(matches!(refused, Err(reseetz_client::Error::Io(_))), "an untrusted certificate is refused");
 }
 
 #[tokio::test]

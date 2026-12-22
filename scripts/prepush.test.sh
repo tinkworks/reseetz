@@ -59,7 +59,7 @@ expect_plan "repo-rules test" normal CONTRIBUTING.md
 
 # A Rust change outside the DTO crates: fmt, both clippy passes, tests; no deny, types, web.
 expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal crates/reseetz-tls/src/lib.rs
-expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal apps/reseetz/src/cmd/serve.rs
+expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal apps/reseetz/src/cmd/proxy.rs
 
 
 # Dependency changes add the dependency policy.
