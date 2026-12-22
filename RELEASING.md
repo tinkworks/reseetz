@@ -93,6 +93,9 @@ commit. Then:
   it; publishing creates the tag `vX.Y.Z` if it does not exist yet. Tags are only made for published
   releases, and an already-published release is left alone. Re-run failed jobs to finish a broken
   release: every publishing step is safe to rerun.
+  A rerun that builds again gets archives with other checksums: once the release is published, its own files
+  are used from there on, with a warning, for the SBOM attestations and the formula. If they don't match their
+  `SHA256SUMS`, or can't be shown to come from this workflow and the released commit, the job fails.
 - After `release`: `attest-sbom` attests each archive's SBOM; `ghcr` pushes the multi-arch index to
   `ghcr.io/tinkworks/reseetz` tagged with the version (plus `major.minor` and `latest` for stable
   versions), attests it and verifies it; `formula` renders the Homebrew formula and runs the

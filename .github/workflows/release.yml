@@ -12,6 +12,7 @@ name: Release
 # then fails before the tag, not after.
 # The tag is made last, when the draft release is published, so it only exists for a published
 # release. Every publishing step is safe to rerun: "Re-run failed jobs" finishes a broken release.
+# A rerun that builds again gets other checksums; once the release is published, its files count.
 #
 # One-time setup before the first release (see README "Releases"):
 #   - environment `release` (Settings → Environments), deployment rules: branch `main`, tags `v*`
@@ -432,7 +433,9 @@ jobs:
           "$plan" publish package
 
   # Draft → upload → attest → verify → publish. Re-runs are idempotent: an existing draft gets
-  # `upload --clobber`, an already-published release is left alone (GitHub releases are immutable).
+  # `upload --clobber`, an already-published release is left alone, and its files take the place of
+  # the ones just built. `published-dist` is what people download: the jobs after this one take
+  # checksums from it, never from `release-dist`.
   # A draft has no tag: publishing it creates vX.Y.Z at the released commit (a pushed tag is kept).
   release:
     needs:
@@ -466,18 +469,57 @@ jobs:
         with:
           name: release-dist
           path: dist
+      # An archive built twice isn't the same byte for byte (tar keeps the time), so what this run built can
+      # differ from what is published. Only files that this workflow built from this commit get further.
+      # Not `gh release view`: gh 2.105 and later also say "release not found" when GitHub fails to answer.
+      - name: Take the published files if there are any
+        id: published
+        run: |
+          set -euo pipefail
+          is_draft=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.TAG) | .draft' 2>"$RUNNER_TEMP/view") || {
+            echo "::error::can't tell whether $TAG is published: $(tr '\n' ' ' <"$RUNNER_TEMP/view")"; exit 1; }
+          if [[ "$is_draft" != *false* ]]; then echo "$TAG isn't published yet"; exit 0; fi
+          gh release download "$TAG" --dir published
+          (cd published && sha256sum --check --strict --quiet SHA256SUMS) || {
+            echo "::error::the published files of $TAG don't match their own SHA256SUMS"; exit 1; }
+          if cmp -s dist/SHA256SUMS published/SHA256SUMS; then
+            echo "$TAG is already published, with the files built here"
+          else
+            echo "::warning::$TAG is already published, with other files than this run built: the published ones stay and are used from here on"
+            diff dist/SHA256SUMS published/SHA256SUMS || true
+          fi
+          rm -rf dist
+          mkdir dist
+          # The last line may lack its newline. A file that isn't listed stays behind.
+          while read -r _ file || [[ -n "$file" ]]; do
+            gh attestation verify "published/$file" -R "$GH_REPO" --source-digest "$SHA" \
+              --signer-workflow "$GH_REPO/.github/workflows/release.yml" </dev/null >/dev/null || {
+              echo "::error::can't confirm that release.yml built the published $file from $SHA"; exit 1; }
+            mv "published/$file" dist/
+          done <published/SHA256SUMS
+          mv published/SHA256SUMS dist/
+          echo "already=true" >> "$GITHUB_OUTPUT"
       - name: Build provenance for every released file
+        if: steps.published.outputs.already != 'true'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
       - name: Release notes
+        if: steps.published.outputs.already != 'true'
         run: bash scripts/release/notes.sh "$TAG" "$SHA" > "$RUNNER_TEMP/notes.md"
       - name: Draft, upload, verify, publish
+        if: steps.published.outputs.already != 'true'
         run: |
           set -euo pipefail
-          if is_draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
-            if [[ "$is_draft" == "false" ]]; then echo "$TAG is already published"; exit 0; fi
+          # `true` for each draft of this tag. No answer stops the step: a second draft could be the one published.
+          is_draft=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .draft')
+          if [[ "$is_draft" == *false* ]]; then
+            echo "::error::$TAG was published while this job ran: rerun the job"; exit 1
+          elif [[ "$is_draft" == true ]]; then
             gh release upload "$TAG" dist/* --clobber
+          elif [[ -n "$is_draft" ]]; then
+            echo "::error::$TAG has more than one draft: delete them, then rerun the job"; exit 1
           else
             args=(--draft --target "$SHA" --title "reseetz $TAG" --notes-file "$RUNNER_TEMP/notes.md")
             [[ "$PRERELEASE" == "true" ]] && args+=(--prerelease)
@@ -489,6 +531,13 @@ jobs:
           gh release edit "$TAG" --draft=false "$latest"
           tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
           [[ "$tagged" == "$SHA" ]] || { echo "::error::$TAG points at $tagged, not the released commit $SHA"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-dist
+          path: dist/
+          if-no-files-found: error
+          overwrite: true # by a rerun of this job
+          retention-days: ${{ fromJSON(needs.verify.outputs.retention) }}
 
   attest-sbom:
     name: SBOM attestation (${{ matrix.target }})
@@ -515,7 +564,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-dist
+          name: published-dist
           path: dist
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -589,7 +638,7 @@ jobs:
             scripts/ci
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-dist
+          name: published-dist
           path: dist
       - name: Render the formula
         env:
