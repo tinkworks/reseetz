@@ -8,6 +8,7 @@
 #
 #   workflow  the event type the workflow listens for, then its job ids:
 #               ci      static,lint,cross,features,test,coverage,build
+#                       (ci-dispatch.yml, which calls ci.yml: never the required `ci` check)
 #               reads   reads
 #               hosts   macos,windows
 #   jobs      comma-separated job ids without spaces, or "all"
