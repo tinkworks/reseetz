@@ -4,19 +4,22 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::view::{MAX_NESTING, decode_body};
 
-/// The shortest found value that is looked for in the other parts, in bytes.
-pub const MIN_REPEAT_LEN: usize = 8;
-/// From this length on, any piece of a found value this long is looked for, so a repeat that was clipped
-/// is seen too. It is erk's own shortest enrolled secret (`MIN_SECRET_LEN` in erk-scan). A shorter
-/// value is looked for whole, and only if it holds a letter and a digit: `required` or `12345678` is too
-/// common to tell a secret from other text.
-pub const PIECE_LEN: usize = 16;
+/// The shortest found value that is looked for in the other parts, in bytes, and the length of the pieces
+/// it is looked for by, so that a repeat that was clipped is seen too. It is erk's own shortest enrolled
+/// secret (`MIN_SECRET_LEN` in erk-scan): below it a value is too common to tell a secret from other
+/// text. A shorter value hides its own part only.
+pub const MIN_REPEAT_LEN: usize = 16;
 /// The most distinct found values, as erk reported them.
 pub const MAX_VALUES: usize = 10_000;
-/// The most pieces of [`PIECE_LEN`] bytes the found values may have together. It bounds the memory.
+/// The most pieces of [`MIN_REPEAT_LEN`] bytes the found values may have together. It bounds the memory.
 pub const MAX_PIECES: usize = 4_194_304;
 /// A piece with fewer distinct bytes than this (`----------------`) says nothing about a secret.
 const MIN_DISTINCT: u32 = 6;
+
+/// How much of a value with no telling piece is looked for. It bounds the work at each position of a text.
+const MAX_WHOLE: usize = 256;
+/// How many bytes the filter reads.
+const HEAD: usize = 8;
 
 /// More than [`MAX_VALUES`] values or [`MAX_PIECES`] pieces.
 #[derive(Debug, PartialEq, Eq)]
@@ -25,10 +28,11 @@ pub(super) struct TooMany;
 /// The values to look for. One pass over a text finds any of them, however many there are.
 #[derive(Default)]
 pub(super) struct Values {
-    pieces: HashSet<[u8; PIECE_LEN]>,
-    /// Values with no piece that says enough, by their first bytes: looked for whole.
+    pieces: HashSet<[u8; MIN_REPEAT_LEN]>,
+    /// Values with no piece that says enough (words with spaces between), by their first bytes: looked for
+    /// up to [`MAX_WHOLE`]. Each list is sorted and no value in it starts with another.
     whole: HashMap<[u8; MIN_REPEAT_LEN], Vec<Vec<u8>>>,
-    /// One bit for the hash of the first [`MIN_REPEAT_LEN`] bytes of everything above, so nearly every
+    /// One bit for the hash of the first [`HEAD`] bytes of everything above, so nearly every
     /// position of a text is passed over without a lookup.
     filter: Vec<u64>,
 }
@@ -51,6 +55,11 @@ impl Values {
                 value = decoded;
             }
         }
+        for same in values.whole.values_mut() {
+            same.sort_unstable();
+            // Sorted, a value stands right before the ones that start with it, and it finds them too.
+            same.dedup_by(|longer, shorter| longer.starts_with(shorter));
+        }
         let starts = values.pieces.len().saturating_add(values.whole.len());
         values.filter = vec![0; starts.saturating_mul(16).next_power_of_two().clamp(1 << 16, 1 << 26) / 64];
         let heads: Vec<u64> = values.pieces.iter().filter_map(|p| head(p)).chain(values.whole.keys().filter_map(|k| head(k))).collect();
@@ -67,22 +76,16 @@ impl Values {
         let telling =
             |b: &&[u8]| b.iter().all(|b| !b.is_ascii_whitespace() && !b.is_ascii_control() && *b != b'"') && distinct(b) >= MIN_DISTINCT;
         let mut any = false;
-        for piece in value.windows(PIECE_LEN).filter(telling) {
+        for piece in value.windows(MIN_REPEAT_LEN).filter(telling) {
             any = true;
-            self.pieces.extend(<[u8; PIECE_LEN]>::try_from(piece));
+            self.pieces.extend(<[u8; MIN_REPEAT_LEN]>::try_from(piece));
             if self.pieces.len() > MAX_PIECES {
                 return Err(TooMany);
             }
         }
-        let mixed = value.iter().any(u8::is_ascii_digit) && value.iter().any(u8::is_ascii_alphabetic);
-        if !any
-            && (value.len() >= PIECE_LEN || mixed)
-            && let Some(start) = value.first_chunk::<MIN_REPEAT_LEN>()
-        {
-            let same = self.whole.entry(*start).or_default();
-            if !same.iter().any(|v| v == value) {
-                same.push(value.to_vec());
-            }
+        if !any && let Some(start) = value.first_chunk::<MIN_REPEAT_LEN>() {
+            let value = value.get(..MAX_WHOLE).unwrap_or(value);
+            self.whole.entry(*start).or_default().push(value.to_vec());
         }
         Ok(())
     }
@@ -110,16 +113,19 @@ impl Values {
     }
 
     fn start_here(&self, bytes: &[u8]) -> bool {
-        bytes.first_chunk::<PIECE_LEN>().is_some_and(|piece| self.pieces.contains(piece))
-            || bytes
-                .first_chunk::<MIN_REPEAT_LEN>()
-                .and_then(|start| self.whole.get(start))
-                .is_some_and(|same| same.iter().any(|v| bytes.starts_with(v)))
+        bytes.first_chunk::<MIN_REPEAT_LEN>().is_some_and(|start| {
+            self.pieces.contains(start)
+                || self.whole.get(start).is_some_and(|same| {
+                    // The one value `bytes` can start with is the last that sorts at or before it.
+                    let after = same.partition_point(|v| v.as_slice() <= bytes);
+                    after.checked_sub(1).and_then(|at| same.get(at)).is_some_and(|v| bytes.starts_with(v))
+                })
+        })
     }
 }
 
 fn head(bytes: &[u8]) -> Option<u64> {
-    bytes.first_chunk::<8>().map(|b| u64::from_le_bytes(*b))
+    bytes.first_chunk::<HEAD>().map(|b| u64::from_le_bytes(*b))
 }
 
 fn distinct(bytes: &[u8]) -> u32 {

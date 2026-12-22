@@ -1981,7 +1981,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "tear-pbt",
  "thiserror",
  "tokio",
  "tokio-rustls",

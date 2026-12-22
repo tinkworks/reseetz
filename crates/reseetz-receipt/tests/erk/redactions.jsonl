@@ -34,4 +34,3 @@
 {"version":1,"source":"reseetz-part-v2:16:aeb781e084c268ead79df09a3e70fd2d5b536867b7699bfaf9ccb03b0586a4f1:text","findings":[{"kind":"yaml-secret","placeholder":"[ERK:yaml-secret:4cf4c75c]","start":167,"end":190}],"count":1}
 {"version":1,"source":"reseetz-part-v2:17:5b70c89f7c726be0b488ffe5004601d954ba926e61c73d6ed99d687776fe2b46:raw","findings":[],"count":0}
 {"version":1,"source":"reseetz-part-v2:17:5b70c89f7c726be0b488ffe5004601d954ba926e61c73d6ed99d687776fe2b46:text","findings":[{"kind":"github-pat","placeholder":"[ERK:github-pat:e6cfa75e]","start":403,"end":443}],"count":1}
-{"version":1,"source":"reseetz-path-v2:c64fb925aa64878f95c3f56184f77f2cab478de405d2f73c3a57bc036dd37974","findings":[],"count":0}

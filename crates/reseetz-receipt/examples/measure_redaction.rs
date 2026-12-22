@@ -1,18 +1,20 @@
-//! Times `redact::apply` on a large capture with a full list (docs/benchmarks.md, B6): 64 MiB of tool
-//! results in 64 parts, and 10,000 different tokens found in the first of them, or as many as the
-//! first argument says.
+//! Times `redact::apply` on one shape of capture (docs/benchmarks.md, "Applying a redaction list"), and says
+//! how large the text views are that erk has to read. For the memory, run the built example under
+//! `/usr/bin/time -l`.
 //!
-//! `cargo run --release -p reseetz-receipt --example measure_redaction`
+//! `cargo run --release -p reseetz-receipt --example measure_redaction -- SHAPE [FOUND]`
+//!
+//! `FOUND` tokens are found in one more part in front. `small` is one short message, `large` is 64 MiB of
+//! nested tool results in 64 parts, and the others are 32 MiB in one part, each made to be slow.
 
-use reseetz_receipt::redact::{MAX_VALUES, Opening, View, apply, part_source, path_source, text_view};
+use reseetz_receipt::redact::{Opening, RedactError, View, apply, part_source, text_view};
 use reseetz_receipt::{Body, Capture, PART_KIND_TOOL_RESULT, Part, SPLIT_MESSAGES, commitment};
 use std::time::Instant;
 
-const PARTS: usize = 64;
-const PART_BYTES: usize = 1 << 20;
+const MIB: usize = 1 << 20;
 
+/// A made-up token, spread over the alphabet so that tokens do not share long pieces.
 fn token(n: usize) -> String {
-    // Spread over the alphabet, so that the tokens do not share long pieces.
     let mut x = n as u64 + 1;
     let mut letter = || {
         x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
@@ -21,56 +23,86 @@ fn token(n: usize) -> String {
     format!("ghp_{}", (0..36).map(|_| letter()).collect::<String>())
 }
 
-#[expect(clippy::disallowed_methods, reason = "a measurement of real time")]
-fn main() {
-    let values = std::env::args().nth(1).map_or(MAX_VALUES, |n| n.parse().expect("a number of values"));
-    let tokens: Vec<String> = (0..values).map(token).collect();
-    let mut contents = vec![format!(r#"{{"content":"{}"}}"#, tokens.join(r"\n"))];
-    let mut n = 0u32;
-    while contents.len() < PARTS {
+/// `text` as the two events of a stream.
+fn two_events(text: &str) -> String {
+    let (a, b) = text.split_at(text.len() / 2);
+    let event = |t: &str| format!("data: {{\"index\":0,\"text\":{}}}\n", serde_json::to_string(t).expect("a string"));
+    event(a) + &event(b)
+}
+
+fn contents(shape: &str) -> Vec<String> {
+    let log = |bytes: usize| {
         let mut text = String::from(r#"{"content":"{\"out\":\""#);
-        while text.len() < PART_BYTES {
+        let mut n = 0u32;
+        while text.len() < bytes {
             n += 1;
             text.push_str(&format!(r#"src/lib.rs:{n}: warning: unused variable `value_{n}`\\n   --> \\\"here\\\"\\n"#));
         }
-        text.push_str(r#"\"}","type":"tool_result"}"#);
-        contents.push(text);
+        text + r#"\"}","type":"tool_result"}"#
+    };
+    let filled = |unit: &str| unit.repeat(31 * MIB / unit.len());
+    match shape {
+        "small" => vec![log(2048)],
+        "large" => vec![log(MIB); 64],
+        "quotes" => vec![filled("\"")],
+        "backslashes" => vec![filled("\\")],
+        "short-pieces" => vec![filled("\"abcd01234567")],
+        "short-lines" => vec![filled("data: \"a\":\"b\"\n")],
+        "nested" => vec![(0..8).fold(filled("a b "), |text, _| serde_json::to_string(&text).expect("a string"))],
+        "nested-streams" => vec![(0..8).fold(filled("a b "), |text, _| two_events(&text))],
+        other => panic!("no shape {other}"),
+    }
+}
+
+#[expect(clippy::disallowed_methods, reason = "a measurement of real time")]
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let shape = args.next().unwrap_or_else(|| "large".into());
+    let found: usize = args.next().map_or(0, |n| n.parse().expect("a number of tokens"));
+    let mut contents = contents(&shape);
+    if found > 0 {
+        let tokens: Vec<String> = (0..found).map(token).collect();
+        contents.insert(0, format!(r#"{{"content":"{}"}}"#, tokens.join(r"\n")));
     }
     let salt = [1; 32];
-    let parts: Vec<Part> = contents
-        .iter()
-        .enumerate()
-        .map(|(i, c)| Part { kind: PART_KIND_TOOL_RESULT, commitment: commitment(PART_KIND_TOOL_RESULT, i as u64, &salt, c.as_bytes()) })
-        .collect();
-    let path = "/v1/messages";
-    let capture = Capture { method: "POST".into(), path: path.into(), status: 200, started_ns: 0, elapsed_ns: 0, flags: 0 };
-    let body = Body { capture, split: SPLIT_MESSAGES, parts, chain: None };
-    let line = |source: String, findings: &[String]| {
-        format!(r#"{{"version":1,"source":"{source}","findings":[{}],"count":{}}}"#, findings.join(","), findings.len())
+    let of = |i: usize, c: &str| Part {
+        kind: PART_KIND_TOOL_RESULT,
+        commitment: commitment(PART_KIND_TOOL_RESULT, i as u64, &salt, c.as_bytes()),
     };
-    let mut list = vec![line(path_source(path), &[])];
+    let parts: Vec<Part> = contents.iter().enumerate().map(|(i, c)| of(i, c)).collect();
+    let capture = Capture { method: "POST".into(), path: "/v1/messages".into(), status: 200, started_ns: 0, elapsed_ns: 0, flags: 0 };
+    let body = Body { capture, split: SPLIT_MESSAGES, parts, chain: None };
+    let (mut list, mut viewed) = (Vec::new(), 0);
     for (i, (part, content)) in body.parts.iter().zip(&contents).enumerate() {
-        for (view, text) in [(View::Raw, content.clone()), (View::Text, text_view(content))] {
-            let found: Vec<String> = text
+        for view in [View::Raw, View::Text] {
+            let text = if view == View::Raw { content.clone() } else { text_view(content).unwrap_or_default() };
+            viewed += if view == View::Raw { 0 } else { text.len() };
+            let spans: Vec<String> = text
                 .match_indices("ghp_")
-                .take(if i == 0 { values } else { 0 })
                 .map(|(at, _)| format!(r#"{{"kind":"github-pat","placeholder":"[ERK:github-pat]","start":{at},"end":{}}}"#, at + 40))
                 .collect();
-            list.push(line(part_source(i, &part.commitment, view), &found));
+            let source = part_source(i, &part.commitment, view);
+            list.push(format!(r#"{{"version":1,"source":"{source}","findings":[{}],"count":{}}}"#, spans.join(","), spans.len()));
         }
     }
     let list = list.join("\n");
     let openings: Vec<Opening> = contents.iter().map(|c| Opening { salt, content: c.as_bytes() }).collect();
     let bytes: usize = contents.iter().map(String::len).sum();
-    println!("{} parts, {} MiB, {values} found values, a list of {} KiB", contents.len(), bytes >> 20, list.len() >> 10);
-    let mut runs = Vec::new();
-    for _ in 0..5 {
-        let started = Instant::now();
-        let hidden = apply(&body, &openings, &list).expect("applies").hidden();
-        runs.push(started.elapsed().as_millis());
-        assert_eq!(hidden, [0]);
-    }
-    println!("apply: {runs:?} ms");
+    let mut runs: Vec<_> = (0..5)
+        .map(|_| {
+            let started = Instant::now();
+            // One part with a text view that is too long refuses the whole list, and costs the time until then.
+            let hidden = apply(&body, &openings, &list).map(|redacted| redacted.hidden().len());
+            assert!(matches!(hidden, Err(RedactError::ContentTooLarge(_))) || hidden == Ok(usize::from(found > 0)), "{hidden:?}");
+            started.elapsed()
+        })
+        .collect();
     runs.sort_unstable();
-    println!("median {} ms", runs[2]);
+    println!(
+        "{shape}, {found} found: {bytes} bytes, text views {viewed} ({:.2} x); median {:.3?} of 5 ({:.3?} to {:.3?})",
+        viewed as f64 / bytes as f64,
+        runs[2],
+        runs[0],
+        runs[4]
+    );
 }

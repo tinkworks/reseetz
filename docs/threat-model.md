@@ -374,10 +374,7 @@ host that chains to the verifier's roots.
   path, status, times and flags in the clear, and that a part exists, its kind and its position are
   visible. In a TLS proof the transcript's length is visible, and whether the length of a hidden range
   is too depends on the commitment scheme; #18 has to check it. Redaction is only as good as what erk
-  marks (#17): [erk.md](erk.md) says which texts erk is given, which repeats of a found value are hidden too,
-  and what stays possible. A receipt whose path holds a secret cannot be redacted, only withheld. That no
-  output of the proxy or of a redaction holds a secret erk found is tested with generated exchanges
-  (`no_output_holds_a_secret_of_a_generated_exchange`). A redacted receipt verifies only if the hidden parts were committed before hiding:
+  marks (#17), and a redacted receipt verifies only if the hidden parts were committed before hiding:
   forging by replacing, reordering or hiding a part fails verification
   (`replace_content_salt_and_kind_fail_verification`,
   `reorder_moved_and_swapped_disclosures_fail_verification`,

@@ -7,10 +7,16 @@ use std::collections::BTreeMap;
 /// a string). Each level doubles the backslashes, so real content stops well before it.
 pub const MAX_NESTING: usize = 8;
 
+/// The longest text view, in bytes: erk reads no longer text (`DEFAULT_MAX_INPUT_BYTES` in erk-scan). It
+/// bounds the memory too, for content made to be said again at every level.
+pub const MAX_VIEW_BYTES: usize = 67_108_864;
+
 /// How much of a line [`push`] repeats: more than a token or a password needs.
 const MAX_CLIPPED_LINE: usize = 1024;
 /// A shorter rest holds no secret worth a line.
 const MIN_CLIPPED_TAIL: usize = 8;
+/// This many hex digits in a row are a hash, not the rest of an escape.
+const HASH_DIGITS: usize = 32;
 
 /// The text view of a part: the content cut at every quote that no backslash precedes, each piece with
 /// its JSON escapes decoded and ended by a newline, in order. A decoded piece that still holds a
@@ -23,17 +29,20 @@ const MIN_CLIPPED_TAIL: usize = 8;
 /// A piece that could start inside an escape (`nghp_…`, clipped after the backslash of `\n`) is followed by
 /// its first line without the rest of that escape.
 ///
-/// The strings a stream of events splits over several events follow, joined: [`joined_strings`].
+/// The strings that a stream of events splits over several events follow, joined. A
+/// stream inside such a joined string is not joined again: each level would double the text.
 ///
 /// Escapes are `\n`, `\t`, `\"`, `\\`, `\/`, `\b`, `\f`, `\r` and `\uXXXX` with surrogate pairs; a bad
 /// `\u` or an unknown escape is kept as written.
-pub fn text_view(content: &str) -> String {
+///
+/// `None` if the view would be over [`MAX_VIEW_BYTES`].
+pub fn text_view(content: &str) -> Option<String> {
     let mut out = String::with_capacity(content.len());
-    pieces(content, 0, &mut out);
-    out
+    pieces(content, 0, true, &mut out)?;
+    (out.len() <= MAX_VIEW_BYTES).then_some(out)
 }
 
-fn pieces(text: &str, depth: usize, out: &mut String) {
+fn pieces(text: &str, depth: usize, join: bool, out: &mut String) -> Option<()> {
     let bytes = text.as_bytes();
     let mut start = 0usize;
     let mut at = 0usize;
@@ -41,7 +50,7 @@ fn pieces(text: &str, depth: usize, out: &mut String) {
         match bytes.get(at) {
             Some(b'\\') => at = at.saturating_add(2),
             Some(b'"') => {
-                piece(text.get(start..at).unwrap_or_default(), depth, out);
+                piece(text.get(start..at).unwrap_or_default(), depth, join, out)?;
                 at = at.saturating_add(1);
                 start = at;
             }
@@ -49,29 +58,37 @@ fn pieces(text: &str, depth: usize, out: &mut String) {
             None => break,
         }
     }
-    piece(text.get(start..).unwrap_or_default(), depth, out);
-    for joined in joined_strings(text) {
-        push(&joined, out);
-        deeper(&joined, depth, out);
+    piece(text.get(start..).unwrap_or_default(), depth, join, out)?;
+    if join {
+        for joined in joined_strings(text) {
+            push(&joined, out)?;
+            deeper(&joined, depth, false, out)?;
+        }
     }
+    Some(())
 }
 
-fn piece(body: &str, depth: usize, out: &mut String) {
+fn piece(body: &str, depth: usize, join: bool, out: &mut String) -> Option<()> {
     if body.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b':' | b'{' | b'}' | b'[' | b']')) {
-        return;
+        return Some(());
     }
     let decoded = decode_body(body);
-    push(&decoded, out);
+    push(&decoded, out)?;
     // Without a backslash the piece is as it was read: it holds no quote and nothing to decode.
     if decoded != body {
-        deeper(&decoded, depth, out);
+        deeper(&decoded, depth, join, out)?;
     }
+    Some(())
 }
 
 /// Adds a decoded string as a line. A string clipped inside an escape starts with the rest of it, the `n`
 /// of `\n` or the `0e9` of `\u00e9`, which hides the start of a token right behind it. So when a string
-/// could start that way, its first line follows again without that rest.
-fn push(text: &str, out: &mut String) {
+/// could start that way, its first line follows again without that rest. Not so for a hash: erk knows one by
+/// its length, and would take what is left of it for a secret.
+fn push(text: &str, out: &mut String) -> Option<()> {
+    if out.len().saturating_add(text.len()) > MAX_VIEW_BYTES {
+        return None;
+    }
     out.push_str(text);
     out.push('\n');
     let mut end = text.find('\n').unwrap_or(text.len()).min(MAX_CLIPPED_LINE);
@@ -79,7 +96,11 @@ fn push(text: &str, out: &mut String) {
         end = end.saturating_sub(1);
     }
     let line = text.get(..end).unwrap_or_default();
-    let hex = line.bytes().take(4).take_while(u8::is_ascii_hexdigit).count();
+    let digits = line.bytes().take(HASH_DIGITS).take_while(u8::is_ascii_hexdigit).count();
+    if digits == HASH_DIGITS {
+        return Some(());
+    }
+    let hex = digits.min(4);
     let letter = usize::from(line.starts_with(['b', 'f', 'n', 'r', 't']));
     let whole = line.strip_prefix('u').is_some_and(|l| hex4(l).is_some());
     for rest in (1..=hex.max(letter)).chain(whole.then_some(5)) {
@@ -88,35 +109,40 @@ fn push(text: &str, out: &mut String) {
             out.push('\n');
         }
     }
+    Some(())
 }
 
-fn deeper(text: &str, depth: usize, out: &mut String) {
+fn deeper(text: &str, depth: usize, join: bool, out: &mut String) -> Option<()> {
     if depth < MAX_NESTING && (text.contains('"') || (text.contains('\\') && decode_body(text) != text)) {
-        pieces(text, depth.saturating_add(1), out);
+        pieces(text, depth.saturating_add(1), join, out)?;
     }
+    Some(())
 }
 
 /// The strings of a stream of server-sent events (lines that start with `data:`), joined over its
 /// events: a model's answer arrives a few characters at a time, so a token is in no single event.
 /// Values are joined when they have the same key and their events the same `index`. `type` names the
-/// event and is left out. The last event may be cut off anywhere.
+/// event and is left out, and so is a string that is whole in one event: it is a piece already. The last
+/// event may be cut off anywhere.
 fn joined_strings(text: &str) -> Vec<String> {
     if !text.starts_with("data:") && !text.contains("\ndata:") {
         return Vec::new();
     }
-    let mut joined: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut joined: BTreeMap<(String, String), (usize, String)> = BTreeMap::new();
     for line in text.split('\n') {
         let Some(data) = line.strip_prefix("data:") else {
             continue;
         };
         let (index, values) = event_strings(data);
         for (key, value) in values {
-            if key != "type" {
-                joined.entry((index.clone(), key)).or_default().push_str(&value);
+            if key != "type" && !value.is_empty() {
+                let (fragments, whole) = joined.entry((index.clone(), key)).or_default();
+                *fragments = fragments.saturating_add(1);
+                whole.push_str(&value);
             }
         }
     }
-    joined.into_values().filter(|s| !s.is_empty()).collect()
+    joined.into_values().filter(|(fragments, _)| *fragments > 1).map(|(_, whole)| whole).collect()
 }
 
 /// The string values of one event with the key each stands under, and the event's `index` as written.
