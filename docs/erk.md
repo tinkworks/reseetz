@@ -10,25 +10,39 @@ used as in RFC 2119.
 
 Redaction fails closed, and it hides on either of two texts and on repeats. In full:
 
-1. **What is scanned.** Every part is scanned as two texts, and erk MUST be given both:
+1. **What is scanned.** Every part is scanned as two texts, and the request path as one. erk MUST be
+   given all of them:
    - the **raw view**: the part's content exactly as committed (`docs/receipt.md`, "part.commitment"; for
      version 3 the compact JSON of the part's value, for 1 and 2 the whole captured body);
-   - the **text view**: `text_view(content)`, every string literal in the content (object keys too),
-     JSON-decoded and each ended by a newline, in order. A literal is found by its quotes, so it works on
-     JSON and on SSE alike. A decoded string that holds quotes is read again for strings of its own, to
-     4 levels (JSON inside a string).
+   - the **text view**: `text_view(content)`, the content cut at every quote that no backslash precedes,
+     each piece with its JSON escapes decoded and ended by a newline, in order. A decoded piece that
+     still holds a quote or an escape is followed by its own pieces, to 8 levels (JSON inside a string
+     inside a string). A piece that could start inside an escape, because it was clipped after the
+     backslash of a `\n`, is followed by its first line without the rest of the escape. The strings that a stream of events (`data:` lines) splits over its events follow,
+     joined;
+   - the **path view**: `path_view(path)`, the request path as signed, a newline, the path with its `%XX`
+     decoded, a newline.
 
-   Why both: erk reading the raw JSON sees `\n`, `\t`, `\"` and `g` as those characters, not as what
-   they stand for, so it misses a token right after `\n`, a quoted `DB_PASSWORD=\"…\"`, a yaml password
-   after `\n`, and a token with a `g` in it. The text view has the real characters. The raw view is
-   kept because it holds what the text view drops (numbers, text outside strings, an unterminated
-   string). Neither covers the other, so a finding in either hides the part.
+   Why both views of a part: erk reading the raw JSON sees `\n`, `\t`, `\"` and `\u0067` as those
+   characters, not as what they stand for, so it misses a quoted
+   `DB_PASSWORD=\"…\"`, a yaml password after `\n`, and a token with a `\u0067` in it. The text view has the
+   real characters. The raw view is kept because it has the text around a value unbroken. Neither
+   covers the other, so a finding in either hides the part.
+
+   Why the cut does not ask which quotes open a string: tool output is often clipped, and JSON inside a
+   string that is clipped, or that follows a stray quote (`5" wide`), has its quotes the wrong way round.
+   Every piece is in the view, whichever side of a quote it is on.
 2. **What hides a part.** A part is hidden whole if
    - erk reports a finding in either view of it, or
-   - its raw content or its text view holds a **found value** found in any part: the bytes of a span, and
-     the same bytes JSON-decoded (`decode_body`, so a value found as `ghp_…` is also looked for as
-     `ghp_…`). A password erk found in one message is thereby hidden in every part that repeats it,
-     raw, escaped or split over escapes, and in keys.
+   - its raw content or its text view repeats a **found value**: the bytes of a span in any part, and the
+     same bytes with their escapes decoded (`decode_body`, so a value found as `\u0067hp_…` is also looked
+     for as `ghp_…`). A password erk found in one message is thereby hidden in every part that repeats
+     it, raw, escaped, split over events, and in keys.
+
+   A value of 16 bytes or more is repeated by **any 16 bytes of it**, so a clipped repeat counts. Pieces
+   that hold a quote or white space, or fewer than 6 distinct bytes, are not looked for: they are the
+   JSON around a value or a row of dashes. A value with no other piece is looked for whole. A value of 8 to
+   15 bytes is looked for whole, if it holds a letter and a digit.
 3. **What it fails on.** Anything else is an error and returns no receipt, no disclosure and no partial
    result:
    - a span outside its text, off a character boundary, empty or reversed;
@@ -43,19 +57,30 @@ Redaction fails closed, and it hides on either of two texts and on repeats. In f
    - a `count` that is not the number of findings, more than 100,000 findings in a report (refused
      while reading, before they are kept), malformed JSON, a blank line;
    - two reports for one view of one part, or a part without both reports (nothing says erk scanned it);
-   - a part that is not UTF-8 text (erk could not have scanned those bytes as they are);
-   - more than 10,000 distinct found values;
+   - no report for the path, or two;
+   - **a secret in the path**: a finding in the path view, or a repeat of a found value in it. The path is in
+     the signed receipt, so nothing can hide it and the receipt must not be shown;
+   - a part that is not text: not UTF-8, or with a control character other than tab, line feed and
+     carriage return. JSON and event streams have none, so the bytes are compressed or UTF-16 and erk
+     could not have read them;
+   - more than 10,000 distinct found values, as erk reported them, or more than 4,194,304 distinct
+     16-byte pieces of them;
    - a capture whose salt and content do not recompute the receipt's commitments.
 4. **What stays possible.** Said plainly, so nobody reads more into a redacted receipt:
    - A secret erk does not find is disclosed (erk is best effort: "a secret no detector knows passes
      through").
-   - A found value shorter than **16 bytes** hides only its own part: it is not looked for in the other
-     parts. 16 is erk's shortest enrolled secret (`MIN_SECRET_LEN` in erk-scan): below it a value is too
-     common (`pass`, `1234`) to tell a secret from other text, and a hide-everything rule would hide
+   - A found value shorter than **8 bytes**, or one of 8 to 15 bytes without both a letter and a digit,
+     hides only its own part: it is not looked for in the other parts. Such a value is too common (`pass`,
+     `required`, `12345678`) to tell a secret from other text, and a hide-everything rule would hide
      nearly every part. A short password repeated elsewhere is disclosed there.
    - A repeat is looked for as the same bytes, raw or decoded. A value changed in the other part (case,
-     split by spaces, base64, a different encoding) is not a repeat.
-   - JSON nested in strings deeper than 4 levels is not decoded further (the raw view still has it).
+     split by spaces, base64, a different encoding) is not a repeat, and neither is one clipped to fewer
+     than 16 bytes.
+   - A secret that is nowhere whole: clipped everywhere so that erk no longer knows it, or split over two
+     parts, two strings of one part, or two streams of one answer.
+   - JSON nested in strings deeper than 8 levels is not decoded further (the raw view still has it).
+   - The receipt on disk holds the path as it was sent, without its query. The Messages API puts no
+     secret there. `reseetz` never logs a part of a path that is not one of the API's own route words.
 
 The list is checked in full before anything is returned. A verifier never has to guess what a missing
 or odd report meant: there is none that is not an error.
@@ -78,15 +103,21 @@ string boundaries.
 
 reseetz is erk's caller, so it chooses what erk scans and what `source` says.
 
-- **`source`** is `reseetz-part:<index>:<commitment>:<view>`: the part's position from 0 in decimal,
+- **`source`** is `reseetz-part-v2:<index>:<commitment>:<view>`: the part's position from 0 in decimal,
   no leading zeros, its 32-byte commitment as 64 lowercase hex digits, and `raw` or `text`. The commitment
   is in the receipt already, so the label reveals nothing, and a report made for other content has
   another commitment: that is how "for another version of the content" is caught. With erk's CLI,
   `source` is the file name given, so write the view to a file of that name and run
-  `erk redact --json <name>`.
-- **The redaction list** is two reports per part, every part, as JSON Lines: one report on each line,
+  `erk redact --json <name>`. For the path view it is `reseetz-path-v2:<hash>`, the SHA-256 of the path as
+  64 lowercase hex digits.
+- **erk scans `source` too**, and writes a placeholder over what it takes for a secret there. It leaves
+  these labels as they are (the sample's 37, and 300 more with random hashes, on 2026-12-21 with the
+  erk of the sample). A label it did change would be an error here, not a disclosure.
+- **The redaction list** is two reports per part, every part, and one for the path, in any order, as JSON
+  Lines: one report on each line,
   which is what concatenating erk's `--json` outputs gives. At most 16 MiB **for the whole list** (erk's
-  16 MiB is for one report; here it is the list), and at most two lines per part.
+  16 MiB is for one report; here it is the list). A capture with no parts, or with empty ones, needs its
+  reports like any other.
 
 A view with nothing found still needs its report (`"findings":[],"count":0`): that report is the only
 statement that erk scanned it.
@@ -151,19 +182,28 @@ redactor to have run them.
 
 ## Version of this contract
 
-This page is version 1 of the contract. A change to any rule above (a second report version, span units, a
+This page is version 2 of the contract. Version 1 (`reseetz-part:` labels) had a text view that left out
+clipped strings and did not scan the path, so a list made for it is refused. A change to any rule above (a second report version, span units, a
 new position shape, a new view, span-level hiding) is a new version and a new `source` form, never a
 reading of the old one that is more generous; a reader that does not know it refuses it.
 
 ## The sample
 
 `crates/reseetz-receipt/tests/erk/redactions.jsonl` is the output of erk's CLI (`erk redact --json`, built
-from erk main at `785c7119fcb1c3be6d3af241462400889a1dad10`) on both views of the 13 parts of the capture
-in `redact.rs`'s tests. The parts are `CONTENTS`, the raw view is that string and the text view is
-`text_view(CONTENTS[i])`, one file per view named by its `source` (`part_source`). It covers the table of
-escapes in rule 1 (a token after `\n`, after `\t`, after `\"`; a quoted env password; a yaml password; a
-token that starts with a `\u` escape and one with it in the middle) and a password repeated raw and
-escaped in two parts erk finds nothing in. It is committed, not generated, because erk is not a
-dependency: both are FSL-1.1-ALv2, which `deny.toml` does not allow, and a license exception is the
-owner's call (see the PR). The secrets in it are made up. When erk's report changes, make the sample
-again with that erk and record its commit here.
+from erk main at `d76800a7c9cf179cdfbf942044a4225d982e471e`) on both views of the 18 parts of the capture
+in `redact.rs`'s tests, and on its path. It covers the escapes of rule 1 (a token after `\n`, after `\t`, after
+`\"`; a quoted env password; a yaml password; a token that starts with a `\u` escape and one with it in the
+middle), a password repeated raw and escaped in two parts erk finds nothing in, a yaml password in JSON
+inside a string that is clipped at its end, its start or both or follows a stray quote, and a token
+split over two events. It is committed, not generated, because erk is not a dependency: both are
+FSL-1.1-ALv2, which `deny.toml` does not allow, and a license exception is the owner's call. The secrets
+in it are made up. When erk's report changes, make the sample again with that erk and record its commit
+here:
+
+```bash
+RESEETZ_ERK=/path/to/erk cargo nextest run -p reseetz-receipt --run-ignored only -E 'test(regenerate_the_sample)'
+```
+
+`crates/reseetz-server/tests/redaction.rs` sends generated exchanges through the proxy with a made-up secret
+in each place an exchange has, and searches the log, the `Debug` output, the receipt and the redacted
+receipt for a piece of it. It uses a stand-in for erk; with `RESEETZ_ERK` set it uses that erk.

@@ -2,7 +2,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use reseetz_receipt::redact::{Opening, View, apply, part_source};
+use reseetz_receipt::redact::{Opening, View, apply, part_source, path_source};
 use reseetz_receipt::{Body, Capture, PART_KIND_MESSAGE, PART_KIND_RESPONSE_BLOCK, Part, SALT_LEN, SPLIT_MESSAGES, commitment};
 
 const CONTENTS: [&[u8]; 2] = [b"{\"content\":\"\xc3\xa9t\xc3\xa9 secret\",\"role\":\"user\"}", b"{\"text\":\"ok\",\"type\":\"text\"}"];
@@ -22,6 +22,7 @@ fuzz_target!(|input: &[u8]| {
     // The fuzzer rarely guesses a commitment, so also aim a list at the right sources.
     let list = String::from_utf8_lossy(input).into_owned();
     let aimed = list
+        .replace("%p", &path_source(&body.capture.path))
         .replace("%0r", &part_source(0, &body.parts[0].commitment, View::Raw))
         .replace("%0t", &part_source(0, &body.parts[0].commitment, View::Text))
         .replace("%1r", &part_source(1, &body.parts[1].commitment, View::Raw))

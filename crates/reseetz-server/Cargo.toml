@@ -54,6 +54,7 @@ rustix.workspace = true
 http-body-util.workspace = true
 reseetz-testkit.workspace = true
 ring.workspace = true
+tear-pbt.workspace = true
 tracing-subscriber.workspace = true
 
 # docs.rs: document every feature, with feature badges on gated items.

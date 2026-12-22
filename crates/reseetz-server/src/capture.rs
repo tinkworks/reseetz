@@ -43,8 +43,24 @@ pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// the upstream request failed. Not an HTTP status, so a receipt writer cannot mistake it for one.
 pub const NO_RESPONSE: u16 = 0;
 
-/// One request and the response it got.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The words of the Messages API's routes, the only parts of a path that are logged.
+const ROUTE_WORDS: &[&str] = &["batches", "cancel", "complete", "content", "count_tokens", "files", "messages", "models", "results", "v1"];
+
+/// `path` for a log line or `Debug` output: each segment that is not a known route word is `*`. An agent
+/// can put anything in a path, a key included, and nothing scans a log line.
+fn shown_path(path: &str) -> String {
+    let shown = |s: &str| if s.is_empty() || ROUTE_WORDS.contains(&s) { s.to_owned() } else { "*".to_owned() };
+    path.split('/').map(shown).collect::<Vec<_>>().join("/")
+}
+
+/// `method` for a log line or `Debug` output: HTTP takes any token as a method.
+fn shown_method(method: &str) -> &str {
+    let known = ["CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE"];
+    if known.contains(&method) { method } else { "*" }
+}
+
+/// One request and the response it got. Its `Debug` output has the lengths of the bodies, not the bodies.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Capture {
     /// `GET`, `POST`, ...
     pub method: String,
@@ -61,6 +77,21 @@ pub struct Capture {
     /// `false` when both bodies are here in full; `true` when one hit [`MAX_BODY_BYTES`] or ended
     /// early (a hang-up, a body error), or when no response came ([`NO_RESPONSE`]).
     pub truncated: bool,
+}
+
+impl std::fmt::Debug for Capture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Capture")
+            .field("method", &shown_method(&self.method))
+            .field("path", &shown_path(&self.path))
+            .field("request_len", &self.request_body.len())
+            .field("response_len", &self.response_body.len())
+            .field("status", &self.status)
+            .field("started", &self.started)
+            .field("elapsed", &self.elapsed)
+            .field("truncated", &self.truncated)
+            .finish()
+    }
 }
 
 impl Capture {
@@ -308,8 +339,7 @@ impl Capturer {
 
     /// Starts an exchange: reads the clock now and keeps only the method and path.
     pub(crate) fn begin(&self, method: &http::Method, uri: &http::Uri) -> Exchange {
-        // Method and path only, as for a capture.
-        tracing::trace!(method = %method, path = %uri.path(), "exchange begun");
+        tracing::trace!(method = shown_method(method.as_str()), path = shown_path(uri.path()), "exchange begun");
         Exchange {
             shared: Arc::new(ExchangeShared {
                 capturer: self.clone(),
@@ -419,8 +449,8 @@ impl Drop for Exchange {
             Outcome::Answered => {}
             Outcome::Failed => self.shared.unanswered(false),
             Outcome::Abandoned => {
-                // Method and path only, as for a capture.
-                tracing::debug!(method = %self.shared.method, path = %self.shared.path, "exchange abandoned: the agent went away");
+                let (method, path) = (shown_method(&self.shared.method), shown_path(&self.shared.path));
+                tracing::debug!(method, path, "exchange abandoned: the agent went away");
                 self.shared.unanswered(true);
             }
         }
@@ -515,7 +545,7 @@ impl ExchangeShared {
         }
         if self.capturer.store.push(capture) {
             // Method and path only: no header, body or query.
-            tracing::debug!(method = %self.method, path = %self.path, status, truncated, "exchange captured");
+            tracing::debug!(method = shown_method(&self.method), path = shown_path(&self.path), status, truncated, "exchange captured");
         } else {
             // The store counted and logged it; this only marks the exchange.
             tracing::debug!(status, "exchange not captured: store refusing");

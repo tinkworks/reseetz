@@ -1948,6 +1948,7 @@ dependencies = [
 name = "reseetz-receipt"
 version = "0.1.0"
 dependencies = [
+ "reseetz-testkit",
  "ring",
  "serde",
  "serde_json",
@@ -1980,6 +1981,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "tear-pbt",
  "thiserror",
  "tokio",
  "tokio-rustls",

@@ -20,6 +20,14 @@ use std::ops::Range;
 use serde::Deserialize;
 use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
+mod values;
+mod view;
+
+pub use values::{MAX_PIECES, MAX_VALUES, MIN_REPEAT_LEN, PIECE_LEN};
+pub use view::{MAX_NESTING, decode_body, text_view};
+
+use values::Values;
+
 use crate::{Body, COMMITMENT_LEN, MAX_CONTENT_BYTES, MAX_PARTS, SALT_LEN, check_disclosed, commitment};
 
 /// The only erk report version this module reads.
@@ -31,16 +39,9 @@ pub const MAX_LIST_BYTES: usize = 16_777_216;
 /// reading, so a report cannot make the reader hold more.
 pub const MAX_FINDINGS: usize = 100_000;
 /// The prefix of the `source` that names a part in a report.
-pub const SOURCE_PREFIX: &str = "reseetz-part:";
-/// The shortest found value that is looked for in the other parts, in bytes. It is erk's own shortest
-/// enrolled secret (`MIN_SECRET_LEN` in erk-scan): below it a value is too common to tell a secret
-/// from other text. A shorter value hides its own part only.
-pub const MIN_REPEAT_LEN: usize = 16;
-/// The most distinct found values looked for in the other parts.
-pub const MAX_VALUES: usize = 10_000;
-/// How deep a string that holds quoted strings is read again by [`text_view`].
-pub const MAX_NESTING: usize = 4;
-
+pub const SOURCE_PREFIX: &str = "reseetz-part-v2:";
+/// The prefix of the `source` of the report on the request path.
+pub const PATH_SOURCE_PREFIX: &str = "reseetz-path-v2:";
 /// Which of the two texts of a part a report is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
@@ -63,133 +64,40 @@ impl View {
 /// lowercase hex, and the view. Binding the commitment makes a report for another version of the
 /// content a mismatch.
 pub fn part_source(index: usize, commitment: &[u8; COMMITMENT_LEN], view: View) -> String {
-    let mut out = format!("{SOURCE_PREFIX}{index}:");
-    for byte in commitment {
-        out.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
-        out.push(char::from_digit(u32::from(byte & 15), 16).unwrap_or('0'));
-    }
-    out.push(':');
-    out.push_str(view.name());
-    out
+    format!("{SOURCE_PREFIX}{index}:{}:{}", hex(commitment), view.name())
 }
 
-/// The second text erk scans for a part: every string literal in the content (object keys too),
-/// decoded, each followed by a newline, in order of appearance. A literal is found by its quotes, not
-/// by parsing, so it works on JSON and on a stream of events alike. JSON escapes are decoded (`\n`,
-/// `\t`, `\"`, `\\`, `\/`, `\b`, `\f`, `\r`, `\uXXXX` with surrogate pairs; a bad `\u` or an unknown
-/// escape is kept as written). A decoded string that holds quotes is read again for strings of its
-/// own, down to [`MAX_NESTING`] levels (JSON inside a string). An unterminated literal is skipped.
-pub fn text_view(content: &str) -> String {
-    let mut out = String::new();
-    literals(content, 0, &mut out);
-    out
+/// The `source` the report on the request path must carry: the SHA-256 of the path, so a report on
+/// another path is a mismatch.
+pub fn path_source(path: &str) -> String {
+    format!("{PATH_SOURCE_PREFIX}{}", hex(ring::digest::digest(&ring::digest::SHA256, path.as_bytes()).as_ref()))
 }
 
-fn literals(text: &str, depth: usize, out: &mut String) {
-    let bytes = text.as_bytes();
-    let mut at = 0usize;
-    while let Some(&byte) = bytes.get(at) {
-        if byte != b'"' {
-            at = at.saturating_add(1);
-            continue;
-        }
-        let start = at.saturating_add(1);
-        let mut end = start;
-        let mut closed = false;
-        while let Some(&c) = bytes.get(end) {
-            match c {
-                b'\\' => end = end.saturating_add(2),
-                b'"' => {
-                    closed = true;
-                    break;
-                }
-                _ => end = end.saturating_add(1),
-            }
-        }
-        let Some(body) = closed.then(|| text.get(start..end)).flatten() else {
-            return;
-        };
-        let decoded = decode_body(body);
-        out.push_str(&decoded);
-        out.push('\n');
-        if depth < MAX_NESTING && decoded.contains('"') {
-            literals(&decoded, depth.saturating_add(1), out);
-        }
-        at = end.saturating_add(1);
-    }
+fn hex(bytes: &[u8]) -> String {
+    let digit = |d: u8| char::from_digit(u32::from(d), 16).unwrap_or('0');
+    bytes.iter().flat_map(|b| [digit(b >> 4), digit(b & 15)]).collect()
 }
 
-/// The body of a JSON string literal (between its quotes) with its escapes decoded.
-pub fn decode_body(body: &str) -> String {
-    let chars: Vec<char> = body.chars().collect();
-    let mut out = String::with_capacity(body.len());
-    let mut at = 0usize;
-    while let Some(&c) = chars.get(at) {
-        at = at.saturating_add(1);
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        let Some(&esc) = chars.get(at) else {
-            out.push('\\');
-            break;
-        };
-        at = at.saturating_add(1);
-        match esc {
-            '"' | '\\' | '/' => out.push(esc),
-            'b' => out.push('\u{8}'),
-            'f' => out.push('\u{c}'),
-            'n' => out.push('\n'),
-            'r' => out.push('\r'),
-            't' => out.push('\t'),
-            'u' => match hex4(&chars, at) {
-                Some(unit) => {
-                    at = at.saturating_add(4);
-                    out.push(unit_to_char(unit, &chars, &mut at));
-                }
-                None => out.push_str("\\u"),
-            },
-            other => {
-                out.push('\\');
-                out.push(other);
-            }
-        }
+/// The text erk scans for the request path: the path as signed, and with its `%XX` decoded, each ended
+/// by a newline. The path is in the receipt itself, so no redaction can hide it.
+pub fn path_view(path: &str) -> String {
+    let mut decoded = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        let pair = after.first_chunk::<2>().filter(|pair| byte == b'%' && pair.iter().all(u8::is_ascii_hexdigit));
+        let value = pair.and_then(|pair| std::str::from_utf8(pair).ok()).and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        decoded.push(value.unwrap_or(byte));
+        rest = if value.is_some() { after.get(2..).unwrap_or_default() } else { after };
     }
-    out
-}
-
-fn hex4(chars: &[char], at: usize) -> Option<u32> {
-    let end = at.checked_add(4)?;
-    let mut value = 0u32;
-    for c in chars.get(at..end)? {
-        value = value.checked_mul(16)?.checked_add(c.to_digit(16)?)?;
-    }
-    Some(value)
-}
-
-/// A UTF-16 unit as a character; a high surrogate takes a following `\uDC00`-`\uDFFF`, and a lone
-/// surrogate is U+FFFD.
-fn unit_to_char(unit: u32, chars: &[char], at: &mut usize) -> char {
-    if (0xD800..0xDC00).contains(&unit)
-        && chars.get(*at) == Some(&'\\')
-        && chars.get(at.saturating_add(1)) == Some(&'u')
-        && let Some(low) = hex4(chars, at.saturating_add(2))
-        && (0xDC00..0xE000).contains(&low)
-    {
-        *at = at.saturating_add(6);
-        let high = unit.saturating_sub(0xD800);
-        let low = low.saturating_sub(0xDC00);
-        let code = high.saturating_mul(0x400).saturating_add(low).saturating_add(0x1_0000);
-        return char::from_u32(code).unwrap_or('\u{FFFD}');
-    }
-    char::from_u32(unit).unwrap_or('\u{FFFD}')
+    format!("{path}\n{}\n", String::from_utf8_lossy(&decoded))
 }
 
 /// Why a redaction list was refused. Every variant is a refusal of the whole list. A report is
 /// named by its line in the list, from 0.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RedactError {
-    /// The list is over [`MAX_LIST_BYTES`], or has more reports than two for each part.
+    /// The list is over [`MAX_LIST_BYTES`], or has more reports than two for each part and one for the
+    /// path.
     #[error("redaction list is too large")]
     ListTooLarge,
     /// A line is not a JSON object of the shape erk writes: bad JSON, an array where an object
@@ -226,6 +134,13 @@ pub enum RedactError {
     /// A part lacks the report of one of its views: nothing says erk scanned it.
     #[error("part {0} has no report for both views")]
     MissingReport(usize),
+    /// No report names the request path, or two do.
+    #[error("the request path does not have exactly one report")]
+    PathReport,
+    /// The request path holds a secret. It is in the signed receipt, so it cannot be hidden and the
+    /// receipt cannot be shown.
+    #[error("the request path holds a secret, and a receipt always shows its path")]
+    SecretInPath,
     /// A span is empty or reversed.
     #[error("report {0} has an empty or reversed span")]
     EmptySpan(usize),
@@ -238,10 +153,11 @@ pub enum RedactError {
     /// A span starts before the previous one ends, or is not in ascending order, or is repeated.
     #[error("report {0} has spans that overlap, repeat or are out of order")]
     Overlap(usize),
-    /// A part is not UTF-8 text, so erk could not have scanned it as it is.
-    #[error("part {0} is not UTF-8 text")]
+    /// A part is not text: not UTF-8, or it holds a control character that neither JSON nor an event
+    /// stream has (compressed bytes, UTF-16). erk could not have read it.
+    #[error("part {0} is not text")]
     NotText(usize),
-    /// More than [`MAX_VALUES`] distinct found values to look for.
+    /// More than [`MAX_VALUES`] distinct found values to look for, or [`MAX_PIECES`] pieces of them.
     #[error("too many distinct found values")]
     TooManyValues,
     /// The openings are not one per part.
@@ -258,13 +174,21 @@ pub enum RedactError {
     Shape,
 }
 
-/// What the capture holds for one part, kept next to the receipt (`docs/receipt.md`).
-#[derive(Clone, Copy, Debug)]
+/// What the capture holds for one part, kept next to the receipt (`docs/receipt.md`). Its `Debug`
+/// output shows neither: the content is not redacted yet, and with the salt a guess at a hidden part
+/// can be checked.
+#[derive(Clone, Copy)]
 pub struct Opening<'a> {
     /// The part's salt.
     pub salt: [u8; SALT_LEN],
     /// The part's content, exactly as committed.
     pub content: &'a [u8],
+}
+
+impl fmt::Debug for Opening<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Opening").field("content_len", &self.content.len()).finish_non_exhaustive()
+    }
 }
 
 /// One part of a redacted receipt.
@@ -486,30 +410,40 @@ pub fn check_spans(report: usize, text: &str, spans: &[Range<usize>]) -> Result<
     Ok(())
 }
 
-/// The part, view and spans of one report line.
+/// What a report is about.
+#[derive(Clone, Copy)]
+enum Subject {
+    Path,
+    Part(usize, View),
+}
+
+/// The subject and spans of one report line.
 struct Parsed {
-    index: usize,
-    view: View,
+    subject: Subject,
     source: String,
     spans: Vec<Range<usize>>,
 }
 
-fn parse_source(report: usize, source: &str) -> Result<(usize, View), RedactError> {
+fn parse_source(report: usize, source: &str) -> Result<Subject, RedactError> {
     let bad = || RedactError::BadSource(report);
+    let is_hash =
+        |hex: &str| hex.len() == COMMITMENT_LEN.saturating_mul(2) && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if let Some(hash) = source.strip_prefix(PATH_SOURCE_PREFIX) {
+        return is_hash(hash).then_some(Subject::Path).ok_or_else(bad);
+    }
     let rest = source.strip_prefix(SOURCE_PREFIX).ok_or_else(bad)?;
     let mut fields = rest.split(':');
-    let (index, hex, view) = (fields.next().ok_or_else(bad)?, fields.next().ok_or_else(bad)?, fields.next().ok_or_else(bad)?);
+    let (index, hash, view) = (fields.next().ok_or_else(bad)?, fields.next().ok_or_else(bad)?, fields.next().ok_or_else(bad)?);
     let plain = !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) && (index == "0" || !index.starts_with('0'));
-    let hex_ok = hex.len() == COMMITMENT_LEN.saturating_mul(2) && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let view = match view {
         "raw" => View::Raw,
         "text" => View::Text,
         _ => return Err(bad()),
     };
-    if !plain || !hex_ok || fields.next().is_some() {
+    if !plain || !is_hash(hash) || fields.next().is_some() {
         return Err(bad());
     }
-    Ok((index.parse::<usize>().map_err(|_| bad())?, view))
+    Ok(Subject::Part(index.parse::<usize>().map_err(|_| bad())?, view))
 }
 
 fn parse_report(report: usize, line: &str) -> Result<Parsed, RedactError> {
@@ -529,7 +463,7 @@ fn parse_report(report: usize, line: &str) -> Result<Parsed, RedactError> {
     if raw.version != REPORT_VERSION {
         return Err(RedactError::UnknownVersion(report));
     }
-    let (index, view) = parse_source(report, &raw.source)?;
+    let subject = parse_source(report, &raw.source)?;
     if u64::try_from(raw.findings.len()).ok() != Some(raw.count) {
         return Err(RedactError::BadCount(report));
     }
@@ -539,7 +473,7 @@ fn parse_report(report: usize, line: &str) -> Result<Parsed, RedactError> {
         let end = usize::try_from(finding.end).map_err(|_| RedactError::OutsidePart(report))?;
         spans.push(start..end);
     }
-    Ok(Parsed { index, view, source: raw.source, spans })
+    Ok(Parsed { subject, source: raw.source, spans })
 }
 
 /// One part as `apply` reads it: its two texts, and what each report said.
@@ -549,13 +483,22 @@ struct Scanned<'a> {
     spans: [Option<Vec<Range<usize>>>; 2],
 }
 
+/// The part's content as text, if erk could have read it. JSON escapes every control character and an
+/// event stream has only line ends, so any other one means the bytes are something else: compressed, or
+/// UTF-16, which passes for UTF-8 with a NUL beside each letter.
+fn as_text(content: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(content).ok()?;
+    let odd = |b: u8| b.is_ascii_control() && !matches!(b, b'\t' | b'\n' | b'\r');
+    (!text.bytes().any(odd)).then_some(text)
+}
+
 /// Applies a redaction list to a capture.
 ///
 /// `list` is erk's reports, one per line (JSON Lines, so `cat` of erk's `--json` outputs): exactly
-/// one report for the [`View::Raw`] and one for the [`View::Text`] of every part of `body`.
-/// `openings` is the capture's salt and content for every part, in order. A part with a finding is
-/// hidden, and so is a part whose raw or decoded content holds a found value of at least
-/// [`MIN_REPEAT_LEN`] bytes (or that value decoded); the rest are disclosed.
+/// one report for the [`View::Raw`] and one for the [`View::Text`] of every part of `body`, and one for
+/// the request path ([`path_view`]). `openings` is the capture's salt and content for every part, in
+/// order. A part with a finding is hidden, and so is a part that repeats a found value or a piece of
+/// one ([`MIN_REPEAT_LEN`], [`PIECE_LEN`]); the rest are disclosed. A secret in the path is an error.
 ///
 /// This reads and checks everything before it returns anything: any error is the whole result, so
 /// there is no partly redacted receipt.
@@ -577,56 +520,58 @@ pub fn apply<'a>(body: &Body, openings: &[Opening<'a>], list: &str) -> Result<Re
         if commitment(part.kind, index64, &opening.salt, opening.content) != part.commitment {
             return Err(RedactError::OpeningMismatch(index));
         }
-        let raw = std::str::from_utf8(opening.content).map_err(|_| RedactError::NotText(index))?;
+        let raw = as_text(opening.content).ok_or(RedactError::NotText(index))?;
         scanned.push(Scanned { raw, text: text_view(raw), spans: [None, None] });
     }
-    let body_lines = list.strip_suffix('\n').unwrap_or(list);
-    let most = body.parts.len().saturating_mul(2);
-    if body_lines.split('\n').take(most.saturating_add(1)).count() > most {
+    let path = path_view(&body.capture.path);
+    let mut path_spans = None;
+    let lines = list.strip_suffix('\n').unwrap_or(list);
+    let most = body.parts.len().saturating_mul(2).saturating_add(1);
+    if lines.split('\n').take(most.saturating_add(1)).count() > most {
         return Err(RedactError::ListTooLarge);
     }
-    for (report, line) in body_lines.split('\n').enumerate() {
+    for (report, line) in lines.split('\n').enumerate() {
         let parsed = parse_report(report, line)?;
-        let part = body.parts.get(parsed.index).ok_or(RedactError::NoSuchPart(report))?;
-        if part_source(parsed.index, &part.commitment, parsed.view) != parsed.source {
+        let (expected, text, slot, repeated) = match parsed.subject {
+            Subject::Path => (path_source(&body.capture.path), path.as_str(), &mut path_spans, RedactError::PathReport),
+            Subject::Part(index, view) => {
+                let part = body.parts.get(index).ok_or(RedactError::NoSuchPart(report))?;
+                let one = scanned.get_mut(index).ok_or(RedactError::NoSuchPart(report))?;
+                let [raw_spans, text_spans] = &mut one.spans;
+                let (text, slot) = match view {
+                    View::Raw => (one.raw, raw_spans),
+                    View::Text => (one.text.as_str(), text_spans),
+                };
+                (part_source(index, &part.commitment, view), text, slot, RedactError::RepeatedReport(index))
+            }
+        };
+        if expected != parsed.source {
             return Err(RedactError::OtherContent(report));
         }
-        let one = scanned.get_mut(parsed.index).ok_or(RedactError::NoSuchPart(report))?;
-        let text = match parsed.view {
-            View::Raw => one.raw,
-            View::Text => one.text.as_str(),
-        };
         check_spans(report, text, &parsed.spans)?;
-        let slot = one.spans.get_mut(usize::from(parsed.view == View::Text)).ok_or(RedactError::Shape)?;
-        if slot.is_some() {
-            return Err(RedactError::RepeatedReport(parsed.index));
+        if slot.replace(parsed.spans).is_some() {
+            return Err(repeated);
         }
-        *slot = Some(parsed.spans);
     }
-    // Every part, both views; then what was found, as values.
-    let mut values = BTreeSet::new();
+    // Every part, both views, and the path; then what was found, as values.
+    let mut found = BTreeSet::new();
     for (index, one) in scanned.iter().enumerate() {
         let [Some(raw_spans), Some(text_spans)] = &one.spans else {
             return Err(RedactError::MissingReport(index));
         };
         for (spans, text) in [(raw_spans, one.raw), (text_spans, one.text.as_str())] {
-            for span in spans {
-                let Some(value) = text.get(span.clone()).filter(|v| v.len() >= MIN_REPEAT_LEN) else {
-                    continue;
-                };
-                values.insert(value.to_owned());
-                values.insert(decode_body(value));
-                if values.len() > MAX_VALUES.saturating_mul(2) {
-                    return Err(RedactError::TooManyValues);
-                }
-            }
+            found.extend(spans.iter().filter_map(|span| text.get(span.clone())).filter(|v| v.len() >= MIN_REPEAT_LEN));
         }
+    }
+    let path_spans = path_spans.ok_or(RedactError::PathReport)?;
+    let values = Values::new(&found).map_err(|_| RedactError::TooManyValues)?;
+    if !path_spans.is_empty() || values.are_in(&path) {
+        return Err(RedactError::SecretInPath);
     }
     let mut parts = Vec::with_capacity(body.parts.len());
     for (index, ((part, opening), one)) in body.parts.iter().zip(openings).zip(&scanned).enumerate() {
-        let found = one.spans.iter().flatten().any(|spans| !spans.is_empty());
-        let repeats = values.iter().any(|v| one.raw.contains(v.as_str()) || one.text.contains(v.as_str()));
-        if found || repeats {
+        let has_finding = one.spans.iter().flatten().any(|spans| !spans.is_empty());
+        if has_finding || values.are_in(one.raw) || values.are_in(&one.text) {
             parts.push(Slot::Hidden { index, kind: part.kind });
         } else {
             parts.push(Slot::Disclosed { index, kind: part.kind, salt: opening.salt, content: opening.content });
@@ -645,8 +590,10 @@ mod tests {
     /// The parts of the sample capture: compact JSON, as the v3 cut writes it. Every secret is made
     /// up. Part 2 has a multi-byte character before its secret, so a byte span and a character span
     /// differ. Parts 3 to 9 hide a secret behind JSON escapes, so that erk finds it only in the decoded
-    /// text; parts 10 and 11 hold the password of part 5 where erk finds nothing.
-    pub(super) const CONTENTS: [&str; 13] = [
+    /// text; parts 10 and 11 hold the password of part 5 where erk finds nothing. Parts 13 to 16 hold
+    /// JSON inside a string that was clipped at its end, clipped at its start, clipped at both, and that
+    /// follows a stray quote. Part 17 holds a stream that splits a token over its events.
+    pub(super) const CONTENTS: [&str; 18] = [
         r#""You are a careful release agent.""#,
         r#"{"content":"deploy with token ghp_0123456789abcdefghijklmnopqrstuvwxyz now","role":"user"}"#,
         r#"{"content":"café? no: café, token ghp_0123456789abcdefghijklmnopqrstuvwxyz ok","tool_use_id":"toolu_01","type":"tool_result"}"#,
@@ -660,8 +607,13 @@ mod tests {
         r#"{"content":"I typed Corr3ct-horse-battery earlier","tool_use_id":"toolu_02","type":"tool_result"}"#,
         r#"{"content":"I typed Corr3ct-\u0068orse-battery earlier","role":"user"}"#,
         r#"{"text":"Done.","type":"text"}"#,
+        r#"{"content":"{\"out\":\"db:\\npassword: Yaml-p4ssw0rd-Made-Up-2\\nho","type":"tool_result"}"#,
+        r#"{"content":"t\":\"db:\\npassword: Yaml-p4ssw0rd-Made-Up-3\\nhost: a\"}","type":"tool_result"}"#,
+        r#"{"content":"t\":\"db:\\npassword: Yaml-p4ssw0rd-Made-Up-4\\nho","type":"tool_result"}"#,
+        r#"{"content":"5\" wide {\"out\":\"db:\\npassword: Yaml-p4ssw0rd-Made-Up-5\\nhost: a\"}","type":"tool_result"}"#,
+        r#"{"content":"data: {\"index\":0,\"delta\":{\"text\":\"ghp_a123456789abc\"}}\n\ndata: {\"index\":0,\"delta\":{\"text\":\"defghijklmnopqrstuvwxyz\"}}\n","type":"tool_result"}"#,
     ];
-    pub(super) const KINDS: [u64; 13] = [
+    pub(super) const KINDS: [u64; 18] = [
         PART_KIND_SYSTEM_PROMPT,
         PART_KIND_MESSAGE,
         PART_KIND_TOOL_RESULT,
@@ -675,7 +627,16 @@ mod tests {
         PART_KIND_TOOL_RESULT,
         PART_KIND_MESSAGE,
         PART_KIND_RESPONSE_BLOCK,
+        PART_KIND_TOOL_RESULT,
+        PART_KIND_TOOL_RESULT,
+        PART_KIND_TOOL_RESULT,
+        PART_KIND_TOOL_RESULT,
+        PART_KIND_TOOL_RESULT,
     ];
+    /// The parts of the sample that hold a secret.
+    fn with_a_secret() -> Vec<usize> {
+        (1..=11).chain(13..=17).collect()
+    }
 
     pub(super) fn salt(index: usize) -> [u8; SALT_LEN] {
         [u8::try_from(index).unwrap_or(0).wrapping_add(0x11); SALT_LEN]
@@ -701,7 +662,7 @@ mod tests {
     }
 
     /// erk's own output for both views of the parts (tests/erk/README.txt), one report a line: the
-    /// raw view of part `n` is line `2n`, its text view line `2n + 1`.
+    /// raw view of part `n` is line `2n`, its text view line `2n + 1`, and the path is the last line.
     fn sample() -> String {
         let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
         std::fs::read_to_string(dir.join("tests/erk/redactions.jsonl")).expect("the committed erk sample")
@@ -747,8 +708,8 @@ mod tests {
     fn the_erk_sample_hides_every_part_with_a_secret_and_the_rest_verifies() {
         let body = body();
         let redacted = apply(&body, &openings(), &sample()).expect("the sample applies");
-        assert_eq!(redacted.hidden(), (1..=11).collect::<Vec<_>>());
-        assert_eq!(redacted.verify(&body), Ok((1..=11).collect()));
+        assert_eq!(redacted.hidden(), with_a_secret());
+        assert_eq!(redacted.verify(&body), Ok(with_a_secret()));
         assert_eq!(
             redacted.parts[0],
             Slot::Disclosed { index: 0, kind: PART_KIND_SYSTEM_PROMPT, salt: salt(0), content: CONTENTS[0].as_bytes() }
@@ -778,8 +739,11 @@ mod tests {
             assert!(hidden(&sample()).contains(&index), "{name}: hidden with the real list");
         }
         // Where the raw view finds nothing, the text report alone hides the part.
-        for index in 3..=6 {
-            assert!(!hidden(&clean(index, View::Text)).contains(&index), "part {index} is hidden by its text report alone");
+        let sample = sample();
+        let lines: Vec<&str> = sample.lines().collect();
+        let found = |index, view| !parse_report(0, lines[line(index, view)]).expect("a report").spans.is_empty();
+        for index in [5, 6, 8, 9].into_iter().chain(13..=17) {
+            assert!(!found(index, View::Raw) && found(index, View::Text), "part {index} is hidden by its text report alone");
         }
     }
 
@@ -795,14 +759,12 @@ mod tests {
 
     #[test]
     fn a_found_value_shorter_than_the_minimum_hides_its_own_part_only() {
-        // "Corr3ct-ho" is 10 bytes, under MIN_REPEAT_LEN: part 5 is hidden, parts 10 and 11 are not.
-        let short = with_line(line(5, View::Text), &report(5, View::Text, &finding(21, 31), 1));
-        let hidden = hidden(&short);
-        assert!(hidden.contains(&5) && !hidden.contains(&10) && !hidden.contains(&11));
-        // At the minimum it is looked for: 16 bytes of the password.
-        let at_min = with_line(line(5, View::Text), &report(5, View::Text, &finding(21, 37), 1));
-        assert!(self::hidden(&at_min).contains(&10));
-        assert!(self::hidden(&with_line(line(5, View::Text), &report(5, View::Text, &finding(21, 36), 1))).iter().all(|i| *i != 10));
+        // "Corr3ct" is 7 bytes, under MIN_REPEAT_LEN: part 5 is hidden, parts 10 and 11 are not.
+        let found = |end| hidden(&with_line(line(5, View::Text), &report(5, View::Text, &finding(21, end), 1)));
+        assert_eq!(&text_view(CONTENTS[5])[21..28], "Corr3ct");
+        assert!(found(28).contains(&5) && !found(28).contains(&10) && !found(28).contains(&11));
+        // At the minimum, with a letter and a digit, it is looked for.
+        assert!(found(29).contains(&10) && found(29).contains(&11));
     }
 
     #[test]
@@ -825,7 +787,8 @@ mod tests {
             src(1, View::Raw)
         );
         assert_eq!(&contents[1][6..51], "ghp_912345\\u0036789abcdefghijklmnopqrstuvwxyz");
-        let list = [clean(0, View::Raw), clean(0, View::Text), found, clean(1, View::Text)].join("\n");
+        let path = format!(r#"{{"version":1,"source":"{}","findings":[],"count":0}}"#, path_source("/v1/messages"));
+        let list = [clean(0, View::Raw), clean(0, View::Text), found, clean(1, View::Text), path].join("\n");
         assert_eq!(apply(&two, &open, &list).expect("applies").hidden(), vec![0, 1]);
     }
 
@@ -890,12 +853,14 @@ mod tests {
         assert_eq!(refused(&shaped(r#","path":null"#)), RedactError::UnknownPositionFormat(2));
         assert_eq!(refused(&shaped(r#","column":1"#)), RedactError::UnknownPositionFormat(2));
         // For a part that does not exist, for another version of the content, repeated, missing.
-        assert_eq!(refused(&with_line(2, &report(1, View::Raw, "", 0).replace("part:1:", "part:99:"))), RedactError::NoSuchPart(2));
-        assert_eq!(refused(&with_line(2, &report(1, View::Raw, "", 0).replace("part:1:c8", "part:1:c9"))), RedactError::OtherContent(2));
+        assert_eq!(refused(&with_line(2, &report(1, View::Raw, "", 0).replace("v2:1:", "v2:99:"))), RedactError::NoSuchPart(2));
+        assert_eq!(refused(&with_line(2, &report(1, View::Raw, "", 0).replace("v2:1:c8", "v2:1:c9"))), RedactError::OtherContent(2));
         assert_eq!(refused(&with_line(3, &report(1, View::Raw, "", 0))), RedactError::RepeatedReport(1));
         let sample = sample();
         let lines: Vec<&str> = sample.lines().collect();
-        assert_eq!(refused(&lines[..25].join("\n")), RedactError::MissingReport(12));
+        assert_eq!(refused(&lines[..35].join("\n")), RedactError::MissingReport(17));
+        assert_eq!(refused(&lines[..36].join("\n")), RedactError::PathReport);
+        assert_eq!(refused(&with_line(35, lines[36])), RedactError::PathReport);
         assert_eq!(refused(&lines[2..].join("\n")), RedactError::MissingReport(0));
         assert_eq!(refused(""), RedactError::Malformed(0));
         assert_eq!(refused(&format!("{sample}\n")), RedactError::ListTooLarge);
@@ -931,7 +896,7 @@ mod tests {
         // Elements that are not findings stop at the first: a long run of them is no work.
         let junk = format!(r#"{{"version":1,"source":"s","findings":[{}],"count":0}}"#, vec!["{}"; 2_000_000].join(","));
         assert_eq!(refused(&with_line(0, &junk)), RedactError::Malformed(0));
-        let too_long = vec!["x"; CONTENTS.len().saturating_mul(2).saturating_add(1)].join("\n");
+        let too_long = vec!["x"; CONTENTS.len().saturating_mul(2).saturating_add(2)].join("\n");
         assert_eq!(refused(&too_long), RedactError::ListTooLarge);
     }
 
@@ -964,12 +929,134 @@ mod tests {
 
     #[test]
     fn the_text_view_decodes_strings_keys_and_escapes() {
-        assert_eq!(text_view(r#"{"a\nb":"x\ty","n":1}"#), "a\nb\nx\ty\nn\n");
+        assert_eq!(text_view(r#"{"a\nb":"x\ty","n":1}"#), "a\nb\nx\ty\nn\n:1}\n");
         assert_eq!(text_view(r#""\u0067h\ud83d\ude00\ud83d\u0041\uZZ \q""#), "gh😀\u{FFFD}A\\uZZ \\q\n");
-        assert_eq!(text_view(r#"data: {"text":"a\"b"}"#), "text\na\"b\n");
-        assert_eq!(text_view(r#""unterminated"#), "");
+        assert_eq!(text_view(r#"data: {"text":"a\"b"}"#), "data: {\ntext\na\"b\na\nb\na\"b\na\nb\n");
+        assert_eq!(text_view(r#""unterminated\n"#), "unterminated\n\n");
+        // A string clipped inside an escape is there without the rest of the escape too.
+        assert_eq!(text_view(r#""nghp_01234567""#), "nghp_01234567\nghp_01234567\n");
+        assert_eq!(text_view(r#""u00e9ghp_01234567\nx""#), "u00e9ghp_01234567\nx\nghp_01234567\n");
+        assert_eq!(text_view(r#""e9ghp_01234567""#), "e9ghp_01234567\n9ghp_01234567\nghp_01234567\n");
         // JSON inside a string is read again, to a depth.
         assert_eq!(text_view(r#"{"i":"{\"k\":\"v\\nw\"}"}"#), "i\n{\"k\":\"v\\nw\"}\nk\nv\nw\n");
+    }
+
+    /// Makes tests/erk/redactions.jsonl again with the erk named by `RESEETZ_ERK` (docs/erk.md, "The
+    /// sample"). erk is no dependency, so this runs by hand.
+    #[test]
+    #[ignore = "needs an erk binary in RESEETZ_ERK, and writes the sample"]
+    fn regenerate_the_sample() {
+        let erk = std::env::var_os("RESEETZ_ERK").expect("RESEETZ_ERK names an erk binary");
+        let scratch = reseetz_testkit::Scratch::new("erk-sample");
+        let scan = |source: &str, text: &str| format!("{}\n", reseetz_testkit::erk_report(&erk, scratch.path(), source, text));
+        let body = body();
+        let mut list = String::new();
+        for (index, content) in CONTENTS.iter().enumerate() {
+            let commitment = &body.parts[index].commitment;
+            list.push_str(&scan(&part_source(index, commitment, View::Raw), content));
+            list.push_str(&scan(&part_source(index, commitment, View::Text), &text_view(content)));
+        }
+        list.push_str(&scan(&path_source(&body.capture.path), &path_view(&body.capture.path)));
+        let dir = std::path::PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
+        std::fs::write(dir.join("tests/erk/redactions.jsonl"), list).expect("write the sample");
+    }
+
+    /// erk scans the `source` label too, and would write a placeholder over a hash it took for a secret.
+    #[test]
+    fn erk_returns_the_source_labels_unchanged() {
+        let body = body();
+        let mut expected: Vec<String> = Vec::new();
+        for (index, part) in body.parts.iter().enumerate() {
+            expected.push(part_source(index, &part.commitment, View::Raw));
+            expected.push(part_source(index, &part.commitment, View::Text));
+        }
+        expected.push(path_source(&body.capture.path));
+        let sample = sample();
+        let sources: Vec<String> = sample.lines().map(|l| parse_report(0, l).expect("a report").source).collect();
+        assert_eq!(sources, expected);
+    }
+
+    /// A capture of `contents`, and a list that reports `found` (part, view, start, end) and nothing else.
+    fn redact(contents: &[&str], path: &str, found: &[(usize, View, usize, usize)]) -> Result<Vec<usize>, RedactError> {
+        let mut body = body();
+        body.capture.path = path.to_owned();
+        body.parts = contents
+            .iter()
+            .enumerate()
+            .map(|(i, c)| Part { kind: PART_KIND_MESSAGE, commitment: commitment(PART_KIND_MESSAGE, i as u64, &salt(i), c.as_bytes()) })
+            .collect();
+        let openings: Vec<Opening> = contents.iter().enumerate().map(|(i, c)| Opening { salt: salt(i), content: c.as_bytes() }).collect();
+        let line = |source: String, spans: Vec<String>| {
+            format!(r#"{{"version":1,"source":"{source}","findings":[{}],"count":{}}}"#, spans.join(","), spans.len())
+        };
+        let mut list = vec![line(path_source(path), Vec::new())];
+        for (i, part) in body.parts.iter().enumerate() {
+            for view in [View::Raw, View::Text] {
+                let of = found.iter().filter(|f| f.0 == i && f.1 == view);
+                list.push(line(part_source(i, &part.commitment, view), of.map(|f| finding(f.2 as u64, f.3 as u64)).collect()));
+            }
+        }
+        apply(&body, &openings, &list.join("\n")).map(|r| r.hidden())
+    }
+
+    #[test]
+    fn an_empty_capture_can_be_redacted() {
+        assert_eq!(redact(&[], "/v1/messages", &[]), Ok(vec![]));
+        assert_eq!(redact(&["", ""], "/v1/messages", &[]), Ok(vec![]));
+        let mut none = body();
+        none.parts.clear();
+        assert_eq!(apply(&none, &[], ""), Err(RedactError::Malformed(0)), "not even the path was scanned");
+    }
+
+    #[test]
+    fn a_clipped_repeat_hides_its_part_and_common_text_does_not() {
+        let secret = r#"{"c":"ghp_0123456789abcdefghijklmnopqrstuvwxyz"}"#;
+        let clipped = r#"{"c":"... 89abcdefghijklmnop"}"#;
+        let short = r#"{"c":"... 9abcdefghijklmn"}"#;
+        assert_eq!(redact(&[secret, clipped, short], "/v1/messages", &[(0, View::Raw, 6, 46)]), Ok(vec![0, 1]));
+        // What stands around a value erk cut too wide is JSON or a run of one character, not a secret.
+        let wide = r#"{"c":"pw","role":"user","x":"--------------------"}"#;
+        let other = r#"{"c":"hi","role":"user","x":"--------------------?"}"#;
+        assert_eq!(redact(&[wide, other], "/v1/messages", &[(0, View::Raw, 6, wide.len())]), Ok(vec![0]));
+        // A word is no secret by itself.
+        let word = r#"{"c":"password: required"}"#;
+        assert_eq!(redact(&[word, r#"{"c":"required"}"#], "/v1/messages", &[(0, View::Raw, 16, 24)]), Ok(vec![0]));
+    }
+
+    #[test]
+    fn a_secret_in_the_path_is_refused_because_a_receipt_shows_it() {
+        let secret = r#"{"c":"ghp_0123456789abcdefghijklmnopqrstuvwxyz"}"#;
+        let found = [(0, View::Raw, 6, 46)];
+        for path in ["/v1/ghp_0123456789abcdefghijklmnopqrstuvwxyz", "/v1/%67hp_0123456789abcdefghijklmnopqrstuvwxyz"] {
+            assert_eq!(redact(&[secret], path, &found), Err(RedactError::SecretInPath), "{path}");
+        }
+        let hit = format!(r#"{{"version":1,"source":"{}","findings":[{}],"count":1}}"#, path_source("/v1/messages"), finding(1, 3));
+        assert_eq!(refused(&with_line(36, &hit)), RedactError::SecretInPath);
+        assert_eq!(refused(&with_line(36, &hit.replace("v2:", "v2:0"))), RedactError::BadSource(36));
+        let other = format!(r#"{{"version":1,"source":"{}","findings":[],"count":0}}"#, path_source("/v1/models"));
+        assert_eq!(refused(&with_line(36, &other)), RedactError::OtherContent(36));
+        assert_eq!(path_view("/a%2Fb%zz%"), "/a%2Fb%zz%\n/a/b%zz%\n");
+    }
+
+    #[test]
+    fn a_list_made_for_the_first_contract_is_refused() {
+        // Its text view held less, so it does not say that erk saw what this one holds.
+        assert_eq!(refused(&sample().replace("reseetz-part-v2:", "reseetz-part:")), RedactError::BadSource(0));
+    }
+
+    #[test]
+    fn debug_output_of_an_opening_shows_neither_salt_nor_content() {
+        assert_eq!(format!("{:?}", openings()[1]), format!("Opening {{ content_len: {}, .. }}", CONTENTS[1].len()));
+    }
+
+    #[test]
+    fn values_are_counted_as_erk_reported_them() {
+        let values: Vec<String> = (0..=MAX_VALUES).map(|i| format!("\\u0061bcdefgh-{i:08}")).collect();
+        let found: BTreeSet<&str> = values.iter().map(String::as_str).collect();
+        assert!(Values::new(&found).is_err());
+        let found: BTreeSet<&str> = values.iter().take(MAX_VALUES).map(String::as_str).collect();
+        let values = Values::new(&found).unwrap_or_else(|_| panic!("a full list"));
+        assert!(values.are_in("x abcdefgh-00009999") && !values.are_in("x abcdefgh-00010001 and other text"));
     }
 
     mod props {
@@ -1043,7 +1130,7 @@ mod tests {
         fn an_escape_free_string_decodes_to_itself() {
             property(text(), |_cx, text: String| {
                 prop_assert_eq!(decode_body(&text), text.clone());
-                prop_assert_eq!(text_view(&format!("\"{text}\"")), format!("{text}\n"));
+                prop_assert_eq!(text_view(&format!("\"{text}\"")), if text.is_empty() { String::new() } else { format!("{text}\n") });
             })
             .check();
         }

@@ -20,6 +20,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+reseetz-testkit.workspace = true
 tear-pbt.workspace = true
 
 [lints]
