@@ -134,10 +134,10 @@ fn joined_strings(text: &str) -> Vec<String> {
             continue;
         };
         let (index, values) = event_strings(data);
-        for (key, value) in values {
-            if key != "type" && !value.is_empty() {
+        for (key, count, value) in values {
+            if key != "type" && count > 0 {
                 let (fragments, whole) = joined.entry((index.clone(), key)).or_default();
-                *fragments = fragments.saturating_add(1);
+                *fragments = fragments.saturating_add(count);
                 whole.push_str(&value);
             }
         }
@@ -145,24 +145,27 @@ fn joined_strings(text: &str) -> Vec<String> {
     joined.into_values().filter(|(fragments, _)| *fragments > 1).map(|(_, whole)| whole).collect()
 }
 
-/// The string values of one event with the key each stands under, and the event's `index` as written.
-fn event_strings(data: &str) -> (String, Vec<(String, String)>) {
+/// The string values of one event, those in a row under one key joined and counted (empty ones are not), and the
+/// event's `index` as written. A key is kept once, however many values follow it: the work stays linear.
+fn event_strings(data: &str) -> (String, Vec<(String, usize, String)>) {
     let mut index = String::new();
-    let mut key = String::new();
-    let mut values = Vec::new();
+    let mut values = vec![(String::new(), 0usize, String::new())];
     let mut rest = data;
     while let Some((_, after)) = rest.split_once('"') {
         let (body, tail) = after.split_at(closing_quote(after));
         rest = tail.strip_prefix('"').unwrap_or_default();
         let string = decode_body(body);
         let Some(value) = rest.trim_start().strip_prefix(':') else {
-            values.push((key.clone(), string));
+            if let Some((_, count, joined)) = values.last_mut().filter(|_| !string.is_empty()) {
+                *count = count.saturating_add(1);
+                joined.push_str(&string);
+            }
             continue;
         };
         if string == "index" {
-            index = value.trim_start().chars().take_while(char::is_ascii_digit).collect();
+            index = value.trim_start().chars().take_while(char::is_ascii_digit).take(20).collect();
         }
-        key = string;
+        values.push((string, 0, String::new()));
     }
     (index, values)
 }
@@ -235,4 +238,20 @@ fn unicode(text: &str) -> Option<(char, &str)> {
         return Some((char::from_u32(code).unwrap_or('\u{FFFD}'), tail));
     }
     Some((char::from_u32(unit).unwrap_or('\u{FFFD}'), rest))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::event_strings;
+
+    #[test]
+    fn a_key_is_kept_once_however_many_strings_follow_it() {
+        let key = "k".repeat(1_000);
+        let event = format!("{{\"index\":{},\"{key}\":[{}\"\"]}}", "7".repeat(1_000), "\"ab\",".repeat(1_000));
+        let (index, values) = event_strings(&event);
+        assert_eq!(index, "7".repeat(20));
+        let kept: usize = values.iter().map(|(key, _, value)| key.len().saturating_add(value.len())).sum();
+        assert!(kept < 10_000, "{kept} bytes kept of an event of {}", event.len());
+        assert_eq!(values.last(), Some(&(key, 1_000, "ab".repeat(1_000))));
+    }
 }
