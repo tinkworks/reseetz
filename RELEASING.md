@@ -87,18 +87,18 @@ commit. Then:
 - `docker` builds the per-arch image natively from `ci/Dockerfile` and smoke-tests it (version,
   non-root user, and the proxy with `--network host`: a key, an answer, a clean stop).
 - `crates` packages any publishable crates (a no-op today).
-- `release` creates a draft GitHub release for `vX.Y.Z` at the released commit (notes from
-  `scripts/release/notes.sh`: changelog section, commits since the previous tag, install/verify
-  commands), attaches `dist/*`, attests build provenance, verifies the attestation, then publishes
-  it; publishing creates the tag `vX.Y.Z` if it does not exist yet. Tags are only made for published
-  releases, and an already-published release is left alone. Re-run failed jobs to finish a broken
+- `release` attests build provenance and verifies the attestation, creates a draft GitHub release for
+  `vX.Y.Z` at the released commit (notes from `scripts/release/notes.sh`: changelog section, commits
+  since the previous tag, install/verify commands) with `dist/*` attached, then publishes it. It
+  publishes only a draft it made itself, and warns of one that is left over. Publishing creates the
+  tag `vX.Y.Z` if it does not exist yet. Tags are only made for published releases, and an already-published release is left alone. Re-run failed jobs to finish a broken
   release: every publishing step is safe to rerun.
   A rerun that builds again gets archives with other checksums: once the release is published, its own files
   are used from there on, with a warning, for the SBOM attestations and the formula. If they don't match their
   `SHA256SUMS`, or can't be shown to come from this workflow and the released commit, the job fails.
 - After `release`: `attest-sbom` attests each archive's SBOM; `ghcr` pushes the multi-arch index to
   `ghcr.io/tinkworks/reseetz` tagged with the version (plus `major.minor` and `latest` for stable
-  versions), attests it and verifies it; `formula` renders the Homebrew formula and runs the
+  versions; both move only forward), attests it and verifies it; `formula` renders the Homebrew formula and runs the
   tap's check on it, without the token, and `homebrew` then pushes it to `tinkworks/homebrew-tap`, for stable
   versions unless `HOMEBREW_TAP=false` and never over a newer version's; `crates-io` runs when a crate is publishable, uses crates.io
   trusted publishing (OIDC token, no stored registry secret), checks for accidental breaking changes
