@@ -1,15 +1,11 @@
 //! TLS configuration on rustls with the `ring` provider (no C toolchain beyond ring's, no
-//! global provider install). Builds server configs (optionally requiring client certificates for
-//! mutual TLS), client configs (webpki roots, a custom CA, or `insecure` for local dev), and
-//! self-signed certificates for development.
+//! global provider install). Builds server configs, client configs (webpki roots, a custom CA,
+//! or `insecure` for local dev), and self-signed certificates for development.
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
-use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme};
-use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use std::path::Path;
 use std::sync::Arc;
 
 pub mod keyfile;
@@ -31,10 +27,6 @@ pub enum Error {
     Pem(String),
     #[error("certificate generation: {0}")]
     Generate(#[from] rcgen::Error),
-    #[error("client verifier: {0}")]
-    Verifier(#[from] rustls::server::VerifierBuilderError),
-    #[error("no certificates in {0}")]
-    NoCerts(String),
     #[error("{0} already exists; a key is never overwritten (see docs/signing-key.md to rotate)")]
     KeyExists(String),
     #[error("{path} is accessible to others (mode {mode:o}); run `chmod 600 {path}` or make a new key")]
@@ -76,50 +68,13 @@ impl Clone for Identity {
     }
 }
 
-impl Identity {
-    /// Loads a PEM certificate chain and PEM private key (PKCS#8, PKCS#1 or SEC1).
-    pub fn from_pem_files(cert: &Path, key: &Path) -> Result<Self, Error> {
-        let cert_pem = read(cert)?;
-        let key_pem = read(key)?;
-        Self::from_pem(&cert_pem, &key_pem, &cert.display().to_string())
-    }
-
-    pub fn from_pem(cert_pem: &[u8], key_pem: &[u8], label: &str) -> Result<Self, Error> {
-        let certs = certs_from_pem(cert_pem, label)?;
-        let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| Error::Pem(e.to_string()))?;
-        Ok(Identity { certs, key })
-    }
-}
-
-fn read(path: &Path) -> Result<Vec<u8>, Error> {
-    std::fs::read(path).map_err(|source| Error::Io { path: path.display().to_string(), source })
-}
-
-pub fn certs_from_pem(pem: &[u8], label: &str) -> Result<Vec<CertificateDer<'static>>, Error> {
-    let certs = CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>().map_err(|e| Error::Pem(e.to_string()))?;
-    if certs.is_empty() {
-        return Err(Error::NoCerts(label.to_string()));
-    }
-    Ok(certs)
-}
-
-/// A self-signed development certificate, with its PEM forms for writing to disk.
-pub struct SelfSigned {
-    pub identity: Identity,
-    pub cert_pem: String,
-    pub key_pem: String,
-}
-
 /// Generates a self-signed certificate valid for `hosts` (DNS names and/or IP addresses).
-pub fn self_signed(hosts: &[String]) -> Result<SelfSigned, Error> {
+pub fn self_signed(hosts: &[String]) -> Result<Identity, Error> {
     let ck = rcgen::generate_simple_self_signed(hosts.to_vec())?;
-    let cert_pem = ck.cert.pem();
-    let key_pem = ck.signing_key.serialize_pem();
-    let identity = Identity {
+    Ok(Identity {
         certs: vec![ck.cert.der().clone()],
         key: PrivateKeyDer::try_from(ck.signing_key.serialize_der()).map_err(|e| Error::Pem(e.to_string()))?,
-    };
-    Ok(SelfSigned { identity, cert_pem, key_pem })
+    })
 }
 
 /// Server config advertising `alpn` (e.g. `[ALPN_H2, ALPN_HTTP11]`; empty for none).
@@ -127,21 +82,6 @@ pub fn server_config(id: Identity, alpn: &[&[u8]]) -> Result<Arc<ServerConfig>, 
     let mut cfg = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
-        .with_single_cert(id.certs, id.key)?;
-    cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
-    Ok(Arc::new(cfg))
-}
-
-/// Server config that requires a client certificate signed by one of `client_cas` (mTLS).
-pub fn server_config_mtls(id: Identity, client_cas: &[CertificateDer<'static>], alpn: &[&[u8]]) -> Result<Arc<ServerConfig>, Error> {
-    let mut roots = RootCertStore::empty();
-    for ca in client_cas {
-        roots.add(ca.clone())?;
-    }
-    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider()).build()?;
-    let mut cfg = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()?
-        .with_client_cert_verifier(verifier)
         .with_single_cert(id.certs, id.key)?;
     cfg.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
     Ok(Arc::new(cfg))
@@ -251,21 +191,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn self_signed_round_trips_through_pem_and_builds_configs() {
-        let ss = self_signed(&["localhost".into(), "127.0.0.1".into()]).expect("generate");
-        let id = Identity::from_pem(ss.cert_pem.as_bytes(), ss.key_pem.as_bytes(), "mem").expect("parse");
+    fn a_self_signed_identity_builds_configs() {
+        let id = self_signed(&["localhost".into(), "127.0.0.1".into()]).expect("generate");
         assert_eq!(id.certs.len(), 1);
         let server = server_config(id.clone(), &[ALPN_H2, ALPN_HTTP11]).expect("server");
         assert_eq!(server.alpn_protocols, vec![b"h2".to_vec(), b"http/1.1".to_vec()]);
-        server_config_mtls(id.clone(), &id.certs, &[]).expect("mtls server");
         client_config(ClientOptions { trust: Trust::Custom(id.certs.clone()), ..Default::default() }).expect("custom");
         client_config(ClientOptions::default()).expect("webpki");
         client_config(ClientOptions { trust: Trust::Insecure, identity: Some(id), ..Default::default() }).expect("insecure");
     }
 
     #[test]
-    fn rejects_empty_pem_and_parses_server_names() {
-        assert!(matches!(certs_from_pem(b"", "x"), Err(Error::NoCerts(_))));
+    fn parses_server_names() {
         assert!(server_name("localhost").is_ok());
         assert!(server_name("[::1]").is_ok());
         assert!(server_name("127.0.0.1").is_ok());

@@ -1,6 +1,6 @@
 # reseetz-telemetry
 
-Logging (text/JSON) and optional OpenTelemetry tracing (feature `otel`).
+Logging, as text or JSON.
 
 An internal crate of [reseetz](https://github.com/tinkworks/reseetz): its API follows what the
 rest of the workspace needs and may change

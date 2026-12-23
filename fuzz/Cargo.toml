@@ -15,7 +15,6 @@ members = ["."]
 
 [dependencies]
 libfuzzer-sys = "0.4"
-reseetz-core = { path = "../crates/reseetz-core" }
 reseetz-receipt = { path = "../crates/reseetz-receipt" }
 reseetz-server = { path = "../crates/reseetz-server" }
 ring = { version = "0.17", default-features = false }
@@ -31,13 +30,6 @@ bench = false
 [[bin]]
 name = "check_parse"
 path = "fuzz_targets/check_parse.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "cursor_decode"
-path = "fuzz_targets/cursor_decode.rs"
 test = false
 doc = false
 bench = false

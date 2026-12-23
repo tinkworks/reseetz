@@ -2,7 +2,7 @@
 # Run locally: `cargo deny check` (install: `cargo binstall cargo-deny`).
 
 [graph]
-# Feature-gated code (otel, ...) must follow the policy too.
+# Feature-gated code must follow the policy too.
 all-features = true
 # Only platforms we build for; target-specific crates for others (e.g. UEFI's r-efi) are ignored.
 targets = [
@@ -56,8 +56,6 @@ highlight = "all"
 # Known duplicates we can't remove: they come from dependencies' own choices, not ours.
 # Each needs a reason; remove the entry as soon as upstream converges.
 skip = [
-    { crate = "getrandom@0.2", reason = "ring 0.17 uses 0.2" },
-    { crate = "getrandom@0.3", reason = "rand_core 0.9 (rand 0.9 in opentelemetry_sdk) uses 0.3" },
     { crate = "syn@2", reason = "proc-macro ecosystem mid-migration to syn 3 (serde/clap on 3; tokio-macros, thiserror, tracing on 2)" },
 ]
 

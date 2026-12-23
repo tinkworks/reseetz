@@ -152,14 +152,13 @@ mod tests {
     #[test]
     fn inputs_follow_the_rules() {
         let tracked: Vec<String> =
-            ["Cargo.lock", "crates/reseetz-core/src/quota.rs", "docs/ci.md", "docs/verification/JobLease.cfg"].map(str::to_owned).into();
+            ["Cargo.lock", "crates/reseetz-core/src/wait.rs", "docs/ci.md", "docs/verification/JobLease.cfg"].map(str::to_owned).into();
         let got = inputs(&rules::checkout_rules(), &repo_root(), &tracked);
         let want = [
             ("loom", "Cargo.lock"),
-            ("loom", "crates/reseetz-core/src/quota.rs"),
             ("release", "Cargo.lock"),
             ("rust", "Cargo.lock"),
-            ("rust", "crates/reseetz-core/src/quota.rs"),
+            ("rust", "crates/reseetz-core/src/wait.rs"),
             ("tla", "docs/verification/JobLease.cfg"),
         ]
         .map(|(j, p)| (j.to_owned(), p.to_owned()));

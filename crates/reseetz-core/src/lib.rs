@@ -1,19 +1,10 @@
-//! Dependency-light building blocks shared by the server, client and CLI.
+//! Building blocks without dependencies, shared by the server, client and CLI: the clock, waiting
+//! on a condition, and duration parsing.
 //!
 //! Everything that reads time takes a [`clock::Clock`] so tests drive it with [`clock::Fake`]
 //! instead of sleeping. Nothing here depends on an async runtime.
 
-pub mod cache;
-pub mod circuitbreaker;
 pub mod clock;
-pub mod eventbus;
-pub mod idgen;
-pub mod kv;
-pub mod paginator;
-pub mod quota;
-pub mod random;
-pub mod ratelimit;
-pub mod retry;
 pub mod stats;
 pub mod wait;
 
@@ -175,7 +166,7 @@ mod module_graph {
         // Run time, not `env!`: see docs/development.md, "Baked paths".
         let dir = std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
         let g = edges(&std::path::Path::new(&dir).join("src"));
-        assert!(g.contains_key("clock") && g["retry"].contains("clock"), "the scan found the modules: {g:?}");
+        assert!(g.contains_key("clock") && g["wait"].contains("clock"), "the scan found the modules: {g:?}");
         let found = cycles(&g);
         assert!(found.is_empty(), "module cycles in reseetz-core (break them before they grow): {found:?}\ngraph: {g:?}");
     }

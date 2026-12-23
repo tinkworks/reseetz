@@ -151,25 +151,25 @@ Code whose correctness is a rule over every input, or over every sequence of act
 tests, in a `props` (properties) or `model` (action sequences) module:
 
 - **Properties**: parsers and codecs round-trip and never panic on garbage
-  (`reseetz-core` `paginator`), a computation is total over its whole input range (`retry`), a receipt
+  (`reseetz-attest` `statement`), any change to a tree moves its key (`reseetz-attest` `key`), a receipt
   with any one bit changed is refused (`reseetz-receipt`).
 - **Model tests**: a generated sequence of actions and fake-clock jumps against the real type,
-  checking after every step only the facts the type exposes, never a shadow re-implementation
-  (`circuitbreaker`, `ratelimit`). Bias the action generator toward edges: bursts, cancels
-  mid-flight, exact boundaries, huge clock jumps, values past configured maxima. Use `.cover()` so
+  checking after every step only the facts the type exposes, never a shadow re-implementation.
+  `reseetz-receipt`'s `model` checks generated runs of receipts against the TLA+ model's chain rules.
+  Bias the action generator toward edges: bursts, cancels mid-flight, exact boundaries, huge clock jumps, values past configured maxima. Use `.cover()` so
   a test fails if the generator never reaches the case it exists for.
 
 Time comes only from `reseetz_core::clock::Fake`; no real sleeps. A failure prints the shrunk
 counterexample and a replay line:
 
 ```bash
-PBT_REPLAY=tpbt2_... cargo test -p reseetz-core circuitbreaker::tests::model
+PBT_REPLAY=tpbt2_... cargo test -p reseetz-receipt tests::model
 ```
 
 PR CI runs them at a fixed seed (`PBT_SEED` in `ci.yml`). The nightly `Properties` workflow and
 `make props` run 50,000 cases per property at a random seed. A model over real sockets (a `sockets`
 module) costs tens of milliseconds a case, so it is named outside the `props`/`model` filter and runs at 1,000. A bug they find gets a named minimal
-regression test beside the fix (see `a_cancelled_probe_frees_the_slot`). Local failures are saved
+regression test beside the fix. Local failures are saved
 in `.tear-failures/` (ignored by git) and replayed first on the next run.
 
 Past what a test can reach, [verification.md](verification.md) places the formal checks: TLA+

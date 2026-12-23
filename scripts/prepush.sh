@@ -125,9 +125,8 @@ classify_cmd() {
   fi
 }
 
-# shellcheck disable=SC2034 # stripping a component (docs/strip.md) removes its flag's only reader
 plan_steps() {
-  local mode="$1" path needs check any=0 rust=0 desktop=0 unsafe=0 deny=0 types=0 web=0 self=0 test=0 all=0 steps step out
+  local mode="$1" path needs check any=0 rust=0 unsafe=0 deny=0 self=0 test=0 all=0 steps step out
   local -a classify
   read -r -a classify <<<"$(classify_cmd)"
   # Read the answer whole first: a process substitution would drop the classifier's exit status.
@@ -147,9 +146,6 @@ plan_steps() {
         rust) test=1 ;;
         cargo) rust=1 ;;
         deny) deny=1 ;;
-        types) types=1 ;;
-        desktop) desktop=1 ;;
-        web) web=1 ;;
         unsafe) unsafe=1 ;;
         prepush) self=1 ;;
       esac
@@ -164,7 +160,7 @@ plan_steps() {
       test) [[ "$rust" == 1 || "$test" == 1 ]] && echo "$step" ;;
       fmt | clippy | clippy-all-features | doc) [[ "$rust" == 1 ]] && echo "$step" ;;
       script-tests) [[ "$self" == 1 ]] && echo "$step" ;;
-      unsafe) [[ "$rust" == 1 || "$desktop" == 1 || "$unsafe" == 1 ]] && echo "$step" ;;
+      unsafe) [[ "$rust" == 1 || "$unsafe" == 1 ]] && echo "$step" ;;
       deny) [[ "$deny" == 1 ]] && echo "$step" ;;
       # Any file may be under a rule of repo-rules.toml; CI runs it on every change.
       repo-rules) [[ "$any" == 1 ]] && echo "$step" ;;

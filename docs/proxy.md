@@ -18,6 +18,48 @@ reseetz proxy          # listens on http://127.0.0.1:8080, forwards to https://a
 | `--receipt-dir` | `RESEETZ_RECEIPT_DIR` | `$XDG_DATA_HOME/reseetz/receipts`, else `~/.local/share/reseetz/receipts` |
 | `--shutdown-timeout` | | `10s` |
 
+Logs go to stderr. The proxy exports no traces: when the variable `OTEL_EXPORTER_OTLP_ENDPOINT` is set,
+it logs a warning that says so.
+
+## In a container
+
+The image (`ghcr.io/tinkworks/reseetz`, built from [ci/Dockerfile](../ci/Dockerfile)) holds only the `reseetz`
+binary and runs it as the user `nonroot`. The proxy needs two things from `docker run`:
+
+- **A volume for the home directory**, `/home/nonroot`. The signing key and the receipts are written there;
+  without a volume they are gone with the container.
+- **The host's network.** The proxy listens on loopback only, so a published port (`-p`) doesn't reach it.
+
+```bash
+image=ghcr.io/tinkworks/reseetz:VERSION                        # newer than 0.1.0; see below
+docker run --rm -v reseetz:/home/nonroot "$image" key new      # once; prints the public key
+docker run -d --name reseetz --network host -v reseetz:/home/nonroot "$image" proxy
+docker stop -t 20 reseetz                                      # requests in flight get up to 10 s, then it exits
+docker run --rm -v reseetz:/home/nonroot "$image" verify --chain /home/nonroot/.local/share/reseetz/receipts
+```
+
+- The image of release 0.1.0 always starts the old `serve` command, so these lines need a later one. Until
+  there is one, build it: `docker build -f ci/Dockerfile -t reseetz .`, and `image=reseetz`.
+- The volume `reseetz` holds your private key: `docker volume rm reseetz` deletes it with the receipts.
+- To use a key and receipts from the host, mount their directories instead, and run as their owner: the proxy
+  refuses a key or receipt directory of another user. That user has no home in the image, so name both paths:
+
+  ```bash
+  docker run -d --name reseetz --network host --user "$(id -u):$(id -g)" \
+    -v "$HOME/.config/reseetz:/config" -v "$HOME/.local/share/reseetz/receipts:/receipts" \
+    "$image" proxy --key-file /config/key.pk8 --receipt-dir /receipts
+  ```
+
+  Make both directories first, the receipts one with mode 0700: Docker would make a missing one as root.
+- An agent in another container can share the proxy's network instead: start the proxy without `--network host`
+  and the agent with `--network container:reseetz`.
+- Docker Desktop (macOS, Windows) runs containers in a virtual machine. There `--network host` reaches your own
+  machine only with host networking switched on in its settings.
+
+These commands were written from the Dockerfile and the code, not run by hand. The release workflow runs the
+first form on each image it builds: `key new`, then `proxy` on the host's network with a volume, an answer, and
+a clean stop.
+
 ## What it checks before it listens
 
 Every setting is checked at startup, so a bad one fails at once rather than on the first request:

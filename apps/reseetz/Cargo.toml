@@ -16,14 +16,6 @@ exclude = ["tests/"]
 name = "reseetz"
 path = "src/main.rs"
 
-[features]
-# OpenTelemetry trace export (`--otlp-endpoint`).
-otel = ["reseetz-telemetry/otel"]
-# Everything (what releases and the Docker image ship).
-full = [
-    "otel",
-]
-
 [lints]
 workspace = true
 

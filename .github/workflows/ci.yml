@@ -182,7 +182,7 @@ jobs:
       # (docs/ci.md, "A broken target dir"); any other failure fails as it is.
       - if: steps.changes.outputs.rust == 'true'
         run: scripts/ci/ci-setup.sh recover -- cargo clippy --locked --all-targets --profile ci -- -D warnings
-      # Optional features (OpenTelemetry) compile and lint too.
+      # Optional features, when a crate has any, compile and lint too.
       - if: steps.changes.outputs.rust == 'true'
         run: scripts/ci/ci-setup.sh recover -- cargo clippy --locked --all-targets --all-features --profile ci -- -D warnings
       # Doctests are off, so this is what compiles the docs: broken intra-doc links fail here.

@@ -122,6 +122,22 @@ CARGO_TARGET_DIR=/tmp/t cargo build --locked --profile dist -p reseetz --feature
 | B16 | Size of the debug binary | 27,377,512 bytes | 36,826,632 bytes | 3 (the same) | 2026-12-22 | `M1` | `stat -f %z /tmp/t/debug/reseetz` after B15 |
 | B17 | Size of the released binary (`dist` profile) | 6,157,344 bytes | 8,042,592 bytes | 1 | 2026-12-22 | `M1` | the second `cargo build` above |
 
+## Build size without OpenTelemetry
+
+What removing the OpenTelemetry export and the unused modules of `reseetz-core` (#143) changed. "Before"
+is B13 and B14, commit `a9be178`. The `full` feature went with it, so the commands above that name it run
+only at the commits before; now they are:
+
+```bash
+cargo tree --locked --workspace --all-features -e normal,build,dev --prefix none | sed 's/ (\*)$//; s/ (proc-macro)$//' | sort -u | wc -l
+cargo tree --locked -p reseetz -e normal,build --prefix none | sed 's/ (\*)$//; s/ (proc-macro)$//' | sort -u | wc -l
+```
+
+| Row | Measure | Value | Before | Runs (range) | Date | Machine | Command |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| B18 | Crates in the workspace's graph, every feature and dev-dependency | 114 | 136 | 1 (114) | 2026-12-22 | `M1` | the first `cargo tree` here |
+| B19 | Crates in the shipped CLI's graph | 108 | 130 | 1 (108) | 2026-12-22 | `M1` | the second `cargo tree` here |
+
 ## Not yet measured
 
 Claims with no number yet are listed in [benchmarks-pending.md](benchmarks-pending.md), a file of

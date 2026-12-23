@@ -7,9 +7,15 @@
 //! See `docs/timing-tests.md`.
 
 use crate::clock::Clock;
-use crate::retry::Sleeper;
 use std::fmt;
+use std::future::Future;
 use std::time::Duration;
+
+/// Waits for a duration. Code takes one instead of a runtime's own sleep: production passes the
+/// tokio-backed `reseetz_client::TokioSleeper`, tests one that moves a fake clock.
+pub trait Sleeper: Send + Sync {
+    fn sleep(&self, d: Duration) -> impl Future<Output = ()> + Send;
+}
 
 /// How long to wait in all, and how long to sleep between checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +141,7 @@ mod tests {
     }
 
     impl Sleeper for Advance {
-        fn sleep(&self, d: Duration) -> impl std::future::Future<Output = ()> + Send {
+        fn sleep(&self, d: Duration) -> impl Future<Output = ()> + Send {
             self.clock.advance(d);
             crate::clock::lock(&self.slept).push(d);
             std::future::ready(())

@@ -11,7 +11,7 @@ use std::path::Path;
 pub const PATHS_TXT: &str = "ci/paths.txt";
 
 /// Every check a rule may name (the header of `ci/paths.txt` says what each runs).
-pub const CHECKS: &[&str] = &["cargo", "deny", "desktop", "kani", "loom", "prepush", "release", "rust", "tla", "types", "unsafe", "web"];
+pub const CHECKS: &[&str] = &["cargo", "deny", "kani", "loom", "prepush", "release", "rust", "tla", "unsafe"];
 
 /// One line of `ci/paths.txt`: a pattern and the checks a path it matches needs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -270,7 +270,7 @@ mod tests {
     }
 
     /// One row of the path-rule table: the expected `key=value` line, then the changed paths. The formal
-    /// rows read the checkout: reseetz-core's quota.rs has loom tests.
+    /// rows read the checkout, where no file has loom tests or Kani harnesses today.
     fn check(want: &str, paths: &[&str]) {
         let got = classify(&root(), paths.iter().copied()).unwrap_or_else(|e| panic!("{e}")).render();
         let key = want.split_once('=').expect("key=value").0;
@@ -313,10 +313,9 @@ mod tests {
         check("tla=true", &["docs/verification/JobLease.cfg"]);
         check("tla=true", &["scripts/verify.sh"]);
         check("tla=false", &["docs/ci.md", "crates/reseetz-jobs/src/mem.rs"]);
-        check("loom=true", &["crates/reseetz-core/src/quota.rs"]);
         check("loom=true", &["Cargo.lock"]);
-        check("loom=false", &["crates/reseetz-core/src/retry.rs", "docs/verification/JobLease.tla"]);
-        check("loom=true", &["crates/reseetz-core/Cargo.toml"]);
+        check("loom=false", &["crates/reseetz-core/src/wait.rs", "docs/verification/JobLease.tla"]);
+        check("loom=false", &["crates/reseetz-core/Cargo.toml"]);
         check("kani=", &[]);
         check("release=false", &["apps/reseetz/src/main.rs", "crates/reseetz-core/src/lib.rs"]);
         check("release=false", &["docs/ci.md", "README.md"]);
@@ -335,6 +334,29 @@ mod tests {
         check("release=true", &["scripts/release/release.sh"]);
         check("release=true", &["ci/tools.txt"]);
         check("release=false", &[]);
+    }
+
+    /// A file with loom tests and the manifest with the loom dev-dependency rerun loom; the files beside them don't.
+    #[test]
+    fn loom_tests_and_their_manifest_rerun_loom() {
+        let root = reseetz_testkit::Scratch::new("classify-loom");
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+            std::fs::write(path, text).expect("write");
+        };
+        write("crates/a/src/lib.rs", "pub mod steps;\n");
+        write("crates/a/src/steps.rs", concat!("#[cf", "g(all(test, loom))]\nmod loom_tests {}\n"));
+        write("crates/a/Cargo.toml", &format!("{LOOM_DEV_DEPENDENCIES}\nloom.workspace = true\n"));
+        write("crates/b/Cargo.toml", concat!("unexpected_cfgs = { check-cfg = [\"cf", "g(loom)\"] }\n"));
+        for (path, want) in [
+            ("crates/a/src/steps.rs", vec![Formal::Loom]),
+            ("crates/a/Cargo.toml", vec![Formal::Loom]),
+            ("crates/a/src/lib.rs", vec![]),
+            ("crates/b/Cargo.toml", vec![]),
+        ] {
+            assert_eq!(read_formal(&root, path), want, "{path}");
+        }
     }
 
     #[test]

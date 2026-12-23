@@ -90,6 +90,7 @@ case "$cmd" in
   loom)
     # The loom dev-dependency, not the workspace-wide `check-cfg` line every crate may repeat.
     mapfile -t crates < <(crates_with "^\\[target\\.'cfg\\(loom\\)'\\.dev-dependencies\\]" Cargo.toml)
+    [[ ${#crates[@]} -gt 0 ]] || echo "loom: no crate has the loom dev-dependency, so there is nothing to run"
     for c in "${crates[@]}"; do
       echo "== loom $c"
       # Its own target dir: --cfg loom changes every unit's flags, so it would evict the main build.

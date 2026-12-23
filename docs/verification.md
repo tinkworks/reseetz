@@ -12,7 +12,7 @@ either don't finish or need a proof project nobody maintains.
 | Unit, property and model tests (tear) | every parser, codec and state machine | `props`/`model` modules ([development.md](development.md#property-and-model-tests)) | every Rust change, fixed seed | 50,000 cases, random seed |
 | Fuzzing (`cargo fuzz`) | parsers of network input | `fuzz/` ([fuzzing.md](fuzzing.md)) | 30 s per target, when a fuzzed parser changes | 10 min per target <!-- strip:fuzz --> |
 | TLA+ (TLC) | a design with several actors and crash exits, before its code | [`ReceiptProtocol.tla`](verification/ReceiptProtocol.tla): receipts, disclosure and the chain | safety config, when a spec changes | every config |
-| loom | a lock-free protocol's atomic steps, in one dependency-free module | `reseetz_core::quota`: a quota of work shared by workers | when that module changes | every loom test |
+| loom | a lock-free protocol's atomic steps, in one dependency-free module | none now: the atomics here are flags and counters on their own ([below](#loom-lock-free-protocols)) | when such a module changes | every loom test |
 
 Climb only as far as the bug needs. Tests and fuzzing cover what can be run; TLC covers a design
 that has no code yet; loom covers interleavings no test run will hit; Kani covers every value of a
@@ -190,18 +190,18 @@ interleaving and every reordering the memory model allows. loom runs a test unde
 The pattern avoids a workspace-wide shim:
 
 - The protocol's few atomic steps live in one module with no other dependencies, in a crate with
-  few dependencies. `reseetz_core::quota` is the example: a stop flag and a ticket counter that hands
-  out exactly the quota across all workers. Nothing here uses it since the load generator went.
+  few dependencies.
 - The module takes its atomics from `loom` under `cfg(all(loom, test))` and from `std` otherwise.
-  loom is a `[target.'cfg(loom)'.dev-dependencies]` entry, so ordinary builds never compile it.
+  loom is a `[target.'cfg(loom)'.dev-dependencies]` entry of the crate, so ordinary builds never compile it.
 - Its tests sit in a `loom_tests` module under `#[cfg(all(test, loom))]`.
   `RUSTFLAGS="--cfg loom"` changes every unit's flags, so it rebuilds the whole dependency tree of
-  the crate under test (`scripts/verify.sh loom` uses `target/loom`, so the main build is kept):
-  in `reseetz-core` that is serde, base64 and loom's own tree.
+  the crate under test (`scripts/verify.sh loom` uses `target/loom`, so the main build is kept).
+- A test of the broken version (a load and a store in place of `fetch_add`, say) that expects loom to fail
+  shows that the model would catch that mistake.
 
-`quota`'s loom tests check that workers share exactly the budget and that a stop racing them never
-overspends. `a_check_then_act_quota_is_caught` runs loom on the broken version, a load and a store
-in place of `fetch_add`, and expects the failure: proof that the model would catch that regression.
+No module here has loom tests today: the template's example, a shared quota, went with the load generator
+that used it. The CI steps stay, and `scripts/verify.sh loom` says that it has nothing to run. The first
+module that needs loom adds it to `[workspace.dependencies]` and to its crate.
 
 `cargo deny` does not see loom's dependencies: `cfg(loom)` is no target's cfg, so the policy's
 target list prunes them. Its Windows-only subtree (`generator`) would bring a second `windows-link`;

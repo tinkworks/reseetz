@@ -124,7 +124,6 @@ paths = [
     "Cargo.toml",
     "Cargo.lock",
     "ci/tools.txt",
-    "crates/reseetz-core/Cargo.toml",
     "scripts/verify.sh",
 ]
 contains = [

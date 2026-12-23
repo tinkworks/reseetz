@@ -292,11 +292,11 @@ async fn harness(alpn: &[&[u8]]) -> Harness {
 }
 
 async fn harness_with(alpn: &[&[u8]], capturer: Option<Capturer>) -> Harness {
-    let ss = reseetz_tls::self_signed(&["127.0.0.1".into()]).expect("cert");
-    let certs = ss.identity.certs.clone();
+    let id = reseetz_tls::self_signed(&["127.0.0.1".into()]).expect("cert");
+    let certs = id.certs.clone();
     let fake = Fake::default();
     let app = Router::new().route("/v1/waiting", axum::routing::post(waiting)).fallback(fake_provider).with_state(fake.clone());
-    let (upstream, stop_upstream) = spawn(app, Some(reseetz_tls::server_config(ss.identity, alpn).expect("tls"))).await;
+    let (upstream, stop_upstream) = spawn(app, Some(reseetz_tls::server_config(id, alpn).expect("tls"))).await;
     let trust = reseetz_tls::ClientOptions { trust: reseetz_tls::Trust::Custom(certs), ..Default::default() };
     let mut up = Upstream::new(&format!("https://{upstream}"), trust).expect("upstream");
     if let Some(c) = capturer {
@@ -406,9 +406,9 @@ async fn recorded_stream_passes_through_byte_for_byte_over_h2c() {
 #[tokio::test]
 async fn a_tls_listener_negotiates_h2_by_alpn_and_falls_back_to_http1() {
     let h = harness(&[reseetz_tls::ALPN_H2]).await;
-    let ss = reseetz_tls::self_signed(&["127.0.0.1".into()]).expect("cert");
-    let trust = reseetz_tls::Trust::Custom(ss.identity.certs.clone());
-    let tls = reseetz_tls::server_config(ss.identity, &[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11]).expect("tls");
+    let id = reseetz_tls::self_signed(&["127.0.0.1".into()]).expect("cert");
+    let trust = reseetz_tls::Trust::Custom(id.certs.clone());
+    let tls = reseetz_tls::server_config(id, &[reseetz_tls::ALPN_H2, reseetz_tls::ALPN_HTTP11]).expect("tls");
     let (proxy, _stop) = spawn_proxy(proxy::router(h.up.clone()), Some(tls)).await;
 
     let connect = async |trust: reseetz_tls::Trust, alpn: &[&[u8]]| {

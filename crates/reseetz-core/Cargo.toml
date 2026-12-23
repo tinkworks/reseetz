@@ -1,6 +1,6 @@
 [package]
 name = "reseetz-core"
-description = "Dependency-light building blocks: clock, ids, retry, circuit breaker, rate limit, kv, event bus, pagination."
+description = "Building blocks without dependencies: clock, waiting on a condition, duration parsing."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,18 +13,6 @@ publish.workspace = true
 [lib]
 # Doctests compile and link one binary per example; unit tests cover the same ground far faster.
 doctest = false
-
-[dependencies]
-base64.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-
-[dev-dependencies]
-tear-pbt.workspace = true
-
-# `quota`'s model tests: RUSTFLAGS="--cfg loom" cargo test -p reseetz-core --lib quota::
-[target.'cfg(loom)'.dev-dependencies]
-loom.workspace = true
 
 [lints]
 workspace = true
