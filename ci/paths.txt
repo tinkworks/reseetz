@@ -20,9 +20,6 @@
 #   kani     every crate's Kani harnesses (what a change to the tool or its runner must re-check)
 #   cargo    locally: fmt, clippy, doc, unsafe, shear and the tests
 #   deny     locally: the dependency policy (and shear)
-#   types    locally: whether the generated TypeScript types are current
-#   desktop  locally: fmt, clippy and the tests of the second workspace, and unsafe
-#   web      locally: the web checks
 #   unsafe   locally: the unsafe-boundary check
 #   prepush  locally: the gate's own tests
 #
@@ -43,24 +40,20 @@ ci/paths.txt                    rust release prepush
 scripts/verify.sh               rust tla loom kani
 
 # Manifests: every Cargo.toml is Rust (a separate workspace's too).
-Cargo.toml                      rust release loom cargo deny types
-Cargo.lock                      rust release loom cargo deny types
-crates/reseetz-core/Cargo.toml       rust release cargo deny types
-crates/reseetz-server/Cargo.toml     rust release cargo deny types
+Cargo.toml                      rust release loom cargo deny
+Cargo.lock                      rust release loom cargo deny
 crates/*/Cargo.toml             rust release cargo deny
 apps/*/Cargo.toml               rust release cargo deny
 */Cargo.toml                    rust release
 
-# The workspace's code. reseetz-core and reseetz-server hold the types TypeScript is generated from.
+# The workspace's code.
 crates/reseetz-testkit/*             rust release cargo
 apps/reseetz/tests/*                 rust release cargo
-crates/reseetz-core/*                rust cargo types
-crates/reseetz-server/*              rust cargo types
 crates/*                        rust cargo
 apps/*                          rust cargo
-rust-toolchain.toml             rust release cargo desktop
-rustfmt.toml                    rust cargo desktop
-clippy.toml                     rust cargo desktop
+rust-toolchain.toml             rust release cargo
+rustfmt.toml                    rust cargo
+clippy.toml                     rust cargo
 .cargo/*                        rust cargo
 .config/nextest.toml            rust release cargo
 deny.toml                       rust deny

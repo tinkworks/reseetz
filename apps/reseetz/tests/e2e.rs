@@ -1043,9 +1043,16 @@ impl FakeProvider {
 fn proxy_command(home: &std::path::Path, args: &[&std::ffi::OsStr]) -> std::process::Command {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"));
     cmd.arg("proxy").args(args).args(["--log-format", "json"]).env("HOME", home);
-    for var in
-        ["RESEETZ_LISTEN", "RESEETZ_UPSTREAM", "RESEETZ_KEY_FILE", "RESEETZ_RECEIPT_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "RUST_LOG"]
-    {
+    for var in [
+        "RESEETZ_LISTEN",
+        "RESEETZ_UPSTREAM",
+        "RESEETZ_KEY_FILE",
+        "RESEETZ_RECEIPT_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "RUST_LOG",
+        OTLP_VAR,
+    ] {
         cmd.env_remove(var);
     }
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -1247,6 +1254,60 @@ fn proxy_refuses_bad_settings_before_it_listens() {
     assert!(provider.seen.lock().expect("seen").is_empty(), "nothing was forwarded");
 }
 
+/// The standard variable for an OpenTelemetry collector, which `--otlp-endpoint` read too.
+#[cfg(unix)]
+const OTLP_VAR: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
+
+/// `--otlp-endpoint` is gone: every command refuses it by name, as a usage error, instead of ignoring it.
+#[test]
+fn the_removed_otlp_flag_is_refused_by_every_command() {
+    for command in [&["proxy"][..], &["key", "show"], &["verify", "x.receipt"]] {
+        let mut args = vec!["--otlp-endpoint", "http://127.0.0.1:4318"];
+        args.extend(command);
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz")).args(&args).output().expect("reseetz");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+        assert!(err.contains("unexpected argument '--otlp-endpoint'"), "{args:?}: {err}");
+    }
+}
+
+/// With the collector's variable set, the proxy warns that it exports no traces, before anything else it
+/// logs. An empty value is unset. A one-shot command prints the same with the variable as without it.
+#[cfg(unix)]
+#[test]
+fn an_otlp_endpoint_in_the_environment_is_warned_about_by_the_proxy_only() {
+    let dir = scratch("otlp-variable");
+    let missing = dir.join("no-key");
+    // The proxy stops at its missing key, so what it logs is all there is.
+    let proxy_log = |value: &str| {
+        let child = reseetz_testkit::spawn_group(
+            proxy_command(&dir, &["--listen".as_ref(), "127.0.0.1:0".as_ref(), "--key-file".as_ref(), missing.as_ref()])
+                .env(OTLP_VAR, value),
+        )
+        .expect("spawn reseetz proxy");
+        String::from_utf8(wait_capped(child, "a proxy without a key").stderr).expect("UTF-8")
+    };
+    let err = proxy_log("http://127.0.0.1:4318");
+    let first: Value = serde_json::from_str(err.lines().next().expect("a line")).unwrap_or_else(|e| panic!("{e}: {err}"));
+    assert_eq!(first["level"], "WARN", "{err}");
+    assert!(first["message"].as_str().is_some_and(|m| m.contains(OTLP_VAR) && m.contains("exports no traces")), "{err}");
+    let quiet = proxy_log("");
+    assert!(!quiet.contains(OTLP_VAR), "{quiet}");
+
+    let good = verify_receipt_file(&dir, "good.receipt", &golden_receipt_bytes("complete-exchange.hex"));
+    let verify = |value: Option<&str>| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"));
+        cmd.arg("verify").arg(&good).env_remove("RESEETZ_LOG_FORMAT").env_remove("RUST_LOG").env_remove(OTLP_VAR);
+        if let Some(value) = value {
+            cmd.env(OTLP_VAR, value);
+        }
+        let out = cmd.output().expect("reseetz verify");
+        assert!(out.status.success(), "{}", verify_output_text(&out));
+        (out.stdout, out.stderr)
+    };
+    assert_eq!(verify(Some("http://127.0.0.1:4318")), verify(None));
+}
+
 /// `reseetz proxy --help` lists every flag and its variable, and no flag takes the key itself.
 #[test]
 fn proxy_help_lists_every_flag() {
@@ -1278,7 +1339,7 @@ fn proxy_help_lists_every_flag() {
 fn verify_command(args: &[&std::ffi::OsStr]) -> std::process::Output {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_reseetz"));
     cmd.arg("verify").args(args).stdin(std::process::Stdio::null());
-    for var in ["RESEETZ_LOG_FORMAT", "RUST_LOG", "OTEL_EXPORTER_OTLP_ENDPOINT"] {
+    for var in ["RESEETZ_LOG_FORMAT", "RUST_LOG", OTLP_VAR] {
         cmd.env_remove(var);
     }
     cmd.output().expect("reseetz verify")

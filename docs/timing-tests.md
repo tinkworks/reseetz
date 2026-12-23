@@ -1,7 +1,7 @@
 # Timing tests that survive a loaded host
 
 Most tests here never wait: time goes through `reseetz_core::clock::Clock` and sleeps through
-`reseetz_core::retry::Sleeper`, so tests drive a fake. This page is for the tests that can't: real
+`reseetz_core::wait::Sleeper`, so tests drive a fake. This page is for the tests that can't: real
 threads, sockets, processes and file descriptors. They run on CI runners shared with other jobs
 and on laptops running many worktrees, where a thread can be descheduled for seconds. They have to
 pass there too, and fail only when the code is wrong.

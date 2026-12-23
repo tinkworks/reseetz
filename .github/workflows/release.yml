@@ -179,7 +179,7 @@ jobs:
           # Static CRT: no VC++ redistributable needed on the user's machine.
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: cargo build --locked --profile dist -p reseetz --features full --target "$TARGET"
+        run: cargo build --locked --profile dist -p reseetz --target "$TARGET"
       # install-action unpacks the Windows build with unzip, which windows-2025 images stopped
       # shipping (image 20261207); Chocolatey is on the image.
       - name: unzip for install-action
@@ -195,7 +195,7 @@ jobs:
       - name: SBOM (CycloneDX, this target's dependency graph)
         run: |
           set -euo pipefail
-          cargo cyclonedx --manifest-path apps/reseetz/Cargo.toml --format json --target "$TARGET" --features full --override-filename sbom -q
+          cargo cyclonedx --manifest-path apps/reseetz/Cargo.toml --format json --target "$TARGET" --override-filename sbom -q
           mkdir -p dist
           cp apps/reseetz/sbom.json "dist/reseetz-${LABEL}-${TARGET}.cdx.json"
       - name: Package

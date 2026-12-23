@@ -1,6 +1,6 @@
 [package]
 name = "reseetz-telemetry"
-description = "Logging (text/JSON) and optional OpenTelemetry tracing (feature `otel`)."
+description = "Logging, as text or JSON."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,19 +16,9 @@ doctest = false
 [lints]
 workspace = true
 
-[features]
-# OTLP trace export. Off by default: it adds prost and the OTel SDK.
-otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:opentelemetry-http", "dep:tracing-opentelemetry"]
-
 [dependencies]
 thiserror.workspace = true
-tracing.workspace = true
 tracing-subscriber.workspace = true
-opentelemetry = { workspace = true, optional = true }
-opentelemetry_sdk = { workspace = true, optional = true }
-opentelemetry-otlp = { workspace = true, optional = true }
-opentelemetry-http = { workspace = true, optional = true }
-tracing-opentelemetry = { workspace = true, optional = true }
 
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]

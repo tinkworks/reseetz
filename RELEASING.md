@@ -72,7 +72,7 @@ Merging the release PR to `main` starts the Release workflow in release mode. It
 setup (as an error), that the commit is on `main`, and waits up to 20 minutes for CI to pass on that
 commit. Then:
 
-- `build-cli` builds the `dist` profile of `reseetz` with `--features full` for seven targets
+- `build-cli` builds the `dist` profile of `reseetz` for seven targets
   (`x86_64`/`aarch64` Linux gnu and musl, `x86_64`/`aarch64` macOS, `x86_64` Windows MSVC), writes a
   CycloneDX SBOM per target, and `scripts/release/package-cli.sh` packages each as
   `reseetz-<version>-<target>.tar.gz` (`.zip` on Windows) with one top-level directory holding the

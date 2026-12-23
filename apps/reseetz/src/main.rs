@@ -13,10 +13,6 @@ struct Cli {
     /// Log format: `text` (human) or `json` (one object per line).
     #[arg(long, global = true, env = "RESEETZ_LOG_FORMAT", default_value = "text")]
     log_format: reseetz_telemetry::LogFormat,
-    /// Export traces over OTLP/HTTP to this collector (e.g. <http://localhost:4318>). Needs a build
-    /// with `--features otel`.
-    #[arg(long, global = true, env = "OTEL_EXPORTER_OTLP_ENDPOINT")]
-    otlp_endpoint: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -34,34 +30,25 @@ enum Command {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    let telemetry = reseetz_telemetry::Config {
-        filter: cli.log.clone(),
-        format: cli.log_format,
-        otlp_endpoint: cli.otlp_endpoint.clone(),
-        service_name: "reseetz".into(),
-    };
+    reseetz_telemetry::init(&reseetz_telemetry::Config { filter: cli.log, format: cli.log_format })?;
 
     match cli.command {
         Command::Proxy(a) => {
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-            rt.block_on(async move {
-                // Inside the runtime: the OTLP exporter sends spans on it. The guard flushes on exit.
-                let _guard = reseetz_telemetry::init(&telemetry)?;
-                cmd::proxy::run(a).await
-            })
+            warn_no_traces();
+            tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(cmd::proxy::run(a))
         }
-        Command::Key(c) => {
-            let _guard = init_offline(telemetry)?;
-            cmd::key::run(c)
-        }
-        Command::Verify(a) => {
-            let _guard = init_offline(telemetry)?;
-            cmd::verify::run(a)
-        }
+        Command::Key(c) => cmd::key::run(c),
+        Command::Verify(a) => cmd::verify::run(a),
     }
 }
 
-/// Logging for the synchronous commands: they build no runtime and never export traces.
-fn init_offline(telemetry: reseetz_telemetry::Config) -> Result<reseetz_telemetry::Guard, reseetz_telemetry::Error> {
-    reseetz_telemetry::init(&reseetz_telemetry::Config { otlp_endpoint: None, ..telemetry })
+/// The proxy exports no traces. Whoever starts it with the standard variable for an OpenTelemetry
+/// collector is told so, rather than left waiting for them. An empty value means unset, as
+/// OpenTelemetry has it. The one-shot commands never exported any and say nothing: the variable is
+/// often set for another program.
+fn warn_no_traces() {
+    const VAR: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
+    if std::env::var_os(VAR).is_some_and(|v| !v.is_empty()) {
+        tracing::warn!("{VAR} is set, but reseetz exports no traces; it only writes logs");
+    }
 }

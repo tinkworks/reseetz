@@ -169,8 +169,8 @@ mod tests {
     use tokio::sync::oneshot;
 
     fn tls() -> Arc<reseetz_tls::rustls::ServerConfig> {
-        let ss = reseetz_tls::self_signed(&["localhost".into()]).expect("cert");
-        reseetz_tls::server_config(ss.identity, &[reseetz_tls::ALPN_HTTP11]).expect("tls")
+        let id = reseetz_tls::self_signed(&["localhost".into()]).expect("cert");
+        reseetz_tls::server_config(id, &[reseetz_tls::ALPN_HTTP11]).expect("tls")
     }
 
     /// Runs `serve_proxy` on `bind`: the refusal if there is one, `Ok` once a started server is told to stop.

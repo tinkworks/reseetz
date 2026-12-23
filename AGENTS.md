@@ -43,8 +43,7 @@ mek's server.
 6. Verification: fuzzing, tear, TLA+ and Lean of the receipt protocol.
 
 The template's server, commands and their crates are cut. What stays of it: its CI and release scripts,
-`scripts/template/` (brings in later template changes), the `bazel` and `fuzz` components (wanted), and
-the small building blocks in `reseetz-core`, of which the proxy uses the clock and duration parsing.
+`scripts/template/` (brings in later template changes), and the `bazel` and `fuzz` components (wanted).
 
 ## Working rules
 
@@ -60,7 +59,7 @@ the small building blocks in `reseetz-core`, of which the proxy uses the clock a
   `changelog.d/README.md`); never edit `CHANGELOG.md` directly. The `Changelog` check fails a PR
   that changes shipped code without one, unless labeled `no-changelog`. `make release
   VERSION=X.Y.Z` folds them in and opens the release PR; merging it publishes.
-- Time goes through `reseetz_core::clock::Clock`, sleeps in retry through `Sleeper`: tests use fakes,
+- Time goes through `reseetz_core::clock::Clock`, sleeps through `Sleeper`: tests use fakes,
   never real waits. Clippy checks it (`clippy.toml`).
 - Tests that need real threads, sockets or processes follow `docs/timing-tests.md`: wait on the
   event (`reseetz_core::wait::until`) with wall time only as a generous cap, never assert absolute
@@ -151,7 +150,7 @@ Keep them thin: logic stays in safe crates. None yet; to add one, follow `docs/u
 
 ## Map
 
-- `crates/reseetz-core` — clock, idgen, random, retry, circuitbreaker, ratelimit, kv, eventbus, paginator, stats, wait.
+- `crates/reseetz-core` — the clock, waiting on a condition (`wait`), duration parsing (`stats`).
 - `crates/reseetz-attest` — pre-push attestations: tree key, signed statement, signer allowlist, verify; the `reseetz-attest` binary (docs/attest.md).
 - `crates/reseetz-testkit` — test support (dev-dependency only): `Scratch` directories removed on drop.
 - `crates/reseetz-classify` — CI change classifier (the path rules of `ci/paths.txt`, which `prepush.sh` runs through its `needs` command), per-job inputs, audit of files tests read (`ci/runtime-reads.txt`), and of an strace log of a test run (`trace.rs`, `reads.yml` on main).
@@ -159,8 +158,8 @@ Keep them thin: logic stays in safe crates. None yet; to add one, follow `docs/u
 - `crates/reseetz-receipt` — receipt format v1 (docs/receipt.md): build, strictly parse and verify signed receipts, per-part commitments; `check`: check receipts, a local check's signed result for CI to reuse (docs/check-receipt.md); `attach`: the signed binding of receipts to one commit (docs/attachment.md).
 - `crates/reseetz-server` — Messages API pass-through proxy (`proxy.rs`), capture (`capture.rs`), the cut into parts (`cut.rs`), capture-time receipt signing (`signing.rs`), serve loop (`serve.rs`), the proxy inside another program (`embed.rs`).
 - `crates/reseetz-client` — the proxy's connection to the provider: TCP+TLS `Connector` (ALPN h2), `Timeouts`.
-- `crates/reseetz-telemetry` — logs (text or JSON), OpenTelemetry export (feature `otel`).
-- `apps/reseetz` — CLI; one module per subcommand under `src/cmd/`. Features: `otel`, and `full` (what releases ship).
+- `crates/reseetz-telemetry` — logs (text or JSON).
+- `apps/reseetz` — CLI; one module per subcommand under `src/cmd/`.
 - `scripts/template/strip.py` — drops optional components (`--list`); their lines carry `strip:<component>` markers or are edits in `strip.py`, and `strip-check.sh` fails on a leftover (docs/strip.md).
 - `scripts/prepush.sh` — the pre-push gate: CI's commands for what changed (hook: `make hooks`).
 - `fuzz/` — cargo-fuzz targets for the network parsers: own workspace, pinned nightly (docs/fuzzing.md).

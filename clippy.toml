@@ -9,7 +9,7 @@ msrv = "1.100"
 # is greppable and argued in review. `allow-invalid` keeps crates built without tokio's `process` or
 # `time` feature from warning that the path does not resolve.
 disallowed-methods = [
-    { path = "std::thread::sleep", reason = "wait on the event (a channel, a readiness signal, a deadline), or inject `reseetz_core::retry::Sleeper`" },
+    { path = "std::thread::sleep", reason = "wait on the event (a channel, a readiness signal, a deadline), or inject `reseetz_core::wait::Sleeper`" },
     { path = "std::process::Command::new", reason = "use the syscall or library the data comes from, or keep one long-lived child instead of spawning per call" },
     { path = "tokio::process::Command::new", allow-invalid = true, reason = "use the syscall or library the data comes from, or keep one long-lived child instead of spawning per call" },
     # Test scratch: a hand-made temp dir is keyed on the process id (reused by a later run) and
@@ -18,5 +18,5 @@ disallowed-methods = [
     # A test can't move the real clock: it would have to wait, and a loaded host makes that flaky.
     { path = "std::time::Instant::now", reason = "read an injected `reseetz_core::clock::Clock` (`now`), so a test can move the time" },
     { path = "std::time::SystemTime::now", reason = "read an injected `reseetz_core::clock::Clock` (`unix`), so a test can set the time" },
-    { path = "tokio::time::sleep", allow-invalid = true, reason = "wait on the event (`tokio::time::timeout` caps it, `reseetz_core::wait::until` polls for it), or inject `reseetz_core::retry::Sleeper`" },
+    { path = "tokio::time::sleep", allow-invalid = true, reason = "wait on the event (`tokio::time::timeout` caps it, `reseetz_core::wait::until` polls for it), or inject `reseetz_core::wait::Sleeper`" },
 ]

@@ -6,4 +6,4 @@
     `/api/`. The proxy never answered them: it forwards every path to the provider.
   - The container image starts `reseetz` instead of `reseetz serve`, so name the command
     (`docker run --network host ... proxy`), and it no longer exposes port 8080 or sets `RESEETZ_ADDR`.
-  - Build features `postgres` and `valkey`; `full`, which releases ship, is `otel` alone.
+  - Build features `postgres` and `valkey`.

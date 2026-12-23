@@ -14,11 +14,11 @@ pub use stream::{CONNECT_TIMEOUT, Conn, Stream, Timeouts};
 
 use std::time::Duration;
 
-/// [`reseetz_core::retry::Sleeper`] on the tokio timer.
+/// [`reseetz_core::wait::Sleeper`] on the tokio timer.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TokioSleeper;
 
-impl reseetz_core::retry::Sleeper for TokioSleeper {
+impl reseetz_core::wait::Sleeper for TokioSleeper {
     #[expect(clippy::disallowed_methods, reason = "this is the real `Sleeper` that other code is handed")]
     fn sleep(&self, d: Duration) -> impl std::future::Future<Output = ()> + Send {
         tokio::time::sleep(d)

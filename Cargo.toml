@@ -37,7 +37,6 @@ reseetz-receipt = { path = "crates/reseetz-receipt", version = "=0.1.0" }
 
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio"] }
-base64 = "0.23"
 bytes = "1"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "env"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
@@ -46,7 +45,7 @@ http-body = "1"
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "client", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio", "server-auto", "server-graceful", "service", "client-legacy", "http1", "http2"] }
-rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 ring = "0.17"
 rustix = { version = "1", default-features = false, features = ["std", "fs", "process"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
@@ -59,21 +58,12 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi", "std", "json", "registry"] }
-# OpenTelemetry: only compiled with the `otel` feature (OTLP over HTTP via hyper; no tonic, no reqwest).
-opentelemetry = { version = "0.33", default-features = false, features = ["trace"] }
-opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "rt-tokio", "experimental_trace_batch_span_processor_with_async_runtime"] }
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "hyper-client", "trace"] }
-opentelemetry-http = { version = "0.33", default-features = false }
-tracing-opentelemetry = { version = "0.34", default-features = false }
 webpki-roots = "1"
 zeroize = { version = "1", default-features = false, features = ["alloc"] }
 # Property and model tests (dev-dependency only): tear's engine, with shrinking and `tpbt2_`
 # replay tokens (docs/development.md#property-and-model-tests). Not on crates.io: pinned to a
 # commit, and Dependabot bumps the rev. Dev-dependencies without a version are dropped on publish.
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "74fd1de97271b8ad097bddf847905281b6650e6b" }
-# Model checking of the few lock-free protocols (docs/verification.md): a dev-dependency only under
-# RUSTFLAGS="--cfg loom", so ordinary builds never compile it.
-loom = { version = "0.7", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -103,7 +93,7 @@ await_holding_lock = "deny"
 allow_attributes_without_reason = "deny"
 allow_attributes = "warn"
 pedantic = { level = "warn", priority = -1 }
-# Types are named for their module's domain (`retry::Policy`, `kv::Store`); repetition is fine.
+# Types are named for their module's domain (`wait::Budget`, `clock::Clock`); repetition is fine.
 module_name_repetitions = "allow"
 # Would put #[must_use] on nearly every getter; builders opt in where dropping is a bug.
 must_use_candidate = "allow"

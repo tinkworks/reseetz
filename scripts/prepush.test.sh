@@ -19,7 +19,7 @@ fake_classify() {
   local path needs
   while IFS= read -r path; do
     case "$path" in
-      Cargo.toml | Cargo.lock | crates/*/Cargo.toml | apps/*/Cargo.toml) needs="rust release loom cargo deny types" ;;
+      Cargo.toml | Cargo.lock | crates/*/Cargo.toml | apps/*/Cargo.toml) needs="rust release loom cargo deny" ;;
       deny.toml) needs="rust deny" ;;
       crates/* | apps/* | *.rs) needs="rust cargo" ;;
       README.md | AGENTS.md | CONTRIBUTING.md | docs/benchmarks.md | .github/workflows/release.yml) needs="rust" ;;
@@ -57,7 +57,7 @@ expect_plan "repo-rules test" normal docs/benchmarks.md
 expect_plan "repo-rules test" normal .github/workflows/release.yml
 expect_plan "repo-rules test" normal CONTRIBUTING.md
 
-# A Rust change outside the DTO crates: fmt, both clippy passes, tests; no deny, types, web.
+# A Rust change: fmt, both clippy passes, tests; no deny.
 expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal crates/reseetz-tls/src/lib.rs
 expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" normal apps/reseetz/src/cmd/proxy.rs
 
@@ -65,8 +65,6 @@ expect_plan "fmt unsafe repo-rules shear clippy clippy-all-features doc test" no
 # Dependency changes add the dependency policy.
 expect_plan "fmt unsafe repo-rules lock-rules deny shear clippy clippy-all-features doc test" normal crates/reseetz-tls/Cargo.toml
 expect_plan "repo-rules lock-rules deny shear test" normal deny.toml
-
-# Web and desktop only run their own steps.
 
 # The unsafe-boundary list (repo-rules.toml) and its checker plan the unsafe check. No test reads
 # either, so the tests don't run.

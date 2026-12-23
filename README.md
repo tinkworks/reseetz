@@ -57,13 +57,13 @@ what stops each attack, and what they do not show.
 
 | Path | What |
 | --- | --- |
-| `crates/reseetz-core` | Clock, id generators, retry, rate limiter and other small building blocks. |
+| `crates/reseetz-core` | The clock, waiting on a condition, and duration parsing. |
 | `crates/reseetz-attest` | Ed25519 signed attestations and a signer allowlist ([docs/attest.md](docs/attest.md)). |
 | `crates/reseetz-tls` | rustls configs on the `ring` provider; the user signing key ([docs/signing-key.md](docs/signing-key.md)). |
 | `crates/reseetz-receipt` | Receipt formats 1 to 3: signed receipts, strictly parsed and verified offline ([docs/receipt.md](docs/receipt.md)). |
 | `crates/reseetz-server` | The Messages proxy, capture and signing; `ProxyServer` embeds it in another program ([docs/proxy.md](docs/proxy.md)). |
 | `crates/reseetz-client` | The proxy's connection to the provider: TCP and rustls with ALPN and timeouts. |
-| `crates/reseetz-telemetry` | Logs as text or JSON, and OpenTelemetry export (feature `otel`). |
+| `crates/reseetz-telemetry` | Logs as text or JSON. |
 | `apps/reseetz` | The CLI: `proxy`, `verify` and `key`. |
 
 ## Commands
