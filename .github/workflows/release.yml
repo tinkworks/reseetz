@@ -432,8 +432,8 @@ jobs:
           plan=$(scripts/ci/pinned-binary.sh tinkworks/release-plan)
           "$plan" publish package
 
-  # Draft → upload → attest → verify → publish. Re-runs are idempotent: an existing draft gets
-  # `upload --clobber`, an already-published release is left alone, and its files take the place of
+  # Attest → verify → draft → upload → publish. Re-runs are idempotent: a run publishes only a draft it made
+  # itself, an already-published release is left alone, and its files take the place of
   # the ones just built. `published-dist` is what people download: the jobs after this one take
   # checksums from it, never from `release-dist`.
   # A draft has no tag: publishing it creates vX.Y.Z at the released commit (a pushed tag is kept).
@@ -447,6 +447,10 @@ jobs:
     if: ${{ !cancelled() && !failure() && needs.verify.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # One run at a time looks at the releases and publishes. Of several that wait, GitHub keeps the last and
+    # cancels the others: rerun those.
+    concurrency:
+      group: release-publish
     environment: release
     permissions:
       contents: write
@@ -480,7 +484,14 @@ jobs:
             --jq '.[] | select(.tag_name == env.TAG) | .draft' 2>"$RUNNER_TEMP/view") || {
             echo "::error::can't tell whether $TAG is published: $(tr '\n' ' ' <"$RUNNER_TEMP/view")"; exit 1; }
           if [[ "$is_draft" != *false* ]]; then echo "$TAG isn't published yet"; exit 0; fi
-          gh release download "$TAG" --dir published
+          tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          [[ "$tagged" == "$SHA" ]] || { echo "::error::$TAG is published on $tagged, not on the released commit $SHA"; exit 1; }
+          # Not `gh release download`: with a draft of the same tag left over, it can take the draft's files.
+          mkdir published
+          assets=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | "\(.id) \(.name)"')
+          while read -r id file; do
+            gh api -H "Accept: application/octet-stream" "repos/$GH_REPO/releases/assets/$id" </dev/null >"published/$file"
+          done <<<"$assets"
           (cd published && sha256sum --check --strict --quiet SHA256SUMS) || {
             echo "::error::the published files of $TAG don't match their own SHA256SUMS"; exit 1; }
           if cmp -s dist/SHA256SUMS published/SHA256SUMS; then
@@ -508,29 +519,46 @@ jobs:
       - name: Release notes
         if: steps.published.outputs.already != 'true'
         run: bash scripts/release/notes.sh "$TAG" "$SHA" > "$RUNNER_TEMP/notes.md"
-      - name: Draft, upload, verify, publish
+      # A draft that is there already is never used: its files can be another commit's. The new one is published by its
+      # id. Not by `gh release create` without --draft: if it can't read the answer, it deletes what it published.
+      - name: Verify, draft, upload, publish
         if: steps.published.outputs.already != 'true'
         run: |
           set -euo pipefail
-          # `true` for each draft of this tag. No answer stops the step: a second draft could be the one published.
-          is_draft=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name == env.TAG) | .draft')
-          if [[ "$is_draft" == *false* ]]; then
-            echo "::error::$TAG was published while this job ran: rerun the job"; exit 1
-          elif [[ "$is_draft" == true ]]; then
-            gh release upload "$TAG" dist/* --clobber
-          elif [[ -n "$is_draft" ]]; then
-            echo "::error::$TAG has more than one draft: delete them, then rerun the job"; exit 1
-          else
-            args=(--draft --target "$SHA" --title "reseetz $TAG" --notes-file "$RUNNER_TEMP/notes.md")
-            [[ "$PRERELEASE" == "true" ]] && args+=(--prerelease)
-            gh release create "$TAG" "${args[@]}" dist/*
-          fi
           gh attestation verify "dist/reseetz-${VERSION}-x86_64-unknown-linux-gnu.tar.gz" -R "$GH_REPO"
-          latest=--latest
-          [[ "$PRERELEASE" == "true" ]] && latest=--latest=false
-          gh release edit "$TAG" --draft=false "$latest"
-          tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
-          [[ "$tagged" == "$SHA" ]] || { echo "::error::$TAG points at $tagged, not the released commit $SHA"; exit 1; }
+          # Every release: its tag, and `draft`, `pre` or `stable`. No answer stops the step.
+          releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | "\(.tag_name) \(if .draft then "draft" elif .prerelease then "pre" else "stable" end)"')
+          if grep -qxF -e "$TAG pre" -e "$TAG stable" <<<"$releases"; then
+            echo "::error::$TAG was published while this job ran: rerun the job"; exit 1
+          fi
+          on_commit() {
+            local tagged
+            tagged=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+            [[ "$tagged" == "$SHA" ]] || { echo "::error::$TAG points at $tagged, not the released commit $SHA"; exit 1; }
+          }
+          # GitHub ignores --target when the tag exists.
+          tag=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[] | select(.ref == "refs/tags/" + env.TAG) | .ref')
+          if [[ -n "$tag" ]]; then on_commit; fi
+          args=(--draft --target "$SHA" --title "reseetz $TAG" --notes-file "$RUNNER_TEMP/notes.md")
+          # "Latest" on GitHub moves only forward, as the image tags do.
+          newest=$({ sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+) stable$/\1/p' <<<"$releases"; echo "$VERSION"; } | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+            latest=false
+          elif [[ "$newest" == "$VERSION" ]]; then
+            latest=true
+          else
+            latest=false
+          fi
+          url=$(gh release create "$TAG" "${args[@]}" dist/*)
+          id=$(URL=$url gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.html_url == env.URL) | .id')
+          [[ "$id" =~ ^[0-9]+$ ]] || { echo "::error::can't find the new draft $url: rerun the job"; exit 1; }
+          gh api -X PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f "make_latest=$latest" --jq '"published: " + .html_url'
+          on_commit
+          if grep -qxF "$TAG draft" <<<"$releases"; then
+            echo "::warning::there is still a draft of $TAG, from a run that was stopped or by hand: it wasn't used, delete it"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: published-dist
@@ -571,12 +599,16 @@ jobs:
           subject-path: dist/reseetz-${{ needs.verify.outputs.version }}-${{ matrix.target }}.${{ matrix.ext }}
           sbom-path: dist/reseetz-${{ needs.verify.outputs.version }}-${{ matrix.target }}.cdx.json
 
-  # Tags the per-arch digests as one index only after the GitHub release exists.
+  # Tags the per-arch digests as one index only after the GitHub release exists. `latest` and `X.Y` move only
+  # forward: to this version if no newer stable one (of X.Y) is published.
   ghcr:
     needs: [verify, release]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # One run at a time looks for a newer version and moves the tags, as in `release`.
+    concurrency:
+      group: release-image-tags
     environment: release
     permissions:
       contents: read
@@ -602,7 +634,27 @@ jobs:
         run: |
           set -euo pipefail
           tags=(-t "$IMAGE:$VERSION")
-          if [[ "$PRERELEASE" != "true" ]]; then tags+=(-t "$IMAGE:${VERSION%.*}" -t "$IMAGE:latest"); fi
+          if [[ "$PRERELEASE" != "true" ]]; then
+            published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' 2>"$RUNNER_TEMP/err") || {
+              echo "::error::can't tell which version is the newest, so nothing is tagged: $(tr '\n' ' ' <"$RUNNER_TEMP/err")"; exit 1; }
+            stable=$(sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' <<<"$published" | sort -t. -k1,1n -k2,2n -k3,3n)
+            grep -qxF "$VERSION" <<<"$stable" || {
+              echo "::error::v$VERSION isn't among the published stable releases, so nothing is tagged: rerun this job"; exit 1; }
+            minor=${VERSION%.*}
+            newest=$(tail -n 1 <<<"$stable")
+            newest_minor=$(grep "^${minor//./\\.}\." <<<"$stable" | tail -n 1)
+            if [[ "$newest_minor" == "$VERSION" ]]; then
+              tags+=(-t "$IMAGE:$minor")
+            else
+              echo "::warning::$newest_minor is published: the image tag $minor isn't moved to $VERSION"
+            fi
+            if [[ "$newest" == "$VERSION" ]]; then
+              tags+=(-t "$IMAGE:latest")
+            else
+              echo "::warning::$newest is published: the image tag latest isn't moved to $VERSION"
+            fi
+          fi
           sources=()
           for f in digests/*; do sources+=("$IMAGE@$(cat "$f")"); done
           docker buildx imagetools create "${tags[@]}" \
