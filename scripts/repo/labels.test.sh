@@ -14,7 +14,7 @@ cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
   *"labels?per_page=100&page=1 "*)
-    printf 'bug\td73a4a\tSomething doesn'"'"'t work as documented\nBlocked\t000000\told\nquestion\tcccccc\tq\n' ;;
+    printf 'bug\td73a4a\tSomething isn'"'"'t working\nBlocked\t000000\told\nquestion\tcccccc\tq\n' ;;
   *"labels?per_page=100&page="*) ;;
   *) echo "$*" >>"$LOG" ;;
 esac

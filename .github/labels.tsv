@@ -1,13 +1,13 @@
 # Labels the template defines: name, color (hex, no #), description; tab-separated, sorted by name.
 # scripts/repo/labels.sh creates or updates them (never deletes a label). docs/triage.md says when
 # to use each; workflows read no-changelog (Changelog check) and breaking-change (CI semver job).
-blocked	b60205	Waits on another issue (link it as blocked-by) or an outside event, named in the issue
+blocked	b60205	Waits on other work (see blocked-by); do not dispatch
 breaking-change	d93f0b	Intended breaking API change: the CI semver job skips its check
-bug	d73a4a	Something doesn't work as documented
-enhancement	a2eeef	New capability, or a change to how the template works
-likely-done	0e8a16	Code or a merged PR seems to do it: verify against done-when, then close or narrow
-needs-decision	fbca04	An owner choice blocks it; the question is written in the issue
-needs-evidence	fef2c0	No measurement or reproduction yet; the issue says which is missing
-needs-plan	c5def5	The goal is clear but there are no steps or no done-when yet
+bug	d73a4a	Something isn't working
+enhancement	a2eeef	New feature or request
+likely-done	cccccc	Probably finished by merged work; confirm and close
+needs-decision	d93f0b	Blocked on an owner decision
+needs-evidence	e99695	Needs a measurement, repro or log before it can be acted on
+needs-plan	f9d0c4	Goal is clear; needs steps, acceptance criteria and files before work starts
 no-changelog	ededed	Changes shipped code but has nothing to tell users: the Changelog check passes
 tracking	5319e7	An epic: its parts are sub-issues
