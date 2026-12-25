@@ -141,6 +141,13 @@ scripts/ci/repo-rules.sh origin/main   # repo-rules.toml
 
 After any change: `cargo c && cargo lint && cargo t`. Before pushing: `scripts/prepush.sh`.
 
+A quicker check of only the crates a change touches (`cargo install one-unit --version 0.3.7 --locked`):
+`one-unit affected origin/main --ignore docs --ignore CHANGELOG.md --ignore changelog.d`.
+It lints the crates that use a changed crate but tests only the changed ones; CI still runs everything.
+Exit 125 is "can't tell", never "passed". A test that reads a file under an ignored path names it in its
+crate's `[package.metadata.one-unit] reads`.
+Main is red: `one-unit test <crate>::<target> <test> --range <green>..<red>` finds the commit.
+
 ## Unsafe boundaries
 
 The only crates allowed to use `unsafe` are the `allow` entries of the rule `unsafe` in

@@ -45,6 +45,12 @@ reseetz-testkit.workspace = true
 ring.workspace = true
 tracing-subscriber.workspace = true
 
+# What the tests read under a path that `one-unit affected` ignores (AGENTS.md, "Build & validate").
+[package.metadata.one-unit]
+reads = [
+    "../../docs/receipt-examples",
+]
+
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]
 all-features = true

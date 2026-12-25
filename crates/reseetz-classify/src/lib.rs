@@ -84,6 +84,49 @@ mod tests {
         assert!(shown.is_empty(), "a change to these skips the job that runs their reader:\n{}", shown.join("\n"));
     }
 
+    /// The strings of the `reads` list in a manifest's `[package.metadata.one-unit]` table.
+    fn one_unit_reads(manifest: &str) -> Vec<String> {
+        let Some((_, table)) = manifest.split_once("\n[package.metadata.one-unit]\n") else { return Vec::new() };
+        let table = table.split("\n[").next().unwrap_or(table);
+        let Some((_, list)) = table.split_once("reads = [") else { return Vec::new() };
+        let list = list.split(']').next().unwrap_or(list);
+        list.split('"').skip(1).step_by(2).map(str::to_owned).collect()
+    }
+
+    /// `one-unit affected`, as AGENTS.md gives it, skips a change under an `--ignore`d path, so a crate
+    /// that reads a file there names it in its manifest's `reads`: a change to it then tests the crate.
+    #[test]
+    fn one_unit_ignores_no_file_a_crate_reads() {
+        let root = repo_root();
+        let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"));
+        let agents = read("AGENTS.md");
+        let command = agents.split('`').find(|c| c.starts_with("one-unit affected ")).expect("AGENTS.md has the command");
+        let ignored: Vec<&str> = command.split(" --ignore ").skip(1).map(str::trim).collect();
+        assert!(ignored.contains(&"docs"), "the command's ignores: {ignored:?}");
+        let under = |path: &str, dir: &str| path == dir || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
+
+        let tracked = git::tracked(&root).unwrap_or_else(|e| panic!("{e}"));
+        let (all, _) = audit_checkout(&root).unwrap_or_else(|e| panic!("{e}"));
+        let mut checked = 0;
+        let mut missing = std::collections::BTreeSet::new();
+        // The declared reads name no crate; each one's comment says who reads it.
+        for r in all.iter().filter(|r| r.source != reads::DECLARED) {
+            let krate = reads::crate_of(&r.source, &tracked);
+            for path in reads::covered(&r.input, &tracked) {
+                if !ignored.iter().any(|i| under(&path, i)) {
+                    continue;
+                }
+                checked += 1;
+                let named = one_unit_reads(&read(&format!("{krate}/Cargo.toml")));
+                if !named.iter().filter_map(|n| reads::join(krate, n)).any(|n| under(&path, &n)) {
+                    missing.insert(format!("{krate}/Cargo.toml: {path}, read at {}:{}", r.source, r.line));
+                }
+            }
+        }
+        assert!(checked > 0, "the scan found the reads of docs/");
+        assert!(missing.is_empty(), "name these in `[package.metadata.one-unit] reads`: {missing:#?}");
+    }
+
     /// Whether `text` names the file `name`, not as part of a longer name. Comment lines don't count.
     fn names(text: &str, name: &str) -> bool {
         let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
