@@ -51,6 +51,13 @@ pkg-fmt = "tgz"
 pkg-url = "{ repo }/releases/download/v{ version }/reseetz-{ version }-{ target }.zip"
 pkg-fmt = "zip"
 
+# What the tests read under a path that `one-unit affected` ignores (AGENTS.md, "Build & validate").
+[package.metadata.one-unit]
+reads = [
+    "../../docs/benchmarks.md",
+    "../../docs/receipt-examples",
+]
+
 # docs.rs: document every feature, with feature badges on gated items.
 [package.metadata.docs.rs]
 all-features = true
