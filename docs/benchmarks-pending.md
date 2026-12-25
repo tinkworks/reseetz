@@ -8,4 +8,4 @@ a conflict, and union keeps both sides' lines, which is only safe for that shape
 a row, delete its bullet.
 
 The template's own bullets were deleted with its measurement rows.
-- Receipts per second with many exchanges at once, now that each receipt waits for one full flush under the chain lock (B3), and whether group commit is needed.
+- Receipts per second with many exchanges at once on macOS (`M1`), where each receipt waits for one `F_FULLFSYNC` under the chain lock (B3), and whether group commit is needed there. On `M3` (Linux) it is not (B21, B23).
