@@ -1,0 +1,5 @@
+# zizmor (scripts/lint.sh, and mek's shellLint, which has no --min-severity).
+rules:
+  # Low, a matter of style: `$/...` for `./...` in `uses:`.
+  self-repository:
+    disable: true

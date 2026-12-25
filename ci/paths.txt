@@ -86,6 +86,7 @@ repo-rules.toml                 unsafe
 .github/workflows/*             -
 .github/ISSUE_TEMPLATE/*        -
 .github/dependabot.yml          -
+.github/zizmor.yml              -
 .github/CODEOWNERS              -
 .github/labels.tsv              -
 .github/home-repository         -

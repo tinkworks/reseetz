@@ -727,7 +727,18 @@ fn license_is_one_choice_everywhere() {
         other => panic!("license {other:?}: this test knows MIT, Apache-2.0, MIT OR Apache-2.0 and FSL-1.1-ALv2"),
     };
 
-    let tracked = git(&root, &["ls-files"]);
+    // mek's machines test an archive of the commit, with no `.git`: there, every file outside `target`.
+    let tracked = if root.join(".git").exists() {
+        git(&root, &["ls-files"])
+    } else {
+        let find = std::process::Command::new("find")
+            .args([".", "-name", "target", "-prune", "-o", "!", "-type", "d", "-print"])
+            .current_dir(&root)
+            .output()
+            .expect("run find");
+        assert!(find.status.success(), "find: {}", String::from_utf8_lossy(&find.stderr));
+        String::from_utf8_lossy(&find.stdout).lines().map(|l| format!("{}\n", l.trim_start_matches("./"))).collect()
+    };
     let mut crate_dirs = std::collections::BTreeMap::<&str, Vec<&str>>::new();
     for path in tracked.lines() {
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));

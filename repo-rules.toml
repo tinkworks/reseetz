@@ -134,3 +134,10 @@ file = "Makefile"
 pattern = '^COVERAGE_FLOOR := (\d+)'
 may = "rise"
 
+[[agree]]
+id = "mek-coverage-floor"
+why = "mek's shadow coverage job holds the floor `make coverage` does"
+at = [
+    { file = "Makefile", pattern = '^COVERAGE_FLOOR := (\d+)' },
+    { file = "mek/pull-request.js", pattern = '^  coverage\(\{.*\bfloor: (\d+)' },
+]
