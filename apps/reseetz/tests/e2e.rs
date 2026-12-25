@@ -1211,7 +1211,7 @@ fn proxy_forwards_an_agent_request_and_stops_cleanly_on_sigterm() {
 /// `verify --chain` on the directory it leaves reports the same file and sequence, and the gap.
 #[cfg(unix)]
 #[test]
-fn a_torn_receipt_shows_in_the_proxys_start_up_line_and_in_verify_chain() {
+fn a_torn_receipt_shows_in_the_proxy_start_up_line_and_in_verify_chain() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = scratch("proxy-torn");
     let key = proxy_key(&dir);
