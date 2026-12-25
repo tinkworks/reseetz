@@ -90,6 +90,8 @@ in-memory capture store still had room for the capture: the receipt file is the 
 Each receipt and its salts file are fsynced, and the directory after them, before the receipt
 counts as written ([receipt.md](receipt.md#restart-after-a-crash)); a restart after a crash skips a
 newest receipt that does not verify, logs its sequence, and chains from the last one that does.
+The `proxy listening` line then says how many it skipped (`skipped_receipts` in JSON logs) and which,
+and `reseetz verify --chain <receipt-dir>` reports the same files.
 Signing never changes or fails the exchange.
 
 Each receipt is two files, named by a sequence number zero-padded to 20 digits and never

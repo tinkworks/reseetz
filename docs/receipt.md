@@ -275,6 +275,11 @@ after both links (`F_FULLFSYNC` on macOS; on Windows there is no directory fsync
 can still lose the newest name). A crash before that returns can still leave the newest receipt
 empty, cut short or missing, and so can any file damaged later.
 
+If the directory fsync fails, the write fails: both files are removed and the directory is fsynced
+again, so a crash right after cannot bring them back. If that second fsync fails too, a crash can
+still bring the receipt back. When a later receipt was written before the crash, both link to the same
+predecessor, and the chain check reports a broken `prev` link at the later one: it shows, it is not hidden.
+
 A restarted writer therefore does not trust the highest-numbered file. It walks the receipts from
 the highest sequence down and links to the first that verifies: it parses (format and signature),
 is chained, and carries the `seq` its file name says. Each receipt above it is **skipped**: logged
@@ -314,7 +319,8 @@ reported as a recorded gap after the previous `seq` (for a run's first receipt, 
 or before genesis at `seq` 0), with a total across the run. Recorded gaps are reported, not
 invalidating: they are the writer's own honest account of exchanges the store refused, and a run
 carrying them is still a chain. The library's `verify_chain` returns this report; `reseetz
-verify --chain <dir>` reads a directory's `*.receipt` files in file-name order and prints it.
+verify --chain <dir>` reads a directory's `*.receipt` files in file-name order and prints it. A file
+that does not verify is reported with its `seq` and left out of the run, and the command fails.
 
 Chaining shows a dropped receipt **inside** a chain a verifier is given. It does not stop a user
 starting a new chain, signing with a second key, or bypassing reseetz altogether (see

@@ -1116,49 +1116,68 @@ fn agent_request(addr: SocketAddr, api_key: &str, body: &str) -> String {
     resp
 }
 
+/// A `reseetz proxy` that is listening, and what it has logged so far.
+#[cfg(unix)]
+struct RunningProxy {
+    child: reseetz_testkit::GroupChild,
+    addr: SocketAddr,
+    lines: std::sync::mpsc::Receiver<String>,
+    reader: std::thread::JoinHandle<()>,
+    log: Vec<String>,
+}
+
+#[cfg(unix)]
+impl RunningProxy {
+    /// Starts the proxy on a free loopback port and waits for its "listening" line, the last in `log`.
+    fn start(home: &std::path::Path, upstream: &str, key: &std::path::Path, receipts: &std::path::Path) -> RunningProxy {
+        use std::io::BufRead as _;
+        let mut child = reseetz_testkit::spawn_group(&mut proxy_command(
+            home,
+            &[
+                "--listen".as_ref(),
+                "127.0.0.1:0".as_ref(),
+                "--upstream".as_ref(),
+                upstream.as_ref(),
+                "--key-file".as_ref(),
+                key.as_ref(),
+                "--receipt-dir".as_ref(),
+                receipts.as_ref(),
+            ],
+        ))
+        .expect("spawn reseetz proxy");
+
+        // Every stderr line goes to the channel; the test waits on the "listening" line for the port.
+        let stderr = child.child().stderr.take().expect("stderr");
+        let (tx, lines) = std::sync::mpsc::channel::<String>();
+        let reader = std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
+                let _ = tx.send(line);
+            }
+        });
+        let mut log = Vec::new();
+        let addr: SocketAddr = loop {
+            let line = lines.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| panic!("no listening line ({e}): {log:#?}"));
+            log.push(line.clone());
+            let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("stderr line isn't JSON ({e}): {line}"));
+            if v["message"].as_str().is_some_and(|m| m.starts_with("proxy listening")) {
+                break v["addr"].as_str().expect("addr field").parse().expect("socket address");
+            }
+        };
+        RunningProxy { child, addr, lines, reader, log }
+    }
+}
+
 /// The proxy starts on a free loopback port, forwards an agent's request to the provider and its
 /// answer back unchanged, sets up the receipt directory owner-only, and stops cleanly on SIGTERM.
 #[cfg(unix)]
 #[test]
 fn proxy_forwards_an_agent_request_and_stops_cleanly_on_sigterm() {
-    use std::io::BufRead as _;
     use std::os::unix::fs::PermissionsExt as _;
     let dir = scratch("proxy-run");
     let key = proxy_key(&dir);
     let receipts = dir.join("data").join("receipts");
     let provider = FakeProvider::start();
-    let mut child = reseetz_testkit::spawn_group(&mut proxy_command(
-        &dir,
-        &[
-            "--listen".as_ref(),
-            "127.0.0.1:0".as_ref(),
-            "--upstream".as_ref(),
-            provider.url.as_ref(),
-            "--key-file".as_ref(),
-            key.as_ref(),
-            "--receipt-dir".as_ref(),
-            receipts.as_ref(),
-        ],
-    ))
-    .expect("spawn reseetz proxy");
-
-    // Every stderr line goes to the channel; the test waits on the "listening" line for the port.
-    let stderr = child.child().stderr.take().expect("stderr");
-    let (tx, lines) = std::sync::mpsc::channel::<String>();
-    let reader = std::thread::spawn(move || {
-        for line in std::io::BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = tx.send(line);
-        }
-    });
-    let mut log = Vec::new();
-    let addr: SocketAddr = loop {
-        let line = lines.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|e| panic!("no listening line ({e}): {log:#?}"));
-        log.push(line.clone());
-        let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("stderr line isn't JSON ({e}): {line}"));
-        if v["message"].as_str().is_some_and(|m| m.starts_with("proxy listening")) {
-            break v["addr"].as_str().expect("addr field").parse().expect("socket address");
-        }
-    };
+    let RunningProxy { child, addr, lines, reader, mut log } = RunningProxy::start(&dir, &provider.url, &key, &receipts);
     assert!(addr.ip().is_loopback() && addr.port() != 0, "{addr}");
     assert_eq!(std::fs::metadata(&receipts).expect("receipt dir").permissions().mode() & 0o777, 0o700);
 
@@ -1186,6 +1205,53 @@ fn proxy_forwards_an_agent_request_and_stops_cleanly_on_sigterm() {
     assert!(!all.contains(api_key), "the API key is never logged");
     let private = std::fs::read(&key).expect("key");
     assert!(!all.contains(&private.iter().map(|b| format!("{b:02x}")).collect::<String>()), "the private key is never logged");
+}
+
+/// A proxy started on a directory whose newest receipt is torn says so in its start-up line, and
+/// `verify --chain` on the directory it leaves reports the same file and sequence, and the gap.
+#[cfg(unix)]
+#[test]
+fn a_torn_receipt_shows_in_the_proxys_start_up_line_and_in_verify_chain() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("proxy-torn");
+    let key = proxy_key(&dir);
+    let receipts = dir.join("receipts");
+    std::fs::create_dir(&receipts).expect("receipt dir");
+    std::fs::set_permissions(&receipts, std::fs::Permissions::from_mode(0o700)).expect("owner-only");
+    let provider = FakeProvider::start();
+    let body = r#"{"model":"claude-sonnet-4-5","max_tokens":64,"messages":[{"role":"user","content":"Say hi."}]}"#;
+    let run = |requests: usize| {
+        let proxy = RunningProxy::start(&dir, &provider.url, &key, &receipts);
+        for _ in 0..requests {
+            let resp = agent_request(proxy.addr, "sk-ant-api03-e2e-not-real", body);
+            assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        }
+        let killed = std::process::Command::new("kill").args(["-TERM", &proxy.child.id().to_string()]).status().expect("kill -TERM");
+        assert!(killed.success());
+        let out = wait_capped(proxy.child, "the proxy after SIGTERM");
+        proxy.reader.join().expect("reader");
+        assert!(out.status.success(), "{:?}", out.status);
+        serde_json::from_str::<Value>(proxy.log.last().expect("the listening line")).expect("JSON")
+    };
+
+    let clean = run(2);
+    assert_eq!(clean["skipped_receipts"], 0, "{clean}");
+    assert!(!clean["message"].as_str().expect("message").contains("skipped"), "{clean}");
+
+    let torn = receipts.join("00000000000000000001.receipt");
+    let whole = std::fs::read(&torn).expect("the newest receipt");
+    std::fs::write(&torn, &whole[..whole.len() / 2]).expect("tear it");
+    let restarted = run(1);
+    assert_eq!(restarted["skipped_receipts"], 1, "{restarted}");
+    assert!(restarted["message"].as_str().expect("message").contains("do not verify (seq 1)"), "{restarted}");
+
+    let out = verify_command(&["--chain".as_ref(), receipts.as_os_str()]);
+    let text = verify_output_text(&out);
+    assert!(!out.status.success(), "a torn receipt must fail: {text}");
+    for want in ["chain: 2 receipts", &format!("skipped seq 1: {}: ", torn.display()), "missing seq 1", "1 receipt file(s) do not verify"] {
+        assert!(text.contains(want), "{want:?} missing from:\n{text}");
+    }
+    assert!(!text.contains("broken prev link"), "the links around the torn receipt hold: {text}");
 }
 
 /// Each bad setting is refused before the proxy listens, with a message that names it: exit 2 for a
@@ -1831,6 +1897,7 @@ fn verify_json_chain_reports_gap_and_exits_zero() {
     assert_eq!(value["receipts"], 3);
     let files: Vec<String> = paths.iter().map(|path| path.display().to_string()).collect();
     assert_eq!(value["files"], serde_json::json!(files));
+    assert_eq!(value["skipped"], serde_json::json!([]));
     assert_eq!(value["problems"], serde_json::json!([]));
     let gaps = value["gaps"].as_array().expect("gaps array");
     assert_eq!(gaps.len(), 1);
@@ -1838,6 +1905,34 @@ fn verify_json_chain_reports_gap_and_exits_zero() {
     assert_eq!(value["total_refused"], 2);
     assert_eq!(value["checked"].as_array().expect("checked").len(), 2);
     assert_eq!(value["not_checked"].as_array().expect("not_checked").len(), 4);
+}
+
+/// A torn newest receipt leaves a valid chain before it, and still fails `verify --chain`: both
+/// reports name the file, the sequence in its name (`null` without one) and the crate's reason.
+#[cfg(unix)]
+#[test]
+fn verify_json_chain_reports_receipts_that_do_not_verify_and_never_passes() {
+    let dir = scratch("verify-json-chain-torn");
+    let paths = verify_chain_files(dir.path(), [0, 0, 0]);
+    let whole = std::fs::read(&paths[2]).expect("newest receipt");
+    let half = &whole[..whole.len() / 2];
+    std::fs::write(&paths[2], half).expect("tear the newest receipt");
+    let unnumbered = verify_receipt_file(&dir, "copy.receipt", b"");
+    let out = verify_command(&["--chain".as_ref(), dir.path().as_os_str(), "--json".as_ref()]);
+    assert_eq!(out.status.code(), Some(1), "{}", verify_output_text(&out));
+    let value = verify_json_stdout(&out);
+    assert_eq!(value["valid"], false);
+    assert_eq!(value["receipts"], 2);
+    assert_eq!(value["files"].as_array().expect("files").len(), 4);
+    assert_eq!(value["problems"], serde_json::json!([]), "the receipts that verify are a chain");
+    let reason = |bytes: &[u8]| reseetz_receipt::Receipt::parse(bytes).expect_err("rejected").to_string();
+    assert_eq!(
+        value["skipped"],
+        serde_json::json!([
+            {"seq": 2, "path": paths[2].display().to_string(), "error": reason(half)},
+            {"seq": null, "path": unnumbered.display().to_string(), "error": reason(b"")},
+        ])
+    );
 }
 
 /// `verify --chain <dir> --json` with the middle receipt deleted exits non-zero with the same

@@ -335,8 +335,22 @@ impl ReceiptSigner {
     /// exactly as it is and the write fails, and salts written for a receipt that then fails are
     /// removed again. After both links the directory is fsynced once, so both names are durable
     /// before this returns; if that fsync fails, both files are taken out again and the write
-    /// fails, so no receipt the chain did not advance past is left under its name.
+    /// fails, so no receipt the chain did not advance past is left under its name. The directory
+    /// is then fsynced again, so a crash right after cannot bring the removed names back. That
+    /// one is best effort: if it fails too, a crash can still bring the receipt back
+    /// (docs/receipt.md, "Restart after a crash").
     fn write_pair(&self, seq: u64, salts: &[u8], receipt: &[u8]) -> std::io::Result<PathBuf> {
+        self.write_pair_with(seq, salts, receipt, sync_dir)
+    }
+
+    /// [`write_pair`](Self::write_pair) with the directory fsync passed in, so a test can fail it.
+    fn write_pair_with(
+        &self,
+        seq: u64,
+        salts: &[u8],
+        receipt: &[u8],
+        sync_dir: impl Fn(&Path) -> std::io::Result<()>,
+    ) -> std::io::Result<PathBuf> {
         if !self.dir.is_dir() {
             std::fs::create_dir_all(&self.dir)?;
             // The new directory's own name, in its parent, is durable too.
@@ -359,6 +373,8 @@ impl ReceiptSigner {
                 // The pair is ours alone (this sequence, hard-linked above): take the salts
                 // back out rather than leave them beside a receipt that is not theirs.
                 let _ = std::fs::remove_file(&salts_path);
+                // Make the removals durable too. The write has failed either way.
+                let _ = sync_dir(&self.dir);
                 Err(e)
             }
         }
@@ -681,6 +697,22 @@ mod tests {
         assert!(!dir.join("00000000000000000000.receipt.salts").exists(), "no salts left beside the untouched receipt");
         assert!(dir.join("00000000000000000001.receipt.salts").exists());
         assert!(reseetz_receipt::Receipt::parse(&std::fs::read(&receipt_path).expect("receipt")).is_ok());
+    }
+
+    #[test]
+    fn a_failed_directory_fsync_removes_both_files_and_fsyncs_the_removal() {
+        let scratch = reseetz_testkit::Scratch::new("sign-unsynced");
+        let dir = scratch.path().to_path_buf();
+        let signer = signer(dir.clone(), 13);
+        // What the directory held at each fsync; every fsync fails.
+        let synced = std::cell::RefCell::new(Vec::new());
+        let written = signer.write_pair_with(0, b"salts", b"receipt", |synced_dir| {
+            synced.borrow_mut().push(dir_entries(synced_dir));
+            Err(std::io::Error::other("fsync failed"))
+        });
+        assert_eq!(written.expect_err("the write fails").to_string(), "fsync failed");
+        let both = vec![dir.join("00000000000000000000.receipt"), dir.join("00000000000000000000.receipt.salts")];
+        assert_eq!(synced.into_inner(), [both, vec![]], "the second fsync comes after both files are gone");
     }
 
     #[test]

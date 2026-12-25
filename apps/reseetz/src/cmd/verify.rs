@@ -151,10 +151,27 @@ fn fail(json_output: bool, message: String) -> anyhow::Result<()> {
     Err(anyhow::anyhow!("{message}"))
 }
 
-/// `reseetz verify --chain <dir>`: parse each `<dir>/*.receipt` in file-name order (a file
-/// that fails to parse names itself and the crate's reason), then report every chain problem
-/// and every recorded refusal gap. Exit 0 iff the chain is valid; recorded gaps alone are
-/// valid and exit 0.
+/// A `*.receipt` file `--chain` could not read or parse: left out of the chain check, reported,
+/// and enough on its own to fail the run.
+struct Skipped {
+    path: PathBuf,
+    /// The sequence the file name says, if it says one.
+    seq: Option<u64>,
+    reason: String,
+}
+
+impl Skipped {
+    fn new(path: PathBuf, reason: String) -> Self {
+        let seq = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.parse().ok());
+        Skipped { path, seq, reason }
+    }
+}
+
+/// `reseetz verify --chain <dir>`: parse each `<dir>/*.receipt` in file-name order, then report
+/// every file that does not verify (its sequence, path and the crate's reason), every chain
+/// problem among the rest and every recorded refusal gap. A file that does not verify is skipped
+/// as a restarted proxy skips it (docs/receipt.md, "Restart after a crash"), but never passes.
+/// Exit 0 iff every file verifies and the chain is valid; recorded gaps alone are valid.
 fn run_chain(dir: &std::path::Path, require_provider_proof: bool, json_output: bool) -> anyhow::Result<()> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -173,16 +190,15 @@ fn run_chain(dir: &std::path::Path, require_provider_proof: bool, json_output: b
     }
     paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     let mut receipts = Vec::with_capacity(paths.len());
+    let mut skipped = Vec::new();
     for path in &paths {
-        let bytes = match std::fs::read(path) {
-            Ok(bytes) => bytes,
-            Err(e) => return fail(json_output, format!("cannot read receipt {}: {e}", path.display())),
-        };
-        let receipt = match reseetz_receipt::Receipt::parse(&bytes) {
-            Ok(receipt) => receipt,
-            Err(e) => return fail(json_output, format!("{}: {e}", path.display())),
-        };
-        receipts.push(receipt);
+        let parsed = std::fs::read(path)
+            .map_err(|e| format!("cannot read: {e}"))
+            .and_then(|bytes| reseetz_receipt::Receipt::parse(&bytes).map_err(|e| e.to_string()));
+        match parsed {
+            Ok(receipt) => receipts.push(receipt),
+            Err(reason) => skipped.push(Skipped::new(path.clone(), reason)),
+        }
     }
 
     if require_provider_proof {
@@ -190,17 +206,26 @@ fn run_chain(dir: &std::path::Path, require_provider_proof: bool, json_output: b
     }
 
     let report = reseetz_receipt::verify_chain(&receipts);
+    // A skipped file fails the run by itself: a torn newest receipt leaves no gap in the rest.
+    let valid = report.is_valid() && skipped.is_empty();
+    let mut invalid = format!("chain invalid: {} problem(s) found", report.problems.len());
+    if !skipped.is_empty() {
+        invalid.push_str(&format!(", {} receipt file(s) do not verify", skipped.len()));
+    }
     if json_output {
         let files: Vec<String> = paths.iter().map(|path| path.display().to_string()).collect();
         let problems: Vec<String> = report.problems.iter().map(ToString::to_string).collect();
         let gaps: Vec<Value> =
             report.gaps.iter().map(|gap| json!({"after_seq": gap.after_seq, "seq": gap.seq, "refused": gap.refused})).collect();
+        let skipped: Vec<Value> =
+            skipped.iter().map(|file| json!({"seq": file.seq, "path": file.path.display().to_string(), "error": file.reason})).collect();
         let value = json!({
-            "valid": report.is_valid(),
+            "valid": valid,
             "mode": "chain",
             "directory": dir.display().to_string(),
             "receipts": receipts.len(),
             "files": files,
+            "skipped": skipped,
             "problems": problems,
             "gaps": gaps,
             "total_refused": report.total_refused,
@@ -208,7 +233,7 @@ fn run_chain(dir: &std::path::Path, require_provider_proof: bool, json_output: b
             "not_checked": NOT_CHECKED,
         });
         println!("{}", serde_json::to_string_pretty(&value)?);
-        return if report.is_valid() { Ok(()) } else { Err(anyhow::anyhow!("chain invalid: {} problem(s) found", report.problems.len())) };
+        return if valid { Ok(()) } else { Err(anyhow::anyhow!(invalid)) };
     }
     println!("chain: {} receipts in {}", receipts.len(), dir.display());
     for gap in &report.gaps {
@@ -218,10 +243,14 @@ fn run_chain(dir: &std::path::Path, require_provider_proof: bool, json_output: b
         }
     }
     println!("total refused: {}", report.total_refused);
+    for file in &skipped {
+        let seq = file.seq.map_or_else(|| "unknown".to_owned(), |seq| seq.to_string());
+        println!("skipped seq {seq}: {}: {}", file.path.display(), file.reason);
+    }
     for problem in &report.problems {
         println!("problem: {problem}");
     }
-    if report.is_valid() {
+    if valid {
         println!(
             "valid: chain ({} receipts, {} recorded gap(s) totaling {} refused)",
             receipts.len(),
@@ -230,7 +259,7 @@ fn run_chain(dir: &std::path::Path, require_provider_proof: bool, json_output: b
         );
         Ok(())
     } else {
-        anyhow::bail!("chain invalid: {} problem(s) found", report.problems.len())
+        Err(anyhow::anyhow!(invalid))
     }
 }
 
