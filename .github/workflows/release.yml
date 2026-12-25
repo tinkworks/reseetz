@@ -401,7 +401,10 @@ jobs:
           name: digest-${{ matrix.arch }}
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
-          retention-days: 1
+          # As long as GitHub lets a run be rerun: `ghcr` needs both, also when only one image job reran.
+          # A rerun image job replaces the digest it uploaded before.
+          retention-days: 30
+          overwrite: true
 
   # crates.io, opt-in: every publishable crate (no `publish = false`) is packaged and built from
   # its .crate, the way users get it, on every run including dry runs. With none, a no-op.
@@ -623,6 +626,10 @@ jobs:
       PRERELEASE: ${{ needs.verify.outputs.prerelease }}
       SPDX_LICENSE: ${{ needs.verify.outputs.license }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/release
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: digest-*
@@ -633,6 +640,9 @@ jobs:
         id: index
         run: |
           set -euo pipefail
+          # Fails unless every architecture's digest is there. An assignment, so its failure ends the step.
+          images=$(bash scripts/release/image-digests.sh digests "$IMAGE")
+          mapfile -t sources <<<"$images"
           tags=(-t "$IMAGE:$VERSION")
           if [[ "$PRERELEASE" != "true" ]]; then
             published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
@@ -655,8 +665,6 @@ jobs:
               echo "::warning::$newest is published: the image tag latest isn't moved to $VERSION"
             fi
           fi
-          sources=()
-          for f in digests/*; do sources+=("$IMAGE@$(cat "$f")"); done
           docker buildx imagetools create "${tags[@]}" \
             --annotation "index:org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
             --annotation "index:org.opencontainers.image.description=Proxy to a model provider that keeps verifiable receipts of what it said, and their verifier" \
