@@ -1177,8 +1177,8 @@ unittest.main(argv=["vm.py"], verbosity=0)
 E
 
 # The firewall refuses `runner` all IPv6, before any rule that could accept it.
-awk '/^    meta skuid != runner accept$/ { on = 1; next } on && /^  }$/ { exit } on' "$here/../../ci/vm/provision.sh" |
-  sed -n 2p | grep -qx '    meta nfproto ipv6 counter reject' || fail "provision.sh must refuse the runner account all IPv6"
+rule=$(awk '/^    meta skuid != runner accept$/ { on = 1; next } on && /^  }$/ { exit } on' "$here/../../ci/vm/provision.sh" | sed -n 2p)
+[[ "$rule" == '    meta nfproto ipv6 counter reject' ]] || fail "provision.sh must refuse the runner account all IPv6"
 
 # What provision.sh writes into the VM: the hook, and what starts the runners.
 awk '/\/job-started.sh <<H$/ { on = 1; next } on && /^H$/ { exit } on' "$here/../../ci/vm/provision.sh" >"$tmp/body"
