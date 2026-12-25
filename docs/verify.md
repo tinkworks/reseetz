@@ -23,7 +23,7 @@ reseetz verify --chain ~/.local/share/reseetz/receipts --json
 | Code | Meaning |
 | --- | --- |
 | `0` | valid receipt or chain; a chain's recorded refusal gaps alone do not invalidate it |
-| `1` | invalid receipt or chain, or a read, parse or provider-proof failure |
+| `1` | invalid receipt or chain, a receipt file in the chain's directory that does not verify, or a read, parse or provider-proof failure |
 | `2` | usage error (clap: missing path, `--chain` with a receipt, unknown flag); not JSON |
 
 On failure the human error line still goes to stderr. With `--json`, a failure also prints a
@@ -89,6 +89,7 @@ For a chained (version 2 or 3) receipt, `chain` is
   "directory": "<as given>",
   "receipts": 3,
   "files": ["<sorted file paths as read>"],
+  "skipped": [],
   "problems": [],
   "gaps": [{"after_seq": 1, "seq": 2, "refused": 2}],
   "total_refused": 2,
@@ -102,9 +103,16 @@ problem (for example `missing seq 1 (expected seq 1 after the previous receipt, 
 it still exits non-zero. Recorded refusal gaps are reported in `gaps` (`after_seq` is `null`
 for a gap before seq 0) and never invalidate a chain on their own.
 
+A `*.receipt` file that can't be read or does not verify, such as one a crash cut short, does not
+stop the report. It is left out of the chain check, as a restarted proxy leaves it out
+([receipt.md](receipt.md#restart-after-a-crash)), and listed in `skipped`:
+`{"seq": <u64 from the file name, or null>, "path": "<path>", "error": "<reason>"}`. The text
+report prints `skipped seq <seq>: <path>: <reason>`. `files` includes it and `receipts` does not
+count it. One skipped file makes the chain invalid, even when `problems` is empty.
+
 ### Failure
 
-A receipt or chain read/parse failure, or a `--require-provider-proof` failure, prints:
+A single receipt's read/parse failure, a chain directory that can't be read, or a `--require-provider-proof` failure, prints:
 
 ```json
 {
@@ -113,5 +121,4 @@ A receipt or chain read/parse failure, or a `--require-provider-proof` failure, 
 }
 ```
 
-For a chain parse failure, `<error>` is `"<path>: <reason>"`. The command then exits non-zero
-with the same message on stderr.
+The command then exits non-zero with the same message on stderr.
