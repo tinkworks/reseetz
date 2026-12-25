@@ -21,6 +21,6 @@ out=$(GITHUB_STEP_SUMMARY="$tmp/summary" "$here/flaky.sh" "$tmp/junit.xml")
 grep -qx '::warning title=flaky test::reseetz::e2e sometimes passed only on retry' <<<"$out" || { echo "FAIL: $out" >&2; exit 1; }
 grep -q '1 flaky test' "$tmp/summary" || { echo "FAIL: summary" >&2; exit 1; }
 if GITHUB_STEP_SUMMARY=/dev/null FLAKY_FAIL=1 "$here/flaky.sh" "$tmp/junit.xml" >/dev/null; then echo "FAIL: FLAKY_FAIL" >&2; exit 1; fi
-sed -i '/flakyFailure/d' "$tmp/junit.xml"
-[[ "$("$here/flaky.sh" "$tmp/junit.xml")" == "no flaky tests" ]] || { echo "FAIL: clean report" >&2; exit 1; }
+grep -v flakyFailure "$tmp/junit.xml" >"$tmp/clean.xml"
+[[ "$("$here/flaky.sh" "$tmp/clean.xml")" == "no flaky tests" ]] || { echo "FAIL: clean report" >&2; exit 1; }
 echo "flaky.sh: ok"
