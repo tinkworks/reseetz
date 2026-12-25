@@ -94,6 +94,13 @@ at = [
     { file = "ci/tools.sha256", pattern = '  shellcheck-v(.+)\.linux\.aarch64\.tar\.xz$' },
 ]
 
+# Today: nothing. Linux CI can't see it: the scripts' tests run on macOS only by hand.
+[[forbid]]
+id = "gnu-sed-in-place"
+why = "macOS's sed needs a suffix after -i: write to a second file instead"
+files = ["scripts/**/*.sh"]
+pattern = '\bsed\s+(-\S+\s+)*(-[A-Za-z]*i|--in-place)'
+
 # strip:bazel begin
 # Today: part of e2e test bazel_names_every_crate_and_the_pinned_toolchain.
 [[agree]]
