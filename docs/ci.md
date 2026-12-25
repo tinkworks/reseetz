@@ -30,7 +30,7 @@ How CI is laid out, what a red main means and how to forward-fix it.
   - `coverage`
   - `build`: the release binary
   - Kani (in `lint`), for the crates the last commit changed
-  - the macOS and Windows tests (`hosts.yml`)
+  - the macOS and Windows tests, and `scripts/lint.sh` on macOS (`hosts.yml`)
 
   A change aimed at one of these can ask for it before merging:
   `scripts/ci/dispatch.sh ci features <branch>`. For Kani that is `ci lint <branch>`, which runs
@@ -171,7 +171,8 @@ Job ids: `ci`: `static`, `lint`, `cross`, `features`, `test`, `coverage`,
 Several at once: `static,lint`; everything: `all`.
 
 The `Hosts` workflow runs the tests on macOS and Windows (CI runs them on Linux and only lints the
-other hosts' `cfg` arms). It isn't part of the `ci` check: a host-only failure is fixed forward.
+other hosts' `cfg` arms), and `scripts/lint.sh` on macOS, whose sed and awk aren't GNU's. It isn't part
+of the `ci` check: a host-only failure is fixed forward.
 
 The `Reads` workflow runs the tests under strace after each merge and writes to its run summary
 every repository path a test opened, stat'ed or ran that a change could skip (`skippable`: the

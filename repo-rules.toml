@@ -94,7 +94,7 @@ at = [
     { file = "ci/tools.sha256", pattern = '  shellcheck-v(.+)\.linux\.aarch64\.tar\.xz$' },
 ]
 
-# Today: nothing. Linux CI can't see it: the scripts' tests run on macOS only by hand.
+# Today: the macOS job of hosts.yml, only after the merge. Linux CI can't see it.
 [[forbid]]
 id = "gnu-sed-in-place"
 why = "macOS's sed needs a suffix after -i: write to a second file instead"
