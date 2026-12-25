@@ -82,7 +82,7 @@ system_packages() {
   local want=(build-essential pkg-config git curl ca-certificates xz-utils unzip)
   local missing=() p
   for p in "${want[@]}"; do
-    dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'install ok installed' || missing+=("$p")
+    [[ "$(dpkg-query -W -f='${Status}' "$p" 2>/dev/null)" == *'install ok installed'* ]] || missing+=("$p")
   done
   [[ ${#missing[@]} -eq 0 ]] && { echo "all present"; return 0; }
   command -v apt-get >/dev/null || { echo "not Debian/Ubuntu: install ${missing[*]} yourself" >&2; return 1; }

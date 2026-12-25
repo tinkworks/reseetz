@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Linker wrapper for measurement: runs cc (optionally with -fuse-ld=$RESEETZ_LD) and logs each link's wall time.
-out=?
+out='?'
 prev=
 for a in "$@"; do [[ "$prev" == -o ]] && out=$a; prev=$a; done
 s=$(date +%s.%N)

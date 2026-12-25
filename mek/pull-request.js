@@ -1,13 +1,23 @@
 // What mek (tinkworks/mek) checks on a pull request to tinkworks/reseetz, beside .github/workflows/ci.yml.
-// Shadow only: mek posts these checks and nothing requires them; ci.yml's checks stay the required
-// ones until mek can run the jobs that need a machine (tinkworks/mek#49, #50).
+// Shadow only: mek posts its check and nothing requires it; ci.yml's `ci` stays the required one.
 //
-// mek runs this file as it is on the default branch, on the files as they would be after the merge.
-// Only the functions that need no machine are here. They read the repository through GitHub's API:
-// nothing builds and no script runs.
+// mek runs this file as the pull request leaves it (for a fork's: as it is on the default branch), on
+// the files as they would be after the merge. Each machine function runs mek's own pinned tools, with
+// no network.
 //
-// `plan`'s config is ci-verdict.toml's `nothing` and `[check.rust]` `paths`, copied; keep them equal.
-const { rust } = await plan({
+// What only ci.yml checks:
+//   - `cross`: clippy for macOS and Windows, and the loom tests.
+//   - `attest`: the pre-push attestation of the head commit.
+//   - `features`: `cargo hack --each-feature`. mek's `features` checks something else (below).
+//   - `lint`'s `cargo doc`, and `static`'s cargo-shear and `ci-verdict workflows`.
+//   - What mek has no function for yet (its docs/design.md, "What a pipeline can call"); a call would fail
+//     the whole run: cargo-deny (`dependencyPolicy`), cargo-semver-checks (`publicApi`), the boundary
+//     crates' lints (`checkUnsafe`; `repoRules` has the rule `unsafe`), TLC on ReceiptProtocol
+//     (`verify`) and the changelog (`release`; changelog.yml has it).
+//
+// `plan`'s config is ci-verdict.toml's `nothing`, `[check.rust]` and `[check.release]` `paths`, copied;
+// scripts/ci/mek-pipeline.test.sh fails when they, or the test filter below, differ from ci.yml's.
+const { rust, release } = await plan({
   nothing: [
     ".bazel*",
     ".claude/**",
@@ -85,11 +95,64 @@ const { rust } = await plan({
         "tools/**",
       ],
     },
+    release: {
+      paths: [
+        "**/Cargo.toml",
+        ".config/nextest.toml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/release.yml",
+        "Cargo.lock",
+        "Cargo.toml",
+        "apps/reseetz/tests/**",
+        "ci/paths.txt",
+        "ci/tools.txt",
+        "crates/reseetz-testkit/**",
+        "rust-toolchain.toml",
+        "scripts/leak-check.sh",
+        "scripts/release/**",
+      ],
+    },
   },
 });
+
+// The e2e release-script tests, the slowest, run only when something they read changed, as in ci.yml.
+const withoutRelease = "not (binary(e2e) & test(/^(changelog_|first_publish_|publish_|release_|set_version_)/))";
+const tests = {
+  when: rust,
+  profile: "ci",
+  env: { NEXTEST_PROFILE: "ci", PBT_SEED: "20261212", PBT_FAILURE_DIR: "none" },
+};
 
 await Promise.all([
   // Compiles nothing.
   repoRules(),
   lockRules({ when: rust }),
+  format(),
+  textLint(),
+  // Not shfmt: the scripts aren't formatted with it.
+  shellLint({ tools: ["shellcheck", "actionlint", "zizmor"] }),
+  shellTest({ paths: ["scripts/**/*.test.sh"] }),
+
+  // Whether these commands build every dependency with the same features; compiles nothing.
+  features({
+    when: rust,
+    runs: [
+      { function: "lint", profile: "ci" },
+      { function: "lint", profile: "ci", features: "all" },
+      { function: "test", profile: "ci" },
+    ],
+  }),
+
+  // Compiles.
+  clippy({
+    when: rust,
+    sets: [
+      { name: "default", profile: "ci" },
+      { name: "all-features", profile: "ci", features: "all" },
+    ],
+  }),
+  test(release ? tests : { ...tests, filter: withoutRelease }),
+  // The Makefile's COVERAGE_FLOOR (repo-rules.toml, `mek-coverage-floor`). On the dev profile, which `ci` is
+  // without debuginfo: mek's report looks only in that one's target directory.
+  coverage({ when: rust, floor: 94, env: { NEXTEST_PROFILE: "ci" } }),
 ]);
