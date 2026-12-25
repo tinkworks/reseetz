@@ -24,6 +24,7 @@ CI machine says so in its machine column.
 | --- | --- |
 | `M1` | Apple M3 Max (16 cores), macOS arm64, local workstation |
 | `M2` | Intel Xeon @ 2.20 GHz, 4 vCPUs, 3 GiB RAM, Linux x86_64, cloud VM on a shared host |
+| `M3` | Intel Xeon @ 2.10 GHz, 4 vCPUs, 15 GiB RAM, Linux x86_64 (ext4), cloud VM on a shared host |
 
 ## Receipt signing in the proxy
 
@@ -53,9 +54,32 @@ receipt) measured B3 at 17448 µs (5 runs, 16871–18510 µs) the same day, so t
 
 The exchange is forwarded and answered first, and the store push doesn't wait for the receipt,
 but the flush holds the connection's end (the round trip above reads to the close) and a runtime
-thread, and receipts are written one at a time, so a busy proxy pays it per exchange. Whether a
-proxy with many exchanges at once needs group commit (one flush for every receipt written within a
-few milliseconds) is unmeasured, listed in [benchmarks-pending.md](benchmarks-pending.md).
+thread, and receipts are written one at a time, so a busy proxy pays it per exchange (below).
+
+### Many exchanges at once
+
+The same command then sends 640 exchanges from 8 and from 32 clients, each its next one as soon as
+the last is read. The connection closes after the receipt is written, so "signed" is receipts per
+second. The clients, the proxy and the provider share one process.
+
+| Row | Measure | Value | Runs (range) | Date | Machine | Command |
+| --- | --- | --- | --- | --- | --- | --- |
+| B20 | Exchanges per second, 8 at once, no signer | 26894 | 5 (25742–27711) | 2026-12-24 | `M3` | `cargo run --release -p reseetz-server --example measure_receipt` |
+| B21 | Exchanges per second, 8 at once, signed | 633 | 5 (574–1218) | 2026-12-24 | `M3` | same |
+| B22 | Exchanges per second, 32 at once, no signer | 12102 | 5 (10138–13106) | 2026-12-24 | `M3` | same |
+| B23 | Exchanges per second, 32 at once, signed | 672 | 5 (655–1352) | 2026-12-24 | `M3` | same |
+| B24 | Median round trip, 32 at once, signed | 45875 µs | 5 (22884–47400 µs) | 2026-12-24 | `M3` | same |
+
+The signed rate is about the same with 32 clients as with 8: receipts are written one at a time, and
+more clients only wait longer (B24). In the same runs, signing one exchange at a time added 699 µs
+(5 runs, 628–1746 µs), so the disk of `M3` flushes much faster than that of `M1` (B3) and these rows
+say nothing about macOS. The disk is shared, and the ranges are wide.
+
+On `M3` the proxy does not need group commit (one directory flush for several receipts): agents would
+have to finish more than 600 exchanges every second to reach the limit. It would also save at most
+one of the three flushes a receipt takes on Linux, where the `fsync` of each file is a full one. On
+macOS the directory's flush is nearly the whole cost, so the limit is lower and group commit would
+save more. That is unmeasured, listed in [benchmarks-pending.md](benchmarks-pending.md).
 
 ## Applying a redaction list
 

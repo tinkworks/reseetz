@@ -6,7 +6,11 @@
 //! `EXCHANGES` HTTP/1.1 `POST /v1/messages` requests one at a time through an in-process
 //! [`ProxyServer`] against a fake provider, after `WARMUP` requests, and prints the median, p90
 //! and min/max round-trip in microseconds. The signed case also prints the median size of the
-//! `.receipt` and `.receipt.salts` files. Numbers are only comparable on one host, in one run.
+//! `.receipt` and `.receipt.salts` files. Then, for each count in `CLIENTS`, that many clients send
+//! `CONCURRENT_EXCHANGES` exchanges between them, each its next one as soon as the last is read, and
+//! it prints the exchanges per second: signing ends before the connection closes, so in the signed
+//! case that is receipts per second. The clients, the proxy and the provider share one runtime.
+//! Numbers are only comparable on one host, in one run.
 
 use axum::Router;
 use axum::http::header;
@@ -14,7 +18,7 @@ use axum::response::IntoResponse;
 use reseetz_core::clock::{Clock, System};
 use reseetz_server::capture::{CaptureStore, Capturer};
 use reseetz_server::proxy::Upstream;
-use reseetz_server::signing::ReceiptSigner;
+use reseetz_server::signing::{ReceiptSigner, RefusalCounts};
 use reseetz_server::{ProxyServer, ServeOptions, serve};
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use std::sync::Arc;
@@ -24,6 +28,10 @@ use tokio::net::{TcpListener, TcpStream};
 
 const EXCHANGES: usize = 200;
 const WARMUP: usize = 20;
+/// Exchanges in flight at once in the concurrent cases.
+const CLIENTS: &[usize] = &[8, 32];
+/// Exchanges per concurrent case, split evenly between its clients.
+const CONCURRENT_EXCHANGES: usize = 640;
 const PROVIDER_BODY: &str = r#"{"id":"msg_1","type":"message","content":[{"type":"text","text":"Hi."}]}"#;
 const REQUEST_BODY: &str = r#"{"messages":[{"role":"user","content":"Say hi."}]}"#;
 
@@ -93,11 +101,11 @@ fn median_size(dir: &std::path::Path, suffix: &str) -> u64 {
     sizes.get(sizes.len() / 2).copied().unwrap_or(0)
 }
 
-async fn run_case(signer: Option<Arc<ReceiptSigner>>, receipts: &std::path::Path, label: &str) -> (u64, u64, u64, u64) {
+/// A proxy in front of a fake provider, warmed up.
+async fn spawn_proxy(signer: Option<Arc<ReceiptSigner>>) -> ProxyServer {
     let provider = spawn_provider().await;
     let store = CaptureStore::default();
     let capturer = Capturer::new(store, Arc::new(reseetz_core::clock::System));
-    let signer_is_some = signer.is_some();
     let capturer = match signer {
         Some(signer) => capturer.with_signer(signer),
         None => capturer,
@@ -105,10 +113,44 @@ async fn run_case(signer: Option<Arc<ReceiptSigner>>, receipts: &std::path::Path
     let upstream =
         Upstream::new(&format!("http://{provider}"), reseetz_tls::ClientOptions::default()).expect("upstream").with_capture(capturer);
     let proxy = ProxyServer::bind(upstream, "127.0.0.1:0".parse().expect("addr"), ServeOptions::default()).await.expect("bind proxy");
-    let addr = proxy.local_addr();
     for _ in 0..WARMUP {
-        one_exchange(addr).await;
+        one_exchange(proxy.local_addr()).await;
     }
+    proxy
+}
+
+/// `clients` at once: prints exchanges per second.
+async fn run_concurrent(signer: Option<Arc<ReceiptSigner>>, clients: usize, label: &str) {
+    let proxy = spawn_proxy(signer).await;
+    let addr = proxy.local_addr();
+    let clock = System;
+    let start = clock.now();
+    let tasks: Vec<_> = (0..clients)
+        .map(|_| {
+            tokio::spawn(async move {
+                let mut samples = Vec::with_capacity(CONCURRENT_EXCHANGES / clients);
+                for _ in 0..CONCURRENT_EXCHANGES / clients {
+                    samples.push(one_exchange(addr).await);
+                }
+                samples
+            })
+        })
+        .collect();
+    let mut samples = Vec::with_capacity(CONCURRENT_EXCHANGES);
+    for task in tasks {
+        samples.extend(task.await.expect("client"));
+    }
+    let elapsed = clock.now().duration_since(start);
+    proxy.shutdown().await.expect("shutdown");
+    let per_second = samples.len() as u128 * 1_000_000 / elapsed.as_micros().max(1);
+    let (median, p90, _, max) = summarize(samples);
+    println!("{label}, {clients} at once: {per_second} exchanges/s, median {median} us, p90 {p90} us, max {max} us");
+}
+
+async fn run_case(signer: Option<Arc<ReceiptSigner>>, receipts: &std::path::Path, label: &str) -> (u64, u64, u64, u64) {
+    let signer_is_some = signer.is_some();
+    let proxy = spawn_proxy(signer).await;
+    let addr = proxy.local_addr();
     let mut samples = Vec::with_capacity(EXCHANGES);
     for _ in 0..EXCHANGES {
         samples.push(one_exchange(addr).await);
@@ -136,6 +178,12 @@ async fn main() {
 
     let plain = run_case(None, &receipts, "plain").await;
     let signer = Arc::new(ReceiptSigner::new(pair, public, receipts.clone()));
-    let signed = run_case(Some(signer), &receipts, "signed").await;
+    let signed = run_case(Some(Arc::clone(&signer)), &receipts, "signed").await;
     println!("added: median {} us per exchange (signed {} vs plain {})", signed.0.saturating_sub(plain.0), signed.0, plain.0);
+    for &clients in CLIENTS {
+        run_concurrent(None, clients, "plain").await;
+        run_concurrent(Some(Arc::clone(&signer)), clients, "signed").await;
+    }
+    // Every exchange left a receipt, or the rates above are not receipts per second.
+    assert_eq!(signer.refusals(), RefusalCounts::default(), "signing refused an exchange");
 }
