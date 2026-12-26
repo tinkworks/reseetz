@@ -253,8 +253,7 @@ entry that every later run restores.
 `Swatinem/rust-cache` does it in the jobs that use it, each with its own `shared-key`. The entries below are
 restored by ci-setup or `actions/cache/restore` and saved by an explicit `actions/cache/save`:
 
-- **What Bazel fetches** ([bazel.md](bazel.md)): `~/.cache/bazel-repos/contents` and `MODULE.bazel.lock`, about 700 MB,
-  keyed on `.bazelversion`, `MODULE.bazel`, `Cargo.lock` and Bazel's patches; `bazel.yml` saves it.
+- **What Bazel fetches** ([bazel.md](bazel.md)): about 700 MB, keyed on the files that name it; `bazel.yml` saves it. <!-- strip:bazel -->
 - **The pinned toolchain**: the `rust-toolchain.toml` channel's directory under `~/.rustup/toolchains`,
   keyed on that file. ci-setup and `.github/actions/toolchain` look for the same key and path, so the
   Linux jobs share one entry (`cross` has its own, with two more targets); only `ci.yml`'s `static` job saves it, so jobs don't race for one key. On a hit
