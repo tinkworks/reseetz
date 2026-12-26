@@ -36,6 +36,10 @@ CI is `.github/workflows/bazel.yml`: one `bazel` check on every pull request and
 with the address and key in the repository secrets `GROTZ_APP` and `GROTZ_KEY`. It isn't part of the
 required `ci` check.
 
+Main keeps in GitHub's cache what Bazel fetches before it can start (the rules, the crates' sources, the Rust
+toolchain), about 700 MB, and every run starts from it. The job also hides the runner's Swift compiler, which a rule
+nothing here uses asks about for 23 s.
+
 A pull request from a fork gets no secrets, so its `bazel` check builds on GitHub's runner without the
 shared cache, and can't write to it.
 
