@@ -60,8 +60,8 @@ clean tree, then `cargo c && cargo t` and commit. The server's database and job 
 stripped yet: delete `crates/rb-jobs` or `crates/rb-db` by hand if you must, and `cargo c` names
 what still refers to them.
 
-`app-broker.yml` and `ci-tick.yml` only work with the waaagh GitHub App (secrets `GH_APP_ID`,
-`GH_APP_PRIVATE_KEY`); delete both unless you install it.
+`app-broker.yml`, `ci-tick.yml` and `travel-sweep.yml` only work with the waaagh GitHub App (secrets `GH_APP_ID`,
+`GH_APP_PRIVATE_KEY`); delete all three unless you install it.
 
 ## 4. Delete the template's own files
 
