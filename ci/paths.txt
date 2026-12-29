@@ -15,7 +15,7 @@
 #   release  the e2e release-script tests (first-publish, set-version, release, preflight, notes): the
 #            scripts, the manifests they copy, the tests and their support, the CI wiring that
 #            skips them. They build no workspace code, so a change to the crates alone skips them.
-#   tla      TLC on the TLA+ safety configs (docs/verification.md)
+#   tla      tlala on the TLA+ safety configs (docs/verification.md)
 #   loom     the loom model tests
 #   kani     every crate's Kani harnesses (what a change to the tool or its runner must re-check)
 #   cargo    locally: fmt, clippy, doc, unsafe, shear and the tests

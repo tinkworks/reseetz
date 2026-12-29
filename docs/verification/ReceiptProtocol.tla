@@ -24,8 +24,8 @@
 (* How the writer samples the store's refused total is out of scope; the      *)
 (* verifier's reporting of the signed refused field is checked.               *)
 (*                                                                           *)
-(* The receipt side and the chain side are checked in turn (mode): TLC would *)
-(* otherwise explore their cross product. A run of receipts is a list over    *)
+(* The receipt side and the chain side are checked in turn (mode): else the  *)
+(* search would explore their cross product. A run of receipts is a list over *)
 (* the chain's receipts plus one v1 receipt, so dropped, duplicated,          *)
 (* reordered, withheld and windowed runs are all reachable.                   *)
 (***************************************************************************)
@@ -246,7 +246,7 @@ StartChecking ==
   /\ UNCHANGED <<chain, hasPresented, presented, disclosure, policy, verdict, run,
                  hasReport, report>>
 
-\* The two sides are checked in turn, each starting clean, so TLC never
+\* The two sides are checked in turn, each starting clean, so the search never
 \* explores their cross product.
 ToChain ==
   /\ mode = "receipt"

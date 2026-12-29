@@ -142,9 +142,9 @@ jobs:
           # Unused dependencies, from the manifests and sources. A false positive goes in
           # [package.metadata.cargo-shear] ignored = [...], with a reason.
           checks+=(shear 'cargo shear')
-          # TLC on the TLA+ safety configs when a spec changed (docs/verification.md). The runner
-          # image has Java; the pinned tla2tools.jar is downloaded and checksummed. The liveness and
-          # other slow configs run nightly (properties.yml).
+          # tlala on the TLA+ safety configs when a spec changed (docs/verification.md); the pinned
+          # binary is downloaded and checksummed. The liveness and other slow configs run nightly
+          # (properties.yml).
           if [[ "$TLA" == true ]]; then checks+=(tla 'scripts/verify.sh --require tla'); fi
           scripts/ci/together.sh "${checks[@]}"
       # `semver` has something to check, and gets a runner, only once a crate has a release.
