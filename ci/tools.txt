@@ -7,7 +7,7 @@
 # A tool our own scripts download as a tarball has its SHA-256 in ci/tools.sha256.
 # The formal checks (scripts/verify.sh, docs/verification.md) install their own: tla2tools.jar is
 # fetched and checked against ci/tools.sha256 (stay on a release: v1.8.0 is a pre-release rebuilt
-# daily, so its checksum changes), and kani-verifier is `cargo install`ed only by the steps that
+# daily, so its checksum changes), tlala the same way, and kani-verifier is `cargo install`ed only by the steps that
 # run Kani (`cargo kani setup` adds its own toolchain and solver), not by `make tools` or a new VM.
 #
 # tool                 version   crate on crates.io for `cargo binstall` (- = not through binstall)
@@ -29,6 +29,7 @@ cargo-hack             0.6.46
 cargo-fuzz             0.13.2
 # strip:fuzz end
 tla2tools              1.7.4     -
+tlala                  0.1.7     -
 kani-verifier          0.68.0    -
 lock-rules             0.2.0     -
 release-plan           0.4.9     -

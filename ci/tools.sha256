@@ -7,6 +7,9 @@ a6ecf6ba095275c13bf859566a541e820c699346250c57ea8d17b222050aaef7  cargo-binstall
 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644  actionlint_1.7.12_darwin_amd64.tar.gz
 aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f  actionlint_1.7.12_darwin_arm64.tar.gz
 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools-1.7.4.jar
+d2947fc8391197030e66657dc12096b543a857760f8909dee770aac89974d981  tlala-x86_64-unknown-linux-musl-v0.1.7.tar.gz
+caaadebbe0bfe94e720dcfca873862673394b1b32e97afcb7d489aff2b35e179  tlala-aarch64-unknown-linux-musl-v0.1.7.tar.gz
+c5d2e2b509133bc2e1c9d8cba92dde25836727260bb2d67351c93ac744e06497  tlala-aarch64-apple-darwin-v0.1.7.tar.gz
 b7e01d70b917f8b283366576d8bd2366f6c9b856bf1ce96d7c641b825c27a422  lock-rules-x86_64-unknown-linux-musl-v0.2.0.tar.gz
 25d58b233b1ad5f8377a0aeb483e83ef4e2ca3535414cb31010c5a772d5f3a5c  lock-rules-aarch64-unknown-linux-musl-v0.2.0.tar.gz
 7b36cc10984abd6a197cd7e99f748d7ecb4076def10dfaa7862f0a91b0cd564c  lock-rules-aarch64-apple-darwin-v0.2.0.tar.gz
