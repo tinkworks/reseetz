@@ -9,17 +9,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 base=$(git rev-parse --verify --quiet "${1:?usage: scripts/perf.sh BASE}^{commit}") || { echo "perf.sh: no commit $1" >&2; exit 2; }
-if git diff --quiet "$base" -- crates Cargo.toml Cargo.lock rust-toolchain.toml; then
-  echo "perf.sh: nothing that these programs are built from changed since $(git rev-parse --short "$base")"
-  exit 0
-fi
-
 work=$(mktemp -d)
 cleanup() {
+  # Also after a failure or a timeout: what there is so far.
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -s "$work/result" ]]; then
+    { echo '### Speed since the last nightly run'; echo '```text'; cat "$work/result"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+  fi
   git worktree remove --force "$work/main" 2>/dev/null || true
   rm -rf "$work"
 }
 trap cleanup EXIT
+
+if git diff --quiet "$base" -- crates Cargo.toml Cargo.lock rust-toolchain.toml; then
+  echo "perf.sh: nothing that these programs are built from changed since $(git rev-parse --short "$base")" | tee "$work/result"
+  exit 0
+fi
 
 # perf-report has no release, so its pin is a commit, built once.
 rev=$(scripts/ci/tools.sh version perf-report)
@@ -45,9 +49,5 @@ compare() {
   echo
   compare ': median' reseetz-server measure_receipt
   compare '; median' reseetz-receipt measure_redaction large 100
-} >"$work/result"
-cat "$work/result"
-if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-  { echo '### Speed since the last nightly run'; echo '```text'; cat "$work/result"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
-fi
-[[ $failed == 0 ]]
+  [[ $failed == 0 ]]
+} | tee "$work/result"

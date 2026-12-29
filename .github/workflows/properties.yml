@@ -31,7 +31,6 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read # which commit the last nightly run measured
 
 env:
   CARGO_TERM_COLOR: always
@@ -42,6 +41,9 @@ env:
 jobs:
   properties:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read # which commit the last nightly run measured
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -60,12 +62,14 @@ jobs:
           echo "seed=$seed" >> "$GITHUB_OUTPUT"
           echo "Seed: \`PBT_SEED=$seed\`" >> "$GITHUB_STEP_SUMMARY"
       - run: cargo test --locked --workspace --lib --profile ci -- props model
+        timeout-minutes: 20
         env:
           PBT_SEED: ${{ steps.seed.outputs.seed }}
           PBT_MAX_RUNS: ${{ inputs.runs || '50000' }}
           PBT_FAILURE_DIR: none
       # Model tests over real sockets cost tens of milliseconds a case: a fiftieth of the runs.
       - run: cargo test --locked --workspace --lib --profile ci -- sockets
+        timeout-minutes: 8
         env:
           PBT_SEED: ${{ steps.seed.outputs.seed }}
           PBT_MAX_RUNS: "1000"
@@ -76,7 +80,7 @@ jobs:
       - name: Speed since the last nightly run
         if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.since) }}
         continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 25
         run: |
           base=$SINCE
           if [[ -z "$base" ]]; then
@@ -85,7 +89,8 @@ jobs:
           fi
           if [[ -z "$base" ]]; then echo "no earlier nightly run to compare with"; exit 0; fi
           git fetch --quiet --depth 1 origin "$base"
-          scripts/perf.sh "$base"
+          # Ends the script, which then writes what it has, before the step's own limit would.
+          timeout --kill-after=1m 22m scripts/perf.sh "$base"
         env:
           SINCE: ${{ inputs.since }}
           GH_TOKEN: ${{ github.token }}
