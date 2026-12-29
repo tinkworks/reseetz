@@ -22,3 +22,6 @@ b41d8123b24b48a1445c08ced0fc1793eb99baec9d4ccc78c48b58312fe3c37d  ci-setup-aarch
 015bd6df4d63a185173693a54735a956e0881c05ee582c73b54a185570d916ff  ci-verdict-x86_64-unknown-linux-musl-v0.4.3.tar.gz
 0dea2f773093b30637de8ac41899227105ac4039e532fef868df13e7dbc65799  ci-verdict-aarch64-unknown-linux-musl-v0.4.3.tar.gz
 b55d22de124a5a5fb0118a02c7e9255d0f6f155c2d20f15e88f31e1224e4a63f  ci-verdict-aarch64-apple-darwin-v0.4.3.tar.gz
+3639f230845bba6a4613dbea1ecae376d2bc992128beff930b8c140f6cd6702c  nagz-x86_64-unknown-linux-musl-v0.1.0.tar.gz
+80a17d556d89291291310c04a43a22e9879efbfc399c8ac0936dbe186d9fa090  nagz-aarch64-unknown-linux-musl-v0.1.0.tar.gz
+e74b77fe365b7050b2198f12481b5b202250891ddcc0dffd4a8c0616be20580f  nagz-aarch64-apple-darwin-v0.1.0.tar.gz
