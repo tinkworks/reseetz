@@ -94,6 +94,16 @@ at = [
     { file = "ci/tools.sha256", pattern = '  shellcheck-v(.+)\.linux\.aarch64\.tar\.xz$' },
 ]
 
+[[agree]]
+id = "tlala-sha256"
+why = "a new version needs its SHA-256 in ci/tools.sha256"
+at = [
+    { file = "ci/tools.txt", pattern = '^tlala\s+(\S+)' },
+    { file = "ci/tools.sha256", pattern = '  tlala-x86_64-unknown-linux-musl-v(.+)\.tar\.gz$' },
+    { file = "ci/tools.sha256", pattern = '  tlala-aarch64-unknown-linux-musl-v(.+)\.tar\.gz$' },
+    { file = "ci/tools.sha256", pattern = '  tlala-aarch64-apple-darwin-v(.+)\.tar\.gz$' },
+]
+
 # Today: the macOS job of hosts.yml, only after the merge. Linux CI can't see it.
 [[forbid]]
 id = "gnu-sed-in-place"
