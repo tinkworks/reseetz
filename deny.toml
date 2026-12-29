@@ -55,9 +55,7 @@ highlight = "all"
 
 # Known duplicates we can't remove: they come from dependencies' own choices, not ours.
 # Each needs a reason; remove the entry as soon as upstream converges.
-skip = [
-    { crate = "syn@2", reason = "proc-macro ecosystem mid-migration to syn 3 (serde/clap on 3; tokio-macros, thiserror, tracing on 2)" },
-]
+skip = []
 
 # TLS stays on ring: no aws-lc (CMake + large C build) and no OpenSSL.
 deny = [
