@@ -6,7 +6,9 @@ a6ecf6ba095275c13bf859566a541e820c699346250c57ea8d17b222050aaef7  cargo-binstall
 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6  actionlint_1.7.12_linux_arm64.tar.gz
 5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644  actionlint_1.7.12_darwin_amd64.tar.gz
 aba9ced2dee8d27fecca3dc7feb1a7f9a52caefa1eb46f3271ea66b6e0e6953f  actionlint_1.7.12_darwin_arm64.tar.gz
-936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  tla2tools-1.7.4.jar
+d2947fc8391197030e66657dc12096b543a857760f8909dee770aac89974d981  tlala-x86_64-unknown-linux-musl-v0.1.7.tar.gz
+caaadebbe0bfe94e720dcfca873862673394b1b32e97afcb7d489aff2b35e179  tlala-aarch64-unknown-linux-musl-v0.1.7.tar.gz
+c5d2e2b509133bc2e1c9d8cba92dde25836727260bb2d67351c93ac744e06497  tlala-aarch64-apple-darwin-v0.1.7.tar.gz
 b7e01d70b917f8b283366576d8bd2366f6c9b856bf1ce96d7c641b825c27a422  lock-rules-x86_64-unknown-linux-musl-v0.2.0.tar.gz
 25d58b233b1ad5f8377a0aeb483e83ef4e2ca3535414cb31010c5a772d5f3a5c  lock-rules-aarch64-unknown-linux-musl-v0.2.0.tar.gz
 7b36cc10984abd6a197cd7e99f748d7ecb4076def10dfaa7862f0a91b0cd564c  lock-rules-aarch64-apple-darwin-v0.2.0.tar.gz
@@ -22,3 +24,6 @@ b41d8123b24b48a1445c08ced0fc1793eb99baec9d4ccc78c48b58312fe3c37d  ci-setup-aarch
 015bd6df4d63a185173693a54735a956e0881c05ee582c73b54a185570d916ff  ci-verdict-x86_64-unknown-linux-musl-v0.4.3.tar.gz
 0dea2f773093b30637de8ac41899227105ac4039e532fef868df13e7dbc65799  ci-verdict-aarch64-unknown-linux-musl-v0.4.3.tar.gz
 b55d22de124a5a5fb0118a02c7e9255d0f6f155c2d20f15e88f31e1224e4a63f  ci-verdict-aarch64-apple-darwin-v0.4.3.tar.gz
+3639f230845bba6a4613dbea1ecae376d2bc992128beff930b8c140f6cd6702c  nagz-x86_64-unknown-linux-musl-v0.1.0.tar.gz
+80a17d556d89291291310c04a43a22e9879efbfc399c8ac0936dbe186d9fa090  nagz-aarch64-unknown-linux-musl-v0.1.0.tar.gz
+e74b77fe365b7050b2198f12481b5b202250891ddcc0dffd4a8c0616be20580f  nagz-aarch64-apple-darwin-v0.1.0.tar.gz

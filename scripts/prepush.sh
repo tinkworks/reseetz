@@ -30,7 +30,7 @@ clippy test"
 # job is a step above (static_checks), and scripts/prepush.test.sh compares the two lists with the
 # workflow, so a check added to one side alone fails it.
 # shellcheck disable=SC2034 # read by prepush.test.sh
-CI_ONLY_STATIC="tla" # needs Java and a pinned tla2tools.jar; only when a spec changed (scripts/verify.sh)
+CI_ONLY_STATIC="tla" # downloads the pinned tlala; only when a spec changed (scripts/verify.sh)
 # The words of a step list, without the strip markers (docs/strip.md).
 steps_of() { printf '%s\n' "$1" | sed 's/#.*//' | xargs; }
 ALL_STEPS="$(steps_of "$ALL_STEPS")"

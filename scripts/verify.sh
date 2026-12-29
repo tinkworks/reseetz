@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The formal checks (docs/verification.md): TLC on the TLA+ specs in docs/verification/, loom on
+# The formal checks (docs/verification.md): tlala on the TLA+ specs in docs/verification/, loom on
 # the modules with `cfg(loom)` tests, Kani on the crates with `cfg(kani)` harnesses. CI runs
 # `--require`; locally a missing tool prints what was skipped.
 #
@@ -8,10 +8,10 @@
 #   scripts/verify.sh [--require] loom              each crate's `loom_tests`, under --cfg loom
 #   scripts/verify.sh [--require] kani [crate...]   Kani harnesses (default: every crate with one)
 #
-# TLC needs java; the pinned tla2tools.jar (ci/tools.txt, SHA-256 in ci/tools.sha256) is
-# downloaded to target/tools/ on first use, or set TLA2TOOLS to a jar. Kani: `cargo install
+# tla and tla-all download the pinned tlala (ci/tools.txt, SHA-256 in ci/tools.sha256,
+# https://github.com/tinkworks/tlala) to target/tools/ on first use, or set TLALA to one. Kani: `cargo install
 # --locked kani-verifier@<ci/tools.txt version> && cargo kani setup`. Everything they write goes
-# under target/: TLC's state in target/tlc, builds in target/loom and target/kani.
+# under target/: builds in target/loom and target/kani.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -32,44 +32,23 @@ missing() {
   exit 0
 }
 
-# The pinned tla2tools.jar: $TLA2TOOLS, or a checked download into target/tools/.
-tla_jar() {
-  local v jar want got
-  [[ -n "${TLA2TOOLS:-}" ]] && { echo "$TLA2TOOLS"; return; }
-  v=$(scripts/ci/tools.sh version tla2tools) || return 1
-  jar="target/tools/tla2tools-$v.jar"
-  if [[ ! -f "$jar" ]]; then
-    want=$(awk -v n="tla2tools-$v.jar" '$2 == n { print $1 }' ci/tools.sha256)
-    [[ -n "$want" ]] || { echo "no SHA-256 for tla2tools-$v.jar in ci/tools.sha256" >&2; return 1; }
-    mkdir -p target/tools
-    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$jar.part" \
-      "https://github.com/tlaplus/tlaplus/releases/download/v$v/tla2tools.jar" || return 1
-    got=$(sha256sum "$jar.part" | cut -d' ' -f1)
-    [[ "$got" == "$want" ]] || { echo "tla2tools-$v.jar: SHA-256 $got, expected $want" >&2; rm -f "$jar.part"; return 1; }
-    mv "$jar.part" "$jar"
-  fi
-  echo "$jar"
-}
-
-# TLC on each config; its exit status is non-zero on a violation, a deadlock or a bad spec.
+# tlala on each config; its exit status is non-zero on a violation, a deadlock or a spec it can't check.
 tla() {
-  local all=$1 jar cfg base spec failed=0
-  command -v java >/dev/null || missing tla java
-  jar=$(tla_jar) || { echo "tla: no tla2tools.jar" >&2; exit 1; }
+  local all=$1 bin=${TLALA:-} cfg base spec failed=0 checked=0
+  if [[ -z "$bin" ]]; then
+    bin=$(scripts/ci/pinned-binary.sh tinkworks/tlala) || { echo "tla: no tlala" >&2; exit 1; }
+  fi
   for cfg in docs/verification/*.cfg; do
+    [[ -e "$cfg" ]] || continue
     base=$(basename "$cfg" .cfg)
     spec=${base%%.*}
     [[ "$base" == "$spec" || "$all" == true ]] || continue
-    echo "== TLC $cfg"
-    if java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto \
-      -metadir "target/tlc/$base" -config "$cfg" "docs/verification/$spec.tla" >"target/tlc/$base.log" 2>&1; then
-      grep -E 'No error has been found|distinct states found, 0|^Finished in' "target/tlc/$base.log"
-    else
-      # The whole log: on a violation it ends in the counterexample trace.
-      grep -v '^Picked up' "target/tlc/$base.log"
-      failed=1
-    fi
+    echo "== tlala check $cfg"
+    checked=$((checked + 1))
+    # On a violation it prints the counterexample.
+    "$bin" check "docs/verification/$spec.tla" --config "$cfg" 2>&1 || failed=1
   done
+  ((checked)) || { echo "tla: no config to check in docs/verification/" >&2; return 1; }
   return $failed
 }
 
@@ -84,7 +63,6 @@ crates_with() {
 
 case "$cmd" in
   tla | tla-all)
-    mkdir -p target/tlc
     if [[ "$cmd" == tla-all ]]; then tla true; else tla false; fi
     ;;
   loom)
@@ -107,7 +85,7 @@ case "$cmd" in
     done
     ;;
   *)
-    sed -n '2,14s/^# \{0,1\}//p' "$0" >&2
+    sed -n '2,15s/^# \{0,1\}//p' "$0" >&2
     exit 2
     ;;
 esac

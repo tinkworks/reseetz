@@ -144,7 +144,8 @@ async fn run_concurrent(signer: Option<Arc<ReceiptSigner>>, clients: usize, labe
     proxy.shutdown().await.expect("shutdown");
     let per_second = samples.len() as u128 * 1_000_000 / elapsed.as_micros().max(1);
     let (median, p90, _, max) = summarize(samples);
-    println!("{label}, {clients} at once: {per_second} exchanges/s, median {median} us, p90 {p90} us, max {max} us");
+    // The rate last: perf-report names a time by the text before it, and a name with a number that changes is no name.
+    println!("{label}, {clients} at once: median {median} us, p90 {p90} us, max {max} us, {per_second} exchanges/s");
 }
 
 async fn run_case(signer: Option<Arc<ReceiptSigner>>, receipts: &std::path::Path, label: &str) -> (u64, u64, u64, u64) {
