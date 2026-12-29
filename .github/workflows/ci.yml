@@ -111,6 +111,14 @@ jobs:
             exit 0
           fi
           "$nagz" . -D warnings --base HEAD^1 >"$RUNNER_TEMP/nagz.txt" 2>&1 || code=$?
+          # strip:fuzz begin
+          # nagz leaves a nested workspace alone, so fuzz/ gets its own run.
+          fuzz=0
+          printf '\nfuzz/ (paths are relative to it):\n' >>"$RUNNER_TEMP/nagz.txt"
+          "$nagz" fuzz -D warnings --base HEAD^1 >>"$RUNNER_TEMP/nagz.txt" 2>&1 || fuzz=$?
+          # A finding (1) in either run decides the warning below.
+          if [[ $code != 1 && $fuzz != 0 ]]; then code=$fuzz; fi
+          # strip:fuzz end
           # The output has file names and code of the pull request: none of it is a command to the runner.
           token=$(uuidgen)
           echo "::stop-commands::$token"

@@ -10,8 +10,8 @@ license = "FSL-1.1-ALv2"
 [package.metadata]
 cargo-fuzz = true
 
+# No `members = ["."]`: cargo includes this package anyway, and nagz can't check a manifest that has it.
 [workspace]
-members = ["."]
 
 [dependencies]
 libfuzzer-sys = "0.4"
