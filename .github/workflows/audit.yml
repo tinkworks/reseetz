@@ -41,7 +41,7 @@ jobs:
       - run: echo "REPORT=$RUNNER_TEMP/report.txt" >> "$GITHUB_ENV"
       - id: tools
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-deny)" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: ${{ steps.tools.outputs.list }}
       - id: root

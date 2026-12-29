@@ -60,7 +60,7 @@ jobs:
       - id: tools
         # Pinned in ci/tools.txt: what the failed checks it reruns use.
         run: echo "list=$(scripts/ci/tools.sh install-action cargo-nextest cargo-deny cargo-shear)" >> "$GITHUB_OUTPUT"
-      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
         with:
           tool: ${{ steps.tools.outputs.list }}
       - uses: tinkworks/ci-verdict@f08f46a02d59802e85fb6fc2e1e284d5ba0387e9 # 0.4.3
