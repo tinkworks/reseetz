@@ -7,6 +7,10 @@ from here, by row id. The rules are in [AGENTS.md](../AGENTS.md#benchmarks-and-p
 Values are medians. A row shows how many runs it took and their range. A number from a shared or
 CI machine says so in its machine column.
 
+The nightly `Properties` run compares the speed of signing and redaction with that of the commit the nightly run before it
+measured, 8 runs of each in turn on one machine, with [perf-report](https://github.com/tinkworks/perf-report)
+(`scripts/perf.sh`). It fails nothing, its answer is in the run's summary, and no row here comes from it.
+
 ## Format
 
 - A row id is a capital letter and a number (`B1`), unique in the file. Group rows in sections
