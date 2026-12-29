@@ -9,7 +9,8 @@
 #   scripts/verify.sh [--require] kani [crate...]   Kani harnesses (default: every crate with one)
 #
 # TLC needs java; the pinned tla2tools.jar (ci/tools.txt, SHA-256 in ci/tools.sha256) is
-# downloaded to target/tools/ on first use, or set TLA2TOOLS to a jar. Kani: `cargo install
+# downloaded to target/tools/ on first use, or set TLA2TOOLS to a jar. The pinned tlala checks each
+# config after TLC; where the two differ it warns, and TLC decides. Kani: `cargo install
 # --locked kani-verifier@<ci/tools.txt version> && cargo kani setup`. Everything they write goes
 # under target/: TLC's state in target/tlc, builds in target/loom and target/kani.
 set -uo pipefail
@@ -51,9 +52,41 @@ tla_jar() {
   echo "$jar"
 }
 
+# A line that a passing check shows too: a warning on the run in CI.
+warn() {
+  if [[ "${GITHUB_ACTIONS:-}" == true ]]; then echo "::warning title=tlala::$1"; else echo "tlala: $1"; fi
+}
+
+# tlala (https://github.com/tinkworks/tlala) on a config that TLC just checked with exit status $3 and the log $4:
+# the same status, and after a pass the same number of distinct states? TLC decides. A difference, a spec that tlala
+# refuses, a run over 30 s or a failed download is a warning and never fails the check. Without `timeout` (stock macOS)
+# nothing is compared. In the foreground tlala stays in this process group, so what stops the check stops it too.
+beside() {
+  local cfg=$1 spec=$2 want=$3 log=$4 base out bin status=0 tlc_states states
+  base=$(basename "$cfg" .cfg)
+  out="target/tlc/$base.tlala.log"
+  command -v timeout >/dev/null || { warn "$cfg not compared: no timeout command"; return 0; }
+  bin=$(scripts/ci/pinned-binary.sh tinkworks/tlala) || { warn "$cfg not compared: no tlala"; return 0; }
+  timeout --foreground -k 5 30 "$bin" check "$spec" --config "$cfg" >"$out" 2>&1 || status=$?
+  tlc_states=$(distinct "$log")
+  states=$(distinct "$out")
+  if [[ "$status" == "$want" && ("$want" != 0 || (-n "$states" && "$states" == "$tlc_states")) ]]; then
+    echo "tlala: the same (exit $status${states:+, $states distinct states}); $(grep '^Finished in' "$out")"
+    return 0
+  fi
+  warn "$cfg: exit $status, ${states:-no} distinct states; TLC: exit $want, ${tlc_states:-no} distinct states"
+  # Marked, so that no line of it is a workflow command.
+  tail -n 40 "$out" | sed 's/^/  | /'
+}
+
+# The number of distinct states in the last count that a log of TLC or tlala has.
+distinct() {
+  sed -nE 's/^.* states generated.*, ([0-9,]+) distinct states found.*$/\1/p' "$1" | tail -n 1 | tr -d ,
+}
+
 # TLC on each config; its exit status is non-zero on a violation, a deadlock or a bad spec.
 tla() {
-  local all=$1 jar cfg base spec failed=0
+  local all=$1 jar cfg base spec status failed=0
   command -v java >/dev/null || missing tla java
   jar=$(tla_jar) || { echo "tla: no tla2tools.jar" >&2; exit 1; }
   for cfg in docs/verification/*.cfg; do
@@ -61,14 +94,17 @@ tla() {
     spec=${base%%.*}
     [[ "$base" == "$spec" || "$all" == true ]] || continue
     echo "== TLC $cfg"
-    if java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto \
-      -metadir "target/tlc/$base" -config "$cfg" "docs/verification/$spec.tla" >"target/tlc/$base.log" 2>&1; then
+    status=0
+    java -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto \
+      -metadir "target/tlc/$base" -config "$cfg" "docs/verification/$spec.tla" >"target/tlc/$base.log" 2>&1 || status=$?
+    if ((status == 0)); then
       grep -E 'No error has been found|distinct states found, 0|^Finished in' "target/tlc/$base.log"
     else
       # The whole log: on a violation it ends in the counterexample trace.
       grep -v '^Picked up' "target/tlc/$base.log"
       failed=1
     fi
+    beside "$cfg" "docs/verification/$spec.tla" "$status" "target/tlc/$base.log"
   done
   return $failed
 }

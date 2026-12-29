@@ -76,6 +76,10 @@ fairness it relies on, or the guard it protects, and watch it fail.
 TLC is pinned to the 1.7.4 release (`ci/tools.txt`, checksum in `ci/tools.sha256`): the TLA+
 project's `v1.8.0` download is a pre-release rebuilt every day, so it can't be checksummed.
 
+[tlala](https://github.com/tinkworks/tlala), a TLA+ checker that needs no Java, checks each config right after TLC in the
+same step, from its pinned release. TLC decides: another exit status, another number of distinct states or a spec that
+tlala refuses is a warning on the run, and the check still passes or fails as TLC does.
+
 ### The receipt protocol
 
 [`docs/verification/ReceiptProtocol.tla`](verification/ReceiptProtocol.tla) models the stable part of
