@@ -42,7 +42,7 @@ env:
 jobs:
   properties:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,7 +76,7 @@ jobs:
       - name: Speed since the last nightly run
         if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.since) }}
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 30
         run: |
           base=$SINCE
           if [[ -z "$base" ]]; then
