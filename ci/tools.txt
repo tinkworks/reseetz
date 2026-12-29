@@ -35,3 +35,5 @@ release-plan           0.4.9     -
 repo-rules             0.2.0     -
 ci-setup               0.3.10    -
 ci-verdict             0.4.3     -
+# No release yet: the version is a commit, which scripts/perf.sh builds with `cargo install --git`.
+perf-report            600df4b4a79df0e3cf1f9120ac86586c32b2f5d2    -

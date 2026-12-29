@@ -20,6 +20,10 @@ on:
         description: "Branch, tag or full commit SHA to check out (default: the workflow's ref)"
         required: false
         type: string
+      since:
+        description: "Also compare the speed with this full commit SHA (default: don't)"
+        required: false
+        type: string
 
 concurrency:
   group: properties-${{ github.run_id }}
@@ -27,6 +31,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read # which commit the last nightly run measured
 
 env:
   CARGO_TERM_COLOR: always
@@ -37,7 +42,7 @@ env:
 jobs:
   properties:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +70,25 @@ jobs:
           PBT_SEED: ${{ steps.seed.outputs.seed }}
           PBT_MAX_RUNS: "1000"
           PBT_FAILURE_DIR: none
+      # The programs of docs/benchmarks.md against the commit of the last nightly run, in turn on this machine, also after
+      # a failure above. Report only, in the run's summary: a slower reseetz fails nothing, and neither does a comparison
+      # that broke.
+      - name: Speed since the last nightly run
+        if: ${{ !cancelled() && (github.event_name == 'schedule' || inputs.since) }}
+        continue-on-error: true
+        timeout-minutes: 45
+        run: |
+          base=$SINCE
+          if [[ -z "$base" ]]; then
+            base=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/properties.yml/runs?event=schedule&status=completed&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // empty')
+          fi
+          if [[ -z "$base" ]]; then echo "no earlier nightly run to compare with"; exit 0; fi
+          git fetch --quiet --depth 1 origin "$base"
+          scripts/perf.sh "$base"
+        env:
+          SINCE: ${{ inputs.since }}
+          GH_TOKEN: ${{ github.token }}
 
   formal:
     runs-on: ubuntu-latest
