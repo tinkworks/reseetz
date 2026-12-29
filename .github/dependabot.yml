@@ -9,6 +9,11 @@ updates:
       interval: weekly
     cooldown:
       default-days: 3
+    ignore:
+      # tokio 1.55 needs windows-link 0.101 while windows-sys 0.61 needs 0.2: two copies, which deny.toml refuses.
+      # Drop this once the other Windows crates have moved.
+      - dependency-name: tokio
+        versions: [">=1.55"]
     groups:
       cargo:
         patterns: ["*"]
