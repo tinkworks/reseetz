@@ -12,7 +12,7 @@
 //   - `lint`'s `cargo doc`, and `static`'s cargo-shear and `ci-verdict workflows`.
 //   - What mek has no function for yet (its docs/design.md, "What a pipeline can call"); a call would fail
 //     the whole run: cargo-deny (`dependencyPolicy`), cargo-semver-checks (`publicApi`), the boundary
-//     crates' lints (`checkUnsafe`; `repoRules` has the rule `unsafe`), TLC on ReceiptProtocol
+//     crates' lints (`checkUnsafe`; `repoRules` has the rule `unsafe`), tlala on ReceiptProtocol
 //     (`verify`) and the changelog (`release`; changelog.yml has it).
 //
 // `plan`'s config is ci-verdict.toml's `nothing`, `[check.rust]` and `[check.release]` `paths`, copied;
