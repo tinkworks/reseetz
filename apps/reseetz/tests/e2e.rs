@@ -950,10 +950,12 @@ fn leak_check_fails_a_run_that_leaves_a_dir_or_a_process() {
     assert!(err.contains("reseetz-test-behind-a-link"), "{err}");
 
     // The bug behind #69: a shell stopped by pid orphans its child, which let go of the output,
-    // so nextest's leak-timeout can't see it. The sweep lists the `sleep` and kills it.
-    let (code, err) = leak_check(&tmp, "sleep 600 >/dev/null 2>&1 & exit 0");
+    // so nextest's leak-timeout can't see it. The sweep lists the child and kills it. The child is a
+    // subshell blocked on a fifo nobody writes, not a `sleep`: a process in the middle of an exec has
+    // no arguments yet, so `ps` can list it as `[sleep]`. This one never execs.
+    let (code, err) = leak_check(&tmp, "mkfifo \"$TMPDIR/never-written\"; (read -r _ <\"$TMPDIR/never-written\") >/dev/null 2>&1 & exit 0");
     assert_eq!(code, Some(3), "{err}");
-    assert!(err.contains("sleep 600"), "{err}");
+    assert!(err.contains("never-written"), "{err}");
 }
 
 /// `reseetz key new` writes an owner-only key and prints only its public half; a second run
