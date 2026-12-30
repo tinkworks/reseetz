@@ -312,6 +312,8 @@ mod tests {
         check("rust=false", &[]);
         check("tla=true", &["docs/verification/JobLease.cfg"]);
         check("tla=true", &["scripts/verify.sh"]);
+        check("tla=true", &["scripts/ci/pinned-binary.sh"]);
+        check("tla=true", &["scripts/ci/tools.sh"]);
         check("tla=false", &["docs/ci.md", "crates/reseetz-jobs/src/mem.rs"]);
         check("loom=true", &["Cargo.lock"]);
         check("loom=false", &["crates/reseetz-core/src/wait.rs", "docs/verification/JobLease.tla"]);

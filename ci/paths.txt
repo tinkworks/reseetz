@@ -63,8 +63,8 @@ scripts/release/*               rust release
 scripts/leak-check.sh           rust release
 scripts/ci/verdict.sh           rust
 scripts/ci/ci-setup.sh          rust
-scripts/ci/pinned-binary.sh     rust
-scripts/ci/tools.sh             rust
+scripts/ci/pinned-binary.sh     rust tla
+scripts/ci/tools.sh             rust tla
 scripts/ci/flaky.sh             rust
 scripts/cross-clippy.sh         rust
 scripts/stub-cc.sh              rust

@@ -41,7 +41,7 @@ slow configurations run in the nightly `Properties` workflow's `formal` job:
 
 | Check | Step in | Runs on a PR when | Pushes to main | Nightly (`properties.yml`) |
 | --- | --- | --- | --- | --- |
-| `tlala check`, `<Spec>.cfg` | `ci.yml` `static` | `docs/verification/`, `scripts/verify.sh`, `ci.yml` or the tool pins change | yes | every `*.cfg` |
+| `tlala check`, `<Spec>.cfg` | `ci.yml` `static` | `docs/verification/`, `scripts/verify.sh`, `scripts/ci/pinned-binary.sh`, `scripts/ci/tools.sh`, `ci.yml` or the tool pins change | yes | every `*.cfg` |
 | loom | `ci.yml` `cross` | a file with `cfg(loom)` tests, its crate's manifest, the lockfile, `scripts/verify.sh` or `ci.yml` changes | yes | yes |
 | Kani | `ci.yml` `lint` | never | a source file of a crate with `cfg(kani)` harnesses changes: that crate's harnesses | every harness |
 
