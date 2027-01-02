@@ -57,7 +57,7 @@ upload=$(grep -A8 -F 'name: digest-${{ matrix.arch }}' <<<"$docker")
 grep -qxE ' +retention-days: 30' <<<"$upload" || fail "release.yml doesn't keep the image digests for 30 days"
 grep -qxE ' +overwrite: true' <<<"$upload" || fail "a rerun image job can't replace its digest"
 ghcr=$(job ghcr)
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016 # the workflow's own text
 grep -qF 'images=$(bash scripts/release/image-digests.sh digests "$IMAGE")' <<<"$ghcr" ||
   fail "release.yml doesn't take the image sources from image-digests.sh"
 echo "image-digests.sh: ok"
